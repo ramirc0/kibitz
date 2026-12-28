@@ -31,6 +31,9 @@ use crate::theme::Theme;
 /// The width below which rows leave out the length.
 const NARROW: f32 = 560.0;
 
+/// How strongly a deleted recording shows.
+const DELETED_OPACITY: f32 = 0.55;
+
 /// Time between two looks at a recording that plays while it still runs.
 const FOLLOW_INTERVAL: Duration = Duration::from_secs(3);
 
@@ -66,10 +69,10 @@ pub struct Replay {
 }
 
 impl LibraryPage {
-    /// The recordings, and after them the clips.
+    /// The recordings, and after them the clips. Deleted ones show for as long as they are on the disk.
     fn shown(&self) -> Vec<&(Saved, About)> {
         let is_found = |folder: &PathBuf| self.found.as_ref().is_none_or(|(_, found)| found.contains(folder));
-        let shown = self.all.iter().filter(|(saved, _)| !saved.is_discarded && is_found(&saved.folder));
+        let shown = self.all.iter().filter(|(saved, _)| is_found(&saved.folder));
         let (clips, recordings): (Vec<_>, Vec<_>) = shown.partition(|(saved, _)| is_clip(saved));
         recordings.into_iter().chain(clips).collect()
     }
@@ -91,6 +94,26 @@ impl LibraryPage {
 
     fn picked(&self) -> Option<&(Saved, About)> {
         self.shown().get(self.row).copied()
+    }
+}
+
+/// The bytes that recordings take, by what becomes of them.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Shares {
+    /// Those that stay until somebody deletes them.
+    kept: u64,
+    /// Those that are deleted, and still on the disk.
+    deleted: u64,
+}
+
+impl Shares {
+    /// Counts `all` recordings. A running one has booked more than the bytes that are `written`.
+    fn of<'a>(all: impl Iterator<Item = &'a Saved>, written: impl Fn(&Saved) -> u64) -> Self {
+        all.fold(Self::default(), |shares, saved| match saved {
+            Saved { is_discarded: true, .. } => Self { deleted: shares.deleted + written(saved), ..shares },
+            Saved { is_kept: true, .. } => Self { kept: shares.kept + written(saved), ..shares },
+            _ => shares,
+        })
     }
 }
 
@@ -131,7 +154,7 @@ impl App {
     /// Closes the page that is open. What was deleted on it is gone then.
     pub(super) fn close_page(&mut self, cx: &mut Context<Self>) {
         if let Some(Page::Recordings(page)) = self.page.take()
-            && !page.deleted.is_empty()
+            && (!page.deleted.is_empty() || page.all.iter().any(|(saved, _)| saved.is_discarded))
         {
             self.delete_for_good(cx);
         }
@@ -244,10 +267,20 @@ impl App {
             "g" | "Home" => page.row = 0,
             "G" | "End" => page.row = last,
             "/" => return self.ask(Ask::Recordings, SharedString::default(), window, cx),
-            "u" => match page.deleted.pop() {
-                Some(folder) => self.change_library(cx, move |library| library.restore(&folder)),
-                None => self.refuse("Nothing to restore", cx),
-            },
+            "u" => {
+                let picked = picked.filter(|saved| saved.is_discarded).map(|saved| saved.folder);
+                match picked.or_else(|| page.deleted.last().cloned()) {
+                    Some(folder) => {
+                        page.deleted.retain(|deleted| *deleted != folder);
+                        self.change_library(cx, move |library| library.restore(&folder));
+                    }
+                    None => self.refuse("Nothing to restore", cx),
+                }
+            }
+            "D" => {
+                page.deleted.clear();
+                self.change_library(cx, Library::delete_discarded);
+            }
             "X" if !page.beyond.is_empty() => self.change_library(cx, Library::trim),
             _ => {
                 let Some(saved) = picked else { return };
@@ -271,6 +304,7 @@ impl App {
     ) {
         let folder = saved.folder.clone();
         match key {
+            _ if saved.is_discarded => self.refuse("Deleted", cx),
             "Enter" => self.play(&saved, window, cx),
             "m" if saved.is_kept => self.change_library(cx, move |library| library.release(&folder)),
             "m" => self.change_library(cx, move |library| library.keep(&folder)),
@@ -446,19 +480,14 @@ impl App {
             let title = self.display_name(&saved.name);
             // The library counts the room that a running one has booked.
             let running = self.desk.figures(&saved.name).filter(|_| saved.is_running);
-            let taken = running.as_ref().map_or(saved.size, |figures| figures.bytes as u64);
-            let state = match saved {
-                Saved { is_running: true, .. } => {
-                    // Its last bytes are being written if the desk no longer has it.
-                    let state = running.map_or(State::Ended, |figures| figures.state);
-                    let state = div().child(recording_dot(state, theme)).child(state.label());
-                    Some(state.flex().items_center().gap(theme.scaled(7.0)))
-                }
-                Saved { is_kept: true, .. } => {
-                    Some(div().text_color(theme.current).child(icon(Icon::Keep, theme.scaled(15.0))))
-                }
-                _ => None,
-            };
+            let taken = self.written(saved);
+            let state = (saved.is_running && !saved.is_discarded).then(|| {
+                // Its last bytes are being written if the desk no longer has it.
+                let state = running.map_or(State::Ended, |figures| figures.state);
+                let state = div().child(recording_dot(state, theme)).child(state.label());
+                state.flex().items_center().gap(theme.scaled(7.0))
+            });
+            let fate = fate(saved, theme);
             let facts = div()
                 .flex()
                 .items_center()
@@ -467,7 +496,8 @@ impl App {
                 .child(name(title, theme).text_color(theme.text))
                 .child(when(saved))
                 .children((!is_narrow).then(|| duration(saved.seconds)))
-                .children(state);
+                .children(state)
+                .children(fate);
             let texts = div().flex_1().min_w_0().child(facts);
             let texts = texts.child(self.stream_title(&about.title, cx).text_color(theme.dim));
             let row = div()
@@ -490,6 +520,7 @@ impl App {
                 true => row.bg(theme.picked).border_color(theme.current),
                 false => row.bg(theme.raised).border_color(theme.edge).hover(|row| row.bg(theme.picked)),
             };
+            let row = if saved.is_discarded { row.opacity(DELETED_OPACITY) } else { row };
             rows.push(row.into_any_element());
         }
         if shown.len() > recordings {
@@ -503,11 +534,20 @@ impl App {
                     .rounded(theme.radius)
                     .cursor_pointer()
                     .child(self.still_of(saved, 178.0, 100.0, theme, cx))
-                    .child(name(channel, theme).mt(theme.scaled(6.0)))
+                    .child(
+                        div()
+                            .mt(theme.scaled(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(name(channel, theme))
+                            .children(fate(saved, theme)),
+                    )
                     .child(div().truncate().text_color(theme.dim).child(facts))
                     .on_click(
                         cx.listener(move |app, event, window, cx| app.click_on_library(place, event, window, cx)),
                     );
+                let clip = if saved.is_discarded { clip.opacity(DELETED_OPACITY) } else { clip };
                 if place == page.row { clip.bg(theme.picked) } else { clip.hover(|clip| clip.bg(theme.stripe)) }
             });
             let clips = div()
@@ -538,18 +578,8 @@ impl App {
         }
         let list = div().id("recordings").size_full().overflow_y_scroll().track_scroll(&page.scroll).children(rows);
         let list = div().relative().flex_1().min_h_0().child(list).vertical_scrollbar(&page.scroll);
-        let is_running = page.picked().is_some_and(|(saved, _)| saved.is_running);
-        let keys = [
-            (Icon::Play, "Enter", "Play"),
-            (Icon::Keep, "m", "Keep"),
-            (Icon::Delete, "d", "Delete"),
-            (Icon::Restore, "u", "Restore"),
-            (Icon::VideoFile, "e", "Export"),
-            (Icon::Copy, "y", "Copy path"),
-            (Icon::Folder, "o", "Files"),
-        ];
-        let stop = is_running.then_some((Icon::Stop, "s", "Stop"));
-        let keys = stop.into_iter().chain(keys).map(|(sign, typed, does)| {
+        let keys = page.picked().map(|(saved, _)| keys_for(saved)).unwrap_or_default();
+        let keys = keys.into_iter().map(|(sign, typed, does)| {
             action(sign, typed, does, theme)
                 .on_click(cx.listener(move |app, _, window, cx| {
                     app.press_on_library(typed, window, cx);
@@ -563,21 +593,25 @@ impl App {
         page.child(keys)
     }
 
+    /// The bytes of a recording without the room that a running one has booked ahead.
+    fn written(&self, saved: &Saved) -> u64 {
+        let figures = self.desk.figures(&saved.name).filter(|_| saved.is_running);
+        figures.map_or(saved.size, |figures| figures.bytes as u64)
+    }
+
     /// How much room recordings take and have.
     fn room_for_recordings(&self, page: &LibraryPage, room: Room, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let rules = rules(&self.setup.settings);
         let gigabytes = |bytes: u64| format!("{:.0} GB", bytes as f64 / 1e9);
-        let kept: u64 = page.all.iter().filter(|(saved, _)| saved.is_kept).map(|(saved, _)| saved.size).sum();
-        // The library counts what a running recording has booked ahead.
-        let booked = page.all.iter().filter(|(saved, _)| saved.is_running).map(|(saved, _)| {
-            self.desk.figures(&saved.name).map_or(0, |figures| saved.size.saturating_sub(figures.bytes as u64))
-        });
+        let booked = page.all.iter().map(|(saved, _)| saved.size.saturating_sub(self.written(saved)));
         let used = room.used.saturating_sub(booked.sum());
-        let others = used.saturating_sub(kept);
+        let Shares { kept, deleted } = Shares::of(page.all.iter().map(|(saved, _)| saved), |saved| self.written(saved));
+        let others = used.saturating_sub(kept + deleted);
         let whole = rules.limit.max(used).max(1) as f32;
         let part = |bytes: u64, color| div().h_full().w(relative(bytes as f32 / whole)).bg(color);
         let bar = div().h(theme.scaled(12.0)).w_full().flex().bg(theme.void).rounded(theme.radius).overflow_hidden();
-        let bar = bar.child(part(kept, theme.current)).child(part(others, theme.faint));
+        let bar =
+            bar.child(part(kept, theme.current)).child(part(others, theme.faint)).child(part(deleted, theme.alert));
         let left = self.seconds_left().unwrap_or(0.0);
         let facts = [
             format!("{} of {}", size(used), gigabytes(rules.limit)),
@@ -595,6 +629,11 @@ impl App {
         let legend = div().flex().gap(theme.scaled(22.0)).text_color(theme.dim);
         let legend = legend.child(entry(theme.current, format!("Kept, {}", size(kept))));
         let legend = legend.child(entry(theme.faint, format!("Not kept, {}", size(others))));
+        let legend = legend.children((deleted > 0).then(|| {
+            let delete = action(Icon::Delete, "D", "Delete now", theme);
+            let delete = delete.on_click(cx.listener(|app, _, window, cx| app.press_on_library("D", window, cx)));
+            entry(theme.alert, format!("Deleted, {}", size(deleted))).child(delete.ml(theme.scaled(9.0)))
+        }));
         let input = matches!(self.ask, Some(Ask::Recordings)).then(|| self.input());
         let wanted = page.found.as_ref().map_or("", |(wanted, _)| wanted);
         let is_asked = input.is_some();
@@ -642,9 +681,72 @@ impl App {
     }
 }
 
+/// Whether a recording is kept or deleted.
+fn fate(saved: &Saved, theme: &Theme) -> Option<Div> {
+    let (color, sign, text) = match saved {
+        Saved { is_discarded: true, .. } => (theme.alert, Icon::Delete, "Deleted"),
+        Saved { is_kept: true, .. } => (theme.current, Icon::Keep, "Kept"),
+        _ => return None,
+    };
+    let fate = div().flex().flex_none().items_center().gap(theme.scaled(6.0)).text_color(color);
+    Some(fate.child(icon(sign, theme.scaled(14.0))).child(text))
+}
+
+/// What can be done with a recording, and with which keys.
+fn keys_for(saved: &Saved) -> Vec<(Icon, &'static str, &'static str)> {
+    if saved.is_discarded {
+        return vec![(Icon::Restore, "u", "Restore")];
+    }
+    let stop = saved.is_running.then_some((Icon::Stop, "s", "Stop"));
+    let keep = if saved.is_kept { "Don't keep" } else { "Keep" };
+    let keys = [
+        (Icon::Play, "Enter", "Play"),
+        (Icon::Keep, "m", keep),
+        (Icon::Delete, "d", "Delete"),
+        (Icon::VideoFile, "e", "Export"),
+        (Icon::Copy, "y", "Copy path"),
+        (Icon::Folder, "o", "Files"),
+    ];
+    stop.into_iter().chain(keys).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use super::*;
+
+    fn saved(size: u64) -> Saved {
+        Saved {
+            folder: PathBuf::new(),
+            name: String::new(),
+            started: SystemTime::UNIX_EPOCH,
+            seconds: 0.0,
+            size,
+            is_kept: false,
+            is_running: false,
+            is_discarded: false,
+        }
+    }
+
+    #[test]
+    fn each_recording_counts_as_what_its_row_says() {
+        let all = [
+            saved(1),
+            Saved { is_kept: true, ..saved(10) },
+            Saved { is_kept: true, is_running: true, ..saved(100) },
+            Saved { is_kept: true, is_discarded: true, ..saved(1_000) },
+            Saved { is_discarded: true, ..saved(10_000) },
+        ];
+        let written = |saved: &Saved| if saved.is_running { 50 } else { saved.size };
+        assert_eq!(Shares::of(all.iter(), written), Shares { kept: 60, deleted: 11_000 });
+    }
+
+    #[test]
+    fn a_deleted_recording_can_only_come_back() {
+        let keys = keys_for(&Saved { is_discarded: true, is_running: true, ..saved(1) });
+        assert_eq!(keys.iter().map(|(_, key, _)| *key).collect::<Vec<_>>(), ["u"]);
+    }
 
     #[test]
     fn sizes_are_short() {
