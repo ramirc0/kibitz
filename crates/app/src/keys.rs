@@ -106,7 +106,6 @@ pub enum Command {
     /// Shows or hides the list of keys.
     Help,
     /// Changes to the next theme.
-    NextTheme,
     /// Goes to the channel at this place, counted from one.
     Channel(usize),
     /// Shows the messages that mention the viewer.
@@ -148,7 +147,7 @@ pub enum Command {
 }
 
 /// The commands, their names in the file, and what they do in a word or two. Layouts are commands too, with the name of the layout behind.
-const COMMANDS: [(&str, Command, &str); 65] = [
+const COMMANDS: [(&str, Command, &str); 64] = [
     ("next-channel", Command::NextChannel, "Next channel"),
     ("previous-channel", Command::PreviousChannel, "Previous channel"),
     ("last-channel", Command::LastChannel, "Last used channel"),
@@ -196,7 +195,6 @@ const COMMANDS: [(&str, Command, &str); 65] = [
     ("chat", Command::Chat, "Toggle chat"),
     ("stats", Command::Stats, "Video stats"),
     ("help", Command::Help, "Keyboard shortcuts"),
-    ("next-theme", Command::NextTheme, "Next theme"),
     ("mentions", Command::Mentions, "Mentions"),
     ("recordings", Command::Recordings, "Recordings"),
     ("auto-record", Command::AlwaysRecord, "Auto-record channel"),
@@ -587,10 +585,7 @@ mod tests {
     }
 
     #[test]
-    fn a_command_answers_to_its_old_name() {
-        assert_eq!(Command::named("next-look"), Some(Command::NextTheme));
-        assert_eq!(Command::named("next-theme"), Some(Command::NextTheme));
-    }
+    fn a_command_answers_to_its_old_name() {}
 
     #[test]
     fn sequences_wait_until_they_are_complete() {

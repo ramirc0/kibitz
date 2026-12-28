@@ -76,7 +76,6 @@ const COMMANDS: &[(&str, &str)] = &[
     ("second-picture", "picture-in-picture"),
     ("louder", "volume-up"),
     ("quieter", "volume-down"),
-    ("next-look", "next-theme"),
     ("always-record", "auto-record"),
     ("alert-about", "notify-when-live"),
     ("latest-alert", "last-notification"),

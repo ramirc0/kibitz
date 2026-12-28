@@ -13,7 +13,7 @@ use crate::layout::{Chatters, Pane};
 use crate::moment::Moment;
 use crate::room::Room;
 use crate::settings::{
-    ALERT_LIVE, ALWAYS, CLIP_LENGTH, KEY_MENU, KEY_MENU_DELAY, KEY_TIMEOUT, LAYOUT, LOW_LATENCY, Setting, THEME, Value,
+    ALERT_LIVE, ALWAYS, CLIP_LENGTH, KEY_MENU, KEY_MENU_DELAY, KEY_TIMEOUT, LAYOUT, LOW_LATENCY, Setting, Value,
 };
 
 /// Messages that `Ctrl-d` skips.
@@ -298,7 +298,6 @@ impl App {
         match &order.command {
             Command::Nothing => {}
             Command::Layout(name) => self.change_layout(name, window, cx),
-            Command::NextTheme => self.change_theme(window, cx),
             Command::Help => {
                 self.page = match self.page {
                     Some(Page::Help) => None,
@@ -586,19 +585,6 @@ impl App {
     pub(super) fn ask_for_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.is_empty() {
             self.enter(Mode::Picking, window, cx);
-        }
-    }
-
-    pub(super) fn change_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let themes = &self.setup.themes;
-        let now = self.theme.clone().unwrap_or_else(|| self.setup.settings.text(&THEME));
-        let place = themes.iter().position(|(name, _)| *name == now).map_or(0, |place| place + 1);
-        let name = themes[place % themes.len()].0.clone();
-        if self.theme.is_some() {
-            self.theme = Some(name);
-            self.wear(window, cx);
-        } else {
-            self.choose(&THEME, Some(Value::Text(name)), window, cx);
         }
     }
 

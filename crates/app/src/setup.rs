@@ -158,6 +158,18 @@ impl Setup {
         settings::replace(&file, &text).context(KEYS)
     }
 
+    /// Lets the keys of the preset count again. The file with the viewer's own keys stays beside it as a backup.
+    pub fn restore_keys(&mut self) -> Result<()> {
+        let file = self.folder.join(KEYS);
+        match fs::rename(&file, file.with_extension("kdl.bak")) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error).context(KEYS),
+            _ => {}
+        }
+        self.own_keys = Keys::default();
+        self.follow_settings();
+        Ok(())
+    }
+
     /// Changes an option and writes it down. Without a value, it is as usual again.
     ///
     /// If the file cannot be written, the change lasts until the app ends, and the line for the file comes back.
@@ -298,6 +310,22 @@ mod tests {
         setup.reload();
         assert_eq!(setup.layouts, before);
         assert_eq!(setup.mistakes, ["rail.kdl, line 2: there is no pane tabz"]);
+        fs::remove_dir_all(folder).expect("cleaned up");
+    }
+
+    #[test]
+    fn restored_keys_leave_a_backup() {
+        let folder = std::env::temp_dir().join(format!("restored-{}", std::process::id()));
+        let mut setup = setup_in(&folder);
+        let usual = setup.keys.key_for(&crate::keys::Command::Chatter);
+        setup.give_keys(&crate::keys::Command::Chatter, &["Z".to_owned()]).expect("a file");
+        assert_ne!(setup.keys.key_for(&crate::keys::Command::Chatter), usual);
+        for _ in 0..2 {
+            setup.restore_keys().expect("the usual keys");
+            assert_eq!(setup.keys.key_for(&crate::keys::Command::Chatter), usual);
+        }
+        assert!(fs::read_to_string(folder.join("keys.kdl.bak")).expect("a backup").contains('Z'));
+        assert_eq!(setup_in(&folder).keys.key_for(&crate::keys::Command::Chatter), usual);
         fs::remove_dir_all(folder).expect("cleaned up");
     }
 

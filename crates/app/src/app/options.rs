@@ -81,6 +81,8 @@ enum Row {
     File(&'static str, &'static str),
     Log,
     WriteExamples,
+    /// Puts all keys back to those of the preset.
+    RestoreKeys,
 }
 
 /// The icon beside the name of a page.
@@ -191,6 +193,7 @@ impl Options {
             own.extend(shown);
         }
         if self.title() == "Keybindings" {
+            own.push(Row::RestoreKeys);
             for (group, commands) in &GROUPS {
                 own.push(Row::Heading(group));
                 own.extend(commands.iter().map(Row::Key));
@@ -330,6 +333,13 @@ impl App {
             Some(Row::WriteExamples) => {
                 let note = match self.setup.write_examples() {
                     Ok(()) => self.setup.folder.display().to_string(),
+                    Err(error) => format!("{error:#}"),
+                };
+                self.say(note, cx);
+            }
+            Some(Row::RestoreKeys) => {
+                let note = match self.setup.restore_keys() {
+                    Ok(()) => "Default keybindings restored".to_owned(),
                     Err(error) => format!("{error:#}"),
                 };
                 self.say(note, cx);
@@ -768,6 +778,7 @@ impl App {
             Row::File(title, file) => (text(title), path(self.setup.folder.join(file).display().to_string())),
             Row::Log => (text("Log"), path(log_path().display().to_string())),
             Row::WriteExamples => (text("Layout, theme and filters"), push("Write examples", false)),
+            Row::RestoreKeys => (text("All keybindings"), push("Restore defaults", false)),
         };
         let mut frame = div()
             .id(("row", place))
