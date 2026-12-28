@@ -129,7 +129,15 @@ impl App {
                 area.flex().flex_col().gap_px().min_h_0().children(inner).into_any_element()
             }
             Pane::Layers(inner) => {
-                area.min_h_0().relative().children(self.panes(inner, Around::Layers, is_over, cx)).into_any_element()
+                let mut layers = self.panes(inner, Around::Layers, is_over, cx);
+                // The other panes would cover them if they were part of the picture.
+                if inner.first().is_some_and(|place| place.pane == Pane::Picture) && self.shows_controls() {
+                    let has_status = inner.iter().any(|place| place.pane == Pane::Status);
+                    let bottom = if has_status { look.status_height } else { px(0.0) };
+                    let controls = div().absolute().left_0().right_0().bottom(bottom).child(self.controls(&look, cx));
+                    layers.push(controls.into_any_element());
+                }
+                area.min_h_0().relative().children(layers).into_any_element()
             }
             Pane::Picture => self.picture(place, around, is_first, &look, cx).into_any_element(),
             Pane::Wall => area.min_h_0().child(self.wall(&look, cx)).into_any_element(),
@@ -171,11 +179,12 @@ impl App {
             Around::Layers => sized(div(), place, around, is_first),
             _ => sized(div(), place, around, is_first).relative(),
         };
-        self.with_controls(area.overflow_hidden().bg(look.void), look, cx)
+        let area = self.watched_picture(area.overflow_hidden().bg(look.void), look, cx);
+        area.children((around != Around::Layers && self.shows_controls()).then(|| self.controls(look, cx)))
     }
 
     /// Puts the watched picture into `area`, and over it what belongs there.
-    fn with_controls(&self, area: Div, look: &Look, cx: &mut Context<Self>) -> Div {
+    fn watched_picture(&self, area: Div, look: &Look, cx: &mut Context<Self>) -> Div {
         area.child(screen(self.last.clone()).size_full())
             .children(self.over_picture(look, cx))
             .on_mouse_down(
@@ -222,14 +231,15 @@ impl App {
         let watched = self.watched();
         let others: Vec<usize> = (0..self.tabs.len()).filter(|index| *index != watched).collect();
         let area = div().size_full().bg(look.void);
+        let controls = self.shows_controls().then(|| self.controls(look, cx));
         if others.is_empty() {
-            return self.with_controls(area.relative(), look, cx);
+            return self.watched_picture(area.relative(), look, cx).children(controls);
         }
         let count = cells(others.len());
         let cell = relative(1.0 / count as f32);
         let at = |place: usize| relative(place as f32 / count as f32);
         let mut large = div().absolute().left_0().top_0().w(at(count - 1)).h(at(count - 1)).p_px();
-        large = self.with_controls(large, look, cx);
+        large = self.watched_picture(large, look, cx).children(controls);
         let small = others.into_iter().enumerate().map(|(place, index)| {
             // First down the right side, then along the bottom from the left.
             let (column, row) = if place < count { (count - 1, place) } else { (place - count, count - 1) };

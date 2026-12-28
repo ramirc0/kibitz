@@ -101,7 +101,11 @@ fn slider(share: f32, area: &Area, look: &Look) -> Div {
 impl App {
     /// Whether the controls show.
     pub(super) fn shows_controls(&self) -> bool {
-        self.mouse_until.is_some() || self.held.is_some() || self.tabs.get(self.watched()).is_some_and(is_paused)
+        let has_tabs = !self.tabs.is_empty();
+        has_tabs
+            && (self.mouse_until.is_some()
+                || self.held.is_some()
+                || self.tabs.get(self.watched()).is_some_and(is_paused))
     }
 
     /// Hides the controls once the mouse has rested. Returns whether that was now.
@@ -118,9 +122,6 @@ impl App {
         let mut parts = vec![remember(&self.areas.picture).into_any_element()];
         if let Some(second) = self.second_picture(look, cx) {
             parts.push(second.into_any_element());
-        }
-        if self.shows_controls() && !self.tabs.is_empty() {
-            parts.push(self.controls(look, cx).into_any_element());
         }
         if self.shows_stats {
             parts.push(self.stats(look).into_any_element());
@@ -157,7 +158,8 @@ impl App {
             .on_click(cx.listener(move |app, _, window, cx| app.do_now(does.clone(), window, cx)))
     }
 
-    fn controls(&self, look: &Look, cx: &mut Context<Self>) -> Div {
+    /// The rewind bar and the buttons, along the lower side.
+    pub(super) fn controls(&self, look: &Look, cx: &mut Context<Self>) -> Div {
         let tab = &self.tabs[self.watched()];
         let is_paused = is_paused(tab);
         let behind = tab.screen.as_ref().map_or(0.0, |screen| screen.behind());
