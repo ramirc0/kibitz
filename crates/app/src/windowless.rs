@@ -17,8 +17,8 @@ const REFRESH: f64 = 1.0 / 60.0;
 /// Seconds after which a channel should have its first segments.
 const PATIENCE: f64 = 10.0;
 
-/// Decodes all channels at once for `seconds`, the first one in full quality. Then changes channels `hops` times.
-pub fn measure(names: &[String], seconds: f64, hops: u32) {
+/// Decodes all channels at once for `seconds`, the first one in full quality. Then changes channels `changes` times.
+pub fn measure(names: &[String], seconds: f64, changes: u32) {
     let channels: Vec<Channel> = names.iter().map(|name| Channel::open(name)).collect();
     thread::sleep(Duration::from_secs_f64(PATIENCE));
     for stream in channels.iter().filter_map(Channel::stream) {
@@ -50,9 +50,9 @@ pub fn measure(names: &[String], seconds: f64, hops: u32) {
         }
     }
     drop(screens);
-    for channel in channels.iter().cycle().take(hops as usize) {
+    for channel in channels.iter().cycle().take(changes as usize) {
         let pressed = Instant::now();
-        results.hop(pressed);
+        results.note_change(pressed);
         let mut screen = screen(channel);
         watch(1.0, |now| {
             let picture = screen.as_mut().and_then(|screen| screen.picture(now, REFRESH));

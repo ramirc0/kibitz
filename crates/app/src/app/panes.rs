@@ -187,7 +187,7 @@ impl App {
             .bg(look.void)
             .child(screen(tab.picture.clone()).size_full())
             .child(label)
-            .on_click(cx.listener(move |app, _, window, cx| app.hop_to(index, window, cx)))
+            .on_click(cx.listener(move |app, _, window, cx| app.watch(index, window, cx)))
     }
 
     fn wall(&self, look: &Look, cx: &mut Context<Self>) -> Div {
@@ -240,7 +240,7 @@ impl App {
                 .items_center()
                 .text_color(if is_current { look.text } else { look.dim })
                 .child(tab.name.clone())
-                .on_click(cx.listener(move |app, _, window, cx| app.hop_to(index, window, cx)));
+                .on_click(cx.listener(move |app, _, window, cx| app.watch(index, window, cx)));
             if is_current {
                 name = name.bg(look.picked).border_b_2().border_color(look.current);
             }
@@ -289,7 +289,7 @@ impl App {
                 .border_color(gpui::transparent_black())
                 .child(name)
                 .child(div().truncate().text_color(look.dim).children(about))
-                .on_click(cx.listener(move |app, _, window, cx| app.hop_to(index, window, cx)));
+                .on_click(cx.listener(move |app, _, window, cx| app.watch(index, window, cx)));
             if index == self.current {
                 row = row.bg(look.picked).border_color(look.current);
             }
@@ -446,8 +446,8 @@ impl App {
             lines.push(("Behind live".to_owned(), format!("{:.1} s", screen.behind())));
         }
         lines.push(("Refresh".to_owned(), format!("{:.1} Hz", 1.0 / self.refresh.seconds)));
-        if let Some(hop) = self.measurements.hops.last().and_then(|hop| hop.picture) {
-            lines.push(("Last change".to_owned(), format!("{hop:.0} ms")));
+        if let Some(change) = self.measurements.changes.last().and_then(|change| change.picture) {
+            lines.push(("Last change".to_owned(), format!("{change:.0} ms")));
         }
         let rows = lines.into_iter().map(|(name, value)| {
             div().flex().gap_2().child(div().w(px(120.0)).text_color(look.over_dim).child(name)).child(value)

@@ -37,7 +37,7 @@ const CHAT_INTERVAL: Duration = Duration::from_millis(50);
 /// Messages per second that a channel may add to the chat of all channels.
 const SHARE: u32 = 2;
 
-/// How long a note stays, and how long names show after a hop.
+/// How long a note stays, and how long names show after changing channels.
 const BRIEF: Duration = Duration::from_millis(2500);
 
 /// Something that happens to the messages of a channel.

@@ -94,7 +94,7 @@ impl Playback {
         if let Some(picture) = picture {
             self.queue.room.notify_one();
             let delay = due - picture.moment;
-            // The first picture after a hop is not late. Its past was left out on purpose.
+            // The first picture after changing channels is not late. Its past was left out on purpose.
             let left_out = self.queue.left_out.swap(0, Ordering::Relaxed);
             if self.current.is_some() {
                 self.punctuality.due += count as u64 + left_out;

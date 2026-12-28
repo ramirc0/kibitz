@@ -17,12 +17,12 @@ pub struct Measurements {
     pub punctuality: Vec<(String, bool, Punctuality)>,
     /// Each channel, and how many messages its chat brought.
     pub messages: Vec<(String, usize)>,
-    /// The hops so far.
-    pub hops: Vec<Hop>,
+    /// The changes so far.
+    pub changes: Vec<Change>,
 }
 
 /// One change of the channel.
-pub struct Hop {
+pub struct Change {
     /// When the key was pressed.
     pressed: Instant,
     /// Milliseconds until the first picture.
@@ -36,25 +36,25 @@ pub struct Hop {
 }
 
 impl Measurements {
-    /// Notes that a hop was asked for at `pressed`.
-    pub fn hop(&mut self, pressed: Instant) {
-        self.hops.push(Hop { pressed, picture: None, sharp: None, step: None, shown: None });
+    /// Notes that a change was asked for at `pressed`.
+    pub fn note_change(&mut self, pressed: Instant) {
+        self.changes.push(Change { pressed, picture: None, sharp: None, step: None, shown: None });
     }
 
     /// Notes what the watched channel shows at `now`.
     pub fn show(&mut self, picture: Option<&Picture>, sharp: bool, now: Instant) {
-        let (Some(hop), Some(picture)) = (self.hops.last_mut(), picture) else {
+        let (Some(change), Some(picture)) = (self.changes.last_mut(), picture) else {
             return;
         };
-        let passed = (now - hop.pressed).as_secs_f64() * 1e3;
-        if hop.picture.is_none() {
-            hop.picture = Some(passed);
+        let passed = (now - change.pressed).as_secs_f64() * 1e3;
+        if change.picture.is_none() {
+            change.picture = Some(passed);
         }
-        if sharp && hop.sharp.is_none() {
-            hop.sharp = Some(passed);
-            hop.step = hop.shown.map(|shown| picture.moment - shown);
+        if sharp && change.sharp.is_none() {
+            change.sharp = Some(passed);
+            change.step = change.shown.map(|shown| picture.moment - shown);
         }
-        hop.shown = Some(picture.moment);
+        change.shown = Some(picture.moment);
     }
 
     /// Prints the results.
@@ -68,13 +68,16 @@ impl Measurements {
         for (name, count) in &self.messages {
             println!("{name}: {count} messages");
         }
-        if !self.hops.is_empty() {
-            let count = self.hops.len();
-            let shown = self.hops.iter().filter(|hop| hop.picture.is_some()).count();
-            println!("hops: {shown} of {count} showed a picture");
-            print_spread("key to picture", self.hops.iter().filter_map(|hop| hop.picture));
-            print_spread("key to best quality", self.hops.iter().filter_map(|hop| hop.sharp));
-            print_spread("step at the change", self.hops.iter().filter_map(|hop| hop.step.map(|step| step * 1e3)));
+        if !self.changes.is_empty() {
+            let count = self.changes.len();
+            let shown = self.changes.iter().filter(|change| change.picture.is_some()).count();
+            println!("changes: {shown} of {count} showed a picture");
+            print_spread("key to picture", self.changes.iter().filter_map(|change| change.picture));
+            print_spread("key to best quality", self.changes.iter().filter_map(|change| change.sharp));
+            print_spread(
+                "step at the change",
+                self.changes.iter().filter_map(|change| change.step.map(|step| step * 1e3)),
+            );
         }
     }
 }

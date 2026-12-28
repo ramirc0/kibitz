@@ -63,9 +63,9 @@ struct Arguments {
     /// Stop after this many seconds and print the measurements.
     #[arg(long)]
     seconds: Option<f64>,
-    /// Hop to the next channel this many times, then stop and print the measurements.
+    /// Change to the next channel this many times, then stop and print the measurements.
     #[arg(long, default_value_t = 0)]
-    hops: u32,
+    changes: u32,
     /// Record these channels from the start.
     #[arg(long, value_delimiter = ',', requires = "recordings")]
     record: Vec<String>,
@@ -75,7 +75,7 @@ struct Arguments {
     /// Add this many made-up messages per second to the first chat.
     #[arg(long, default_value_t = 0)]
     flood: u32,
-    /// Decode without a window, for a computer whose screen is locked. Takes --seconds and --hops.
+    /// Decode without a window, for a computer whose screen is locked. Takes --seconds and --changes.
     #[arg(long)]
     windowless: bool,
     /// After that time, open these channels too, one each minute.
@@ -88,7 +88,7 @@ fn main() -> Result<()> {
     ffmpeg_next::init()?;
     let arguments = Arguments::parse();
     if arguments.windowless {
-        windowless::measure(&arguments.channels, arguments.seconds.unwrap_or(20.0), arguments.hops);
+        windowless::measure(&arguments.channels, arguments.seconds.unwrap_or(20.0), arguments.changes);
         return Ok(());
     }
     let setup = Setup::open(&arguments.files, script::fallback_fonts())?;
@@ -126,14 +126,14 @@ async fn run(arguments: Arguments, setup: Setup, cx: &mut AsyncApp) -> Result<()
         })
     });
     let window = window.await?;
-    if arguments.seconds.is_some() || arguments.hops > 0 || arguments.keys.is_some() {
+    if arguments.seconds.is_some() || arguments.changes > 0 || arguments.keys.is_some() {
         measure(window, &arguments, cx).await?;
         cx.update(|cx| cx.quit());
     }
     Ok(())
 }
 
-/// Hops from channel to channel, waits, and prints what the window has shown.
+/// Goes from channel to channel, waits, and prints what the window has shown.
 async fn measure(window: WindowHandle<App>, arguments: &Arguments, cx: &mut AsyncApp) -> Result<()> {
     let executor = cx.background_executor().clone();
     let pause = |seconds| executor.timer(Duration::from_secs_f64(seconds));
@@ -155,10 +155,10 @@ async fn measure(window: WindowHandle<App>, arguments: &Arguments, cx: &mut Asyn
     let next = keystroke("L");
     // A typed handle would hold on to the app while the key reaches it.
     let keyboard = AnyWindowHandle::from(window);
-    for hop in 0..arguments.hops {
+    for change in 0..arguments.changes {
         keyboard.update(cx, |_, window, cx| window.dispatch_keystroke(next.clone(), cx))?;
         // Long enough for the best quality, but not in step with the segments.
-        pause(1.9 + f64::from(hop % 7) * 0.13).await;
+        pause(1.9 + f64::from(change % 7) * 0.13).await;
     }
     pause(arguments.seconds.unwrap_or(0.0)).await;
     let print = |cx: &mut AsyncApp| {

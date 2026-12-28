@@ -19,7 +19,7 @@ const REACTION: f64 = 10.0;
 
 impl App {
     /// Watches the channel at `index`.
-    pub fn hop_to(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn watch(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index == self.current || index >= self.tabs.len() {
             return;
         }
@@ -43,7 +43,7 @@ impl App {
         if !is_pinned {
             self.since = now;
             self.open_screens(now);
-            self.measurements.hop(now);
+            self.measurements.note_change(now);
         }
     }
 
@@ -157,19 +157,19 @@ impl App {
             _ if tabs == 0 => {}
             Command::NextChannel => {
                 let next = order.count.map_or((self.current + 1) % tabs, |number| number.max(1) - 1);
-                self.hop_to(next, window, cx);
+                self.watch(next, window, cx);
             }
-            Command::PreviousChannel => self.hop_to((self.current + tabs - count % tabs) % tabs, window, cx),
+            Command::PreviousChannel => self.watch((self.current + tabs - count % tabs) % tabs, window, cx),
             Command::LastChannel => {
                 let previous = self.previous.clone();
                 if let Some(place) = self.tabs.iter().position(|tab| Some(&tab.name) == previous.as_ref()) {
-                    self.hop_to(place, window, cx);
+                    self.watch(place, window, cx);
                 }
             }
             Command::NextMention => {
                 let after = (1..tabs).map(|step| (self.current + step) % tabs);
                 match after.into_iter().find(|place| self.tabs[*place].mentions > 0) {
-                    Some(place) => self.hop_to(place, window, cx),
+                    Some(place) => self.watch(place, window, cx),
                     None => self.say("Nobody mentioned you", cx),
                 }
             }
@@ -247,7 +247,7 @@ impl App {
             return None;
         };
         if let Some(place) = self.tabs.iter().position(|tab| Some(&tab.name) == line.origin.as_ref()) {
-            self.hop_to(place, window, cx);
+            self.watch(place, window, cx);
         }
         Some((line.name, line.sent))
     }
@@ -338,7 +338,7 @@ impl App {
         if place <= self.current {
             self.current += 1;
         }
-        self.hop_to(place, window, cx);
+        self.watch(place, window, cx);
     }
 
     fn move_channel(&mut self, place: usize) {
@@ -436,6 +436,6 @@ impl App {
         if self.tabs.len() == 1 {
             self.arrive(false);
         }
-        self.hop_to(place, window, cx);
+        self.watch(place, window, cx);
     }
 }
