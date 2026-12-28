@@ -58,6 +58,8 @@ pub struct Areas {
     /// What can be clicked, for the labels.
     pub clickable: Clickable,
     pub picture: Area,
+    /// The list of what the last word can become.
+    pub completions: Area,
     timeline: Area,
     volume: Area,
 }

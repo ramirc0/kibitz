@@ -175,6 +175,10 @@ impl App {
             return true;
         }
         let Some(page) = &self.page else { return false };
+        if matches!(page, Page::Options(options) if options.takes_keys()) {
+            self.press_new_key(name, window, cx);
+            return true;
+        }
         if matches!(name, "Escape" | "q") {
             self.close_page(cx);
             return true;
@@ -199,6 +203,11 @@ impl App {
     /// Whether chat shows what a search has found.
     pub(super) fn is_searching(&self, cx: &gpui::App) -> bool {
         self.room().is_some_and(|room| !room.read(cx).searched().is_empty())
+    }
+
+    /// Whether a message is picked, so that chat stands still.
+    fn reads_back(&self, cx: &gpui::App) -> bool {
+        self.room().is_some_and(|room| room.read(cx).picked().is_some())
     }
 
     /// Whether the viewer picks messages or a stretch of video.
@@ -227,7 +236,7 @@ impl App {
     }
 
     /// Writes the picked command into the command line.
-    fn complete_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn complete_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let found = super::command_line::matching_commands(&self.input().read(cx).value());
         if let Some(name) = found.get(self.picked.min(found.len().saturating_sub(1))) {
             let text = format!("{name} ");
@@ -315,6 +324,10 @@ impl App {
             Command::Louder => self.turn_to(self.volume + 0.05 * count as f32, cx),
             Command::Quieter => self.turn_to(self.volume - 0.05 * count as f32, cx),
             Command::Normal => {
+                let is_busy = self.shows_stats || self.is_picking(cx) || self.is_searching(cx) || self.reads_back(cx);
+                if self.is_fullscreen && !is_busy {
+                    window.toggle_fullscreen();
+                }
                 self.shows_stats = false;
                 self.picked_from = None;
                 self.in_room(cx, Room::follow);
@@ -363,8 +376,11 @@ impl App {
                     room.search_from_here(&name);
                 }
             }),
+            Command::Write if self.tabs[self.current].replay.is_some() => {}
+            Command::Write if self.account.is_none() => self.sign_in_or_out(window, cx),
             Command::Write => {
                 let current = self.current;
+                self.shows_chat = true;
                 if self.tabs[current].draft.is_empty() {
                     self.tabs[current].answers = None;
                 }

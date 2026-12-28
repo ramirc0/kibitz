@@ -551,7 +551,10 @@ impl App {
         let legend = legend.child(entry(theme.faint, format!("Not kept, {}", size(others))));
         let input = matches!(self.ask, Some(Ask::Recordings)).then(|| self.input());
         let wanted = page.found.as_ref().map_or("", |(wanted, _)| wanted);
-        let search = search_field(input, wanted, theme)
+        let is_asked = input.is_some();
+        let search = search_field(input, wanted, theme);
+        let search = if is_asked { self.left_by_a_click(search, cx) } else { search };
+        let search = search
             .id("search-recordings")
             .on_click(cx.listener(|app, _, window, cx| app.press_on_library("/", window, cx)));
         let facts = div().flex().flex_wrap().gap_x(px(22.0)).text_color(theme.dim).children(facts);

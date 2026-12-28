@@ -251,6 +251,8 @@ pub struct App {
     shows_stats: bool,
     page: Option<Page>,
     ask: Option<Ask>,
+    /// What the line held when it began to ask.
+    text_before: SharedString,
     /// The labels on what can be clicked, while they show.
     labels: Option<Labels>,
     /// Where the stretch of video begins that the viewer picks.
@@ -366,6 +368,7 @@ impl App {
             shows_stats: false,
             page: None,
             ask: None,
+            text_before: SharedString::default(),
             labels: None,
             picked_from: None,
             focused: ChatPane::Current,
@@ -428,6 +431,12 @@ impl App {
         window.focus(&self.focus, cx);
         let input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(&input, window, Self::hear_input).detach();
+        // Without this, keys would go nowhere once the line for text is no longer drawn.
+        cx.on_focus_lost(window, |app, window, cx| {
+            app.ask = None;
+            app.enter(Mode::Normal, window, cx);
+        })
+        .detach();
         self.input = Some(input);
         match self.setup.changes() {
             Ok(changes) => Self::follow_files(changes, window, cx),

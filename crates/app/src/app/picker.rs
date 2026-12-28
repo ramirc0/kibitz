@@ -1,16 +1,16 @@
 //! Boxes with a list: channels to go to, commands, the keys that can follow, and all keys.
 
 use gpui::{
-    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, black, div, px, relative,
 };
 
-use super::App;
 use super::command_line::matching_commands;
 use super::elements::{
     capitalized, face, fact, heading, key, name, over_window, raised, tip, tips, typed_text, viewers,
 };
 use super::panes::screen;
+use super::{App, Mode};
 use crate::icons::{Icon, icon};
 use crate::info::{Info, duration};
 use crate::keys::{Command, GROUPS};
@@ -175,17 +175,35 @@ impl App {
                 let value = div().ml(px(16.0)).max_w(relative(0.5)).truncate().text_color(theme.dim);
                 value.child(self.value_in_words(setting, cx))
             });
-            let keys = Command::named(&name).and_then(|command| self.setup.keys.key_for(&command));
+            let does = Command::named(&name);
+            let keys = does.as_ref().and_then(|command| self.setup.keys.key_for(command));
             let name = div().flex_1().min_w_0().truncate().font(theme.code_font.clone()).child(name);
             let row = line("").rounded(theme.radius).child(name).children(value);
             let row = row.children(keys.map(|keys| key(keys, theme)));
-            if place == picked { row.bg(theme.picked) } else { row }
+            let row = if place == picked { row.bg(theme.picked) } else { row.hover(|row| row.bg(theme.key)) };
+            row.id(("command", place))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |app, _, window, cx| match &does {
+                    Some(command) => {
+                        app.enter(Mode::Normal, window, cx);
+                        app.do_now(command.clone(), window, cx);
+                    }
+                    None => {
+                        app.picked = place;
+                        app.complete_command(window, cx);
+                    }
+                }))
         });
         let rows = div().p(px(6.0)).children(rows.collect::<Vec<_>>());
         let typed = typed_text(self.input(), theme.size, theme.line_height);
         let typed = line(":").h(px(36.0)).mx(px(6.0)).font(theme.code_font.clone()).child(typed);
         let command = raised(theme).w(px(520.0)).max_w(self.size.width - px(16.0)).child(rows);
         let command = command.child(div().border_t_1().border_color(theme.edge).child(typed));
+        let command = command.on_mouse_down_out(cx.listener(|app, _, window, cx| app.leave_text(window, cx)));
         div().absolute().left(px(8.0)).bottom(theme.status_height + px(8.0)).child(command)
     }
 

@@ -63,7 +63,7 @@ impl App {
             .text_color(theme.dim)
             .text_size(text_size(theme))
             .line_height(line_height(theme))
-            .child(mode.child(name));
+            .child(button("mode", mode.child(name), Command::Normal, cx));
         line = match self.mode {
             Mode::Searching => line.children(self.search_facts(theme, cx)),
             _ if self.is_searching(cx) => line.children(self.search_facts(theme, cx)),
@@ -94,12 +94,13 @@ impl App {
         }))
     }
 
-    fn search_facts(&self, theme: &Theme, cx: &gpui::App) -> Vec<Div> {
+    fn search_facts(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Div> {
         let (place, count) = self.room().map_or((0, 0), |room| room.read(cx).matching());
         let searched = self.room().map_or(SharedString::default(), |room| room.read(cx).searched());
         let code = div().flex_none().flex().items_center().font(theme.code_font.clone()).text_color(theme.text);
         let code = if self.mode == Mode::Searching {
-            code.child("/").child(typed_text(self.input(), text_size(theme), line_height(theme)).w(px(220.0)))
+            let typed = typed_text(self.input(), text_size(theme), line_height(theme)).w(px(220.0));
+            code.child("/").child(self.left_by_a_click(typed, cx))
         } else {
             code.child(format!("/{searched}"))
         };

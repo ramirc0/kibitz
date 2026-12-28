@@ -3,7 +3,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{Bounds, Context, Div, FontWeight, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, px};
+use gpui::{
+    Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Styled, Window, canvas, div, px,
+};
 
 use super::App;
 use crate::keys::Command;
@@ -77,7 +80,7 @@ impl App {
         }
     }
 
-    pub(super) fn labels(&self, theme: &Theme) -> Vec<Div> {
+    pub(super) fn labels(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Div> {
         let Some(labels) = &self.labels else { return Vec::new() };
         let left =
             labels.targets.iter().filter_map(|(name, bounds, _)| Some((name.strip_prefix(&labels.typed)?, bounds)));
@@ -96,7 +99,12 @@ impl App {
                 .font_weight(FontWeight::BOLD)
                 .child(name.to_uppercase())
         });
-        labels.collect()
+        let leave = cx.listener(|app, _: &MouseDownEvent, _, cx| {
+            app.labels = None;
+            cx.notify();
+        });
+        let ground = div().absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, leave);
+        [ground].into_iter().chain(labels).collect()
     }
 }
 

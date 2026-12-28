@@ -1,9 +1,9 @@
 //! Puts the panes of a layout on screen, and everything that opens over them.
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, black, bounds, canvas, div, point, px,
-    size,
+    AnyElement, Bounds, Context, Div, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, black, bounds,
+    canvas, div, point, px, size,
 };
 
 use super::elements::{field, heading, over_window, raised, tip, tips, typed_text};
@@ -231,15 +231,11 @@ impl App {
         have(panes, |pane| matches!(pane, Pane::Tabs | Pane::Channels | Pane::Stills | Pane::Wall))
     }
 
-    /// The page that has the window to itself, below a bar with its name.
-    fn page(&self, width: f32, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let (sign, title, body) = match &self.page {
-            Some(Page::Options(options)) => (Icon::Settings, "Settings", self.options(options, width, theme, cx)),
-            Some(Page::Recordings(page)) => (Icon::Recordings, "Recordings", self.library_page(page, width, theme, cx)),
-            _ => return None,
-        };
-        let close = div()
+    /// Closes a page or box.
+    pub(super) fn close_page_button(theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
             .id("close-page")
+            .flex_none()
             .p(px(6.0))
             .rounded(theme.radius)
             .text_color(theme.dim)
@@ -247,7 +243,17 @@ impl App {
             .hover(|close| close.bg(theme.picked).text_color(theme.text))
             .child(icon(Icon::Close, px(18.0)))
             .tooltip(hint::with_key("Close".into(), "Escape".to_owned()))
-            .on_click(cx.listener(|app, _, _, cx| app.close_page(cx)));
+            .on_click(cx.listener(|app, _, _, cx| app.close_page(cx)))
+    }
+
+    /// The page that has the window to itself, below a bar with its name.
+    fn page(&self, width: f32, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let (sign, title, body) = match &self.page {
+            Some(Page::Options(options)) => (Icon::Settings, "Settings", self.options(options, width, theme, cx)),
+            Some(Page::Recordings(page)) => (Icon::Recordings, "Recordings", self.library_page(page, width, theme, cx)),
+            _ => return None,
+        };
+        let close = Self::close_page_button(theme, cx);
         let bar = div()
             .flex_none()
             .h(px(PAGE_BAR))
@@ -268,8 +274,18 @@ impl App {
     }
 
     /// The line in which something is typed.
-    pub(super) fn text(&self, theme: &Theme) -> Div {
-        typed_text(self.input(), theme.size, theme.line_height)
+    pub(super) fn text(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        self.left_by_a_click(typed_text(self.input(), theme.size, theme.line_height), cx)
+    }
+
+    /// Lets a click beside `field` leave the line for text in it.
+    pub(super) fn left_by_a_click(&self, field: Div, cx: &mut Context<Self>) -> Div {
+        field.on_mouse_down_out(cx.listener(|app, event: &MouseDownEvent, window, cx| {
+            let is_on_list = !app.completions(cx).is_empty() && app.areas.completions.get().contains(&event.position);
+            if app.mode != Mode::Normal && !is_on_list {
+                app.leave_text(window, cx);
+            }
+        }))
     }
 
     /// An icon that does something when it is clicked. What that is shows when the mouse rests on it.
@@ -305,7 +321,7 @@ impl App {
         match self.mode {
             Mode::Picking if !self.tabs.is_empty() => boxes.push(self.picker(theme, cx).into_any_element()),
             Mode::Commanding => boxes.push(self.command_box(theme, cx).into_any_element()),
-            Mode::Asking if !self.asks_in_place() => boxes.push(self.question(theme).into_any_element()),
+            Mode::Asking if !self.asks_in_place() => boxes.push(self.question(theme, cx).into_any_element()),
             _ => {}
         }
         boxes.extend(self.key_menu(theme).map(IntoElement::into_any_element));
@@ -313,10 +329,11 @@ impl App {
     }
 
     /// A question that no page has a place for.
-    fn question(&self, theme: &Theme) -> Div {
+    fn question(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let footer =
             tips([tip("Enter", "OK", theme), tip("Escape", "Cancel", theme)].map(Div::into_any_element), theme);
-        let question = raised(theme).w(px(560.0)).child(field(theme).m(px(16.0)).child(self.text(theme))).child(footer);
+        let question =
+            raised(theme).w(px(560.0)).child(field(theme).m(px(16.0)).child(self.text(theme, cx))).child(footer);
         over_window().pt(px(160.0)).flex().justify_center().items_start().child(question)
     }
 
@@ -324,6 +341,7 @@ impl App {
     fn mentions_box(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let pane = self.mentions_pane(div().size_full().relative(), theme, cx);
         let mentions = raised(theme).w(px(620.0)).h(px(560.0)).overflow_hidden().child(pane);
+        let mentions = mentions.on_mouse_down_out(cx.listener(|app, _, _, cx| app.close_page(cx)));
         over_window().flex().items_center().justify_center().child(mentions)
     }
 }
@@ -349,7 +367,7 @@ impl Render for App {
             .text_color(theme.text);
         if self.tabs.is_empty() && !self.shows_page() {
             let first = self.first_page(&theme, cx);
-            return frame.child(first).children(self.boxes(&theme, cx)).children(self.labels(&theme));
+            return frame.child(first).children(self.boxes(&theme, cx)).children(self.labels(&theme, cx));
         }
         let places = self.places(&theme);
         let window_size = size(f32::from(self.size.width), f32::from(self.size.height));
@@ -358,7 +376,7 @@ impl Render for App {
         placed.sort_by_key(|placed| placed.is_over);
         let is_bare = placed.iter().any(|placed| placed.is_over);
         let panes: Vec<_> = placed.iter().map(|placed| self.pane(placed, &theme, cx)).collect();
-        let labels = self.labels(&theme);
+        let labels = self.labels(&theme, cx);
         let frame = if is_bare { frame.bg(black()) } else { frame };
         frame.children(panes).children(self.boxes(&theme, cx)).children(labels)
     }

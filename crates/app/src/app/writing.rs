@@ -1,8 +1,12 @@
 //! Writing messages: completing emotes and names, answering somebody, and sending.
 
-use gpui::{Context, Div, ParentElement, SharedString, Styled, Window, div, img, px};
+use gpui::{
+    Context, Div, InteractiveElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, img, px,
+};
 
 use super::elements::raised;
+use super::player::remember;
 use super::{App, Mode};
 use crate::room::Images;
 use crate::theme::Theme;
@@ -119,7 +123,7 @@ impl App {
     }
 
     /// What the last word can become.
-    pub(super) fn completion_list(&self, theme: &Theme, cx: &gpui::App) -> Option<Div> {
+    pub(super) fn completion_list(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let completions = self.completions(cx);
         if completions.is_empty() {
             return None;
@@ -149,9 +153,20 @@ impl App {
                 .child(completion.text)
                 .child(div().flex_1())
                 .child(div().text_color(theme.dim).child(completion.from));
-            if place == picked { row.bg(theme.picked) } else { row }
+            let row = if place == picked { row.bg(theme.picked) } else { row.hover(|row| row.bg(theme.key)) };
+            row.id(("completion", place))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    app.picked = place;
+                    app.complete(window, cx);
+                }))
         });
-        Some(raised(theme).p(px(5.0)).children(rows.collect::<Vec<_>>()))
+        let list = raised(theme).p(px(5.0)).children(rows.collect::<Vec<_>>());
+        Some(list.child(remember(&self.areas.completions)))
     }
 }
 

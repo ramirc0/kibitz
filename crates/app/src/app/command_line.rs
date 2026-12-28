@@ -78,6 +78,7 @@ impl App {
             Ask::WebsiteToken => "Website token",
         };
         let text = text.into();
+        self.text_before = text.clone();
         let is_secret = matches!(ask, Ask::WebsiteToken);
         self.enter(Mode::Asking, window, cx);
         self.ask = Some(ask);
@@ -86,6 +87,17 @@ impl App {
             input.set_value(text, window, cx);
             input.set_masked(is_secret, window, cx);
         });
+    }
+
+    /// Leaves the line for text because the viewer clicked beside it. A value that was typed counts, as in any form.
+    pub(super) fn leave_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input().read(cx).value();
+        let is_value = matches!(self.ask, Some(Ask::Setting(_) | Ask::Note(_) | Ask::Recordings | Ask::WebsiteToken));
+        if self.mode == Mode::Asking && is_value && text != self.text_before {
+            return self.answer(&text, window, cx);
+        }
+        self.ask = None;
+        self.enter(Mode::Normal, window, cx);
     }
 
     /// Takes the answer to what a page asked for.

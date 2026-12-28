@@ -11,7 +11,7 @@ use notify::{RecursiveMode, Watcher};
 
 use crate::file::Mistake;
 use crate::filter::{self, Filters, USUAL};
-use crate::keys::Keys;
+use crate::keys::{Command, Keys};
 use crate::layout::Layout;
 use crate::settings::{self, KEY_SET, Setting, Settings, Value};
 use crate::theme::Theme;
@@ -44,6 +44,9 @@ const SETTINGS: &str = "settings.kdl";
 
 /// The name of the file with the rules for messages.
 const FILTERS: &str = "filters.kdl";
+
+/// The file with the keys that the viewer changed.
+const KEYS: &str = "keys.kdl";
 
 /// The folder for files that can be deleted at any time.
 pub fn cache_folder() -> PathBuf {
@@ -134,23 +137,40 @@ impl Setup {
         reread(&self.folder.join("layouts"), &mut self.layouts, Layout::read, &mut mistakes);
         reread(&self.folder.join("themes"), &mut self.themes, |text| Theme::read(text, fallbacks), &mut mistakes);
         reread_one(&self.folder, "fullscreen.kdl", &mut self.fullscreen, Layout::read, &mut mistakes);
-        reread_one(&self.folder, "keys.kdl", &mut self.own_keys, Keys::read, &mut mistakes);
+        reread_one(&self.folder, KEYS, &mut self.own_keys, Keys::read, &mut mistakes);
         reread_one(&self.folder, SETTINGS, &mut self.settings, Settings::read, &mut mistakes);
         reread_one(&self.folder, FILTERS, &mut self.filters, Filters::read, &mut mistakes);
         self.mistakes = mistakes;
         self.follow_settings();
     }
 
-    /// Uses the set of keys that the settings name.
-    fn follow_settings(&mut self) {
+    /// The set of keys that the settings name, without the changes of the viewer.
+    pub fn usual_keys(&self) -> Keys {
         let set = match self.settings.text(&KEY_SET).as_ref() {
             "twitch" => include_str!("../files/keys/twitch.kdl"),
             _ => include_str!("../files/keys/vim.kdl"),
         };
-        match Keys::read(set) {
-            Ok(set) => self.keys = set.changed_by(&self.own_keys),
-            Err(mistake) => log::error!("the keys that ship: {mistake}"),
-        }
+        Keys::read(set).unwrap_or_else(|mistake| {
+            log::error!("the keys that ship: {mistake}");
+            Keys::default()
+        })
+    }
+
+    fn follow_settings(&mut self) {
+        self.keys = self.usual_keys().changed_by(&self.own_keys);
+    }
+
+    /// Lets exactly these keys lead to a command, and writes that down.
+    pub fn give_keys(&mut self, command: &Command, wanted: &[String]) -> Result<()> {
+        let file = self.folder.join(KEYS);
+        let text = match fs::read_to_string(&file) {
+            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+            text => text.context(KEYS)?,
+        };
+        let text = self.usual_keys().give(&text, command, wanted).map_err(|mistake| anyhow!(mistake.problem))?;
+        self.own_keys = Keys::read(&text)?;
+        self.follow_settings();
+        settings::replace(&file, &text).context(KEYS)
     }
 
     /// Changes an option and writes it down. Without a value, it is as usual again.

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use gpui::{Keystroke, SharedString};
-use kdl::KdlValue;
+use kdl::{KdlEntry, KdlNode, KdlValue};
 
 use crate::file::{File, Mistake};
 use crate::renamed;
@@ -397,7 +397,7 @@ impl Keys {
             };
             let command = command.ok_or_else(|| file.mistake(node, format!("there is no command {name}")))?;
             // Nothing has to wait for a timeout when no sequence is the beginning of another one.
-            if let Some(other) = keys.keys().find(|other| other.starts_with(&typed) || typed.starts_with(other)) {
+            if let Some(other) = keys.keys().find(|other| collide(other, &typed)) {
                 return Err(file.mistake(node, format!("it collides with {:?}", other.join(" "))));
             }
             if typed.len() > 1 && is_digit(&typed[0]) {
@@ -411,7 +411,7 @@ impl Keys {
     /// The same keys with `changes`. These win over all keys that they collide with.
     pub fn changed_by(&self, changes: &Self) -> Self {
         let mut keys = self.0.clone();
-        keys.retain(|typed, _| !changes.0.keys().any(|new| new.starts_with(typed) || typed.starts_with(new)));
+        keys.retain(|typed, _| !changes.0.keys().any(|new| collide(new, typed)));
         keys.extend(changes.0.clone());
         keys.retain(|_, command| *command != Command::Nothing);
         Self(keys)
@@ -494,6 +494,51 @@ impl Keys {
         found.sort_by_key(|keys| keys.len());
         found.into_iter().map(|keys| keys.join(" "))
     }
+
+    /// The other commands that lose their keys when `typed` leads to `command`.
+    pub fn losing_to(&self, typed: &[String], command: &Command) -> Vec<Command> {
+        let mut losing: Vec<Command> = Vec::new();
+        for (keys, other) in &self.0 {
+            if other != command && collide(keys, typed) && !losing.contains(other) {
+                losing.push(other.clone());
+            }
+        }
+        losing
+    }
+
+    /// Changes the text of a file, which changes these keys, so that `wanted` are all the keys that lead to `command`.
+    ///
+    /// They win over whatever they collide with. Comments in the file stay.
+    pub fn give(&self, text: &str, command: &Command, wanted: &[String]) -> Result<String, Mistake> {
+        let split = |typed: &str| typed.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let is_free = |typed: &str| !wanted.iter().any(|wanted| collide(&split(wanted), &split(typed)));
+        let mut document = File::read(text)?.document;
+        document.nodes_mut().retain(|node| {
+            let leads_here =
+                node.get(0).and_then(KdlValue::as_string).and_then(Command::named).as_ref() == Some(command);
+            !leads_here && is_free(node.name().value())
+        });
+        let is_told =
+            |typed: &str| document.nodes().iter().any(|node| collide(&split(node.name().value()), &split(typed)));
+        let unwanted: Vec<String> = self.keys_for(command).filter(|typed| is_free(typed) && !is_told(typed)).collect();
+        let mut lead = |typed: &str, command: &Command| {
+            let mut node = KdlNode::new(typed);
+            node.push(KdlEntry::new(command.name()));
+            node.autoformat();
+            document.nodes_mut().push(node);
+        };
+        unwanted.iter().for_each(|typed| lead(typed, &Command::Nothing));
+        for typed in wanted.iter().filter(|typed| self.0.get(&split(typed)) != Some(command)) {
+            lead(typed, command);
+        }
+        let text = document.to_string();
+        Self::read(&text).map(|_| text)
+    }
+}
+
+/// Whether one of these sequences is the beginning of the other, so that only one of them can work.
+fn collide(one: &[String], other: &[String]) -> bool {
+    one.starts_with(other) || other.starts_with(one)
 }
 
 fn is_digit(key: &String) -> bool {
@@ -664,5 +709,35 @@ mod tests {
         let keys = Keys::read(include_str!("../files/keys/twitch.kdl")).expect("the keys that ship");
         assert_eq!(keys.key_for(&Command::Pause).as_deref(), Some("Space"));
         assert_eq!(keys.reading(&["Ctrl-3".to_owned()]), order(Command::Channel(3), None, false));
+    }
+
+    #[test]
+    fn a_command_takes_other_keys() {
+        let set = Keys::read(include_str!("../files/keys/vim.kdl")).expect("the keys that ship");
+        let change = |text: &str, command: &Command, wanted: &[&str]| {
+            let wanted: Vec<String> = wanted.iter().map(|typed| (*typed).to_owned()).collect();
+            let text = set.give(text, command, &wanted).expect("keys that fit");
+            let keys = set.changed_by(&Keys::read(&text).expect("a file that can be read"));
+            (text, keys)
+        };
+        let of = |keys: &Keys, command: &Command| keys.keys_for(command).collect::<Vec<_>>();
+
+        let (text, keys) = change("// mine\n\"Q\" \"stats\"\n", &Command::Mute, &["z"]);
+        assert_eq!(of(&keys, &Command::Mute), ["z"]);
+        assert_eq!(of(&keys, &Command::Stats), ["I", "Q"]);
+        assert!(text.starts_with("// mine\n"), "{text}");
+
+        // It takes a key from another command, which gets it back.
+        let (text, keys) = change(&text, &Command::Mute, &["p"]);
+        assert_eq!((of(&keys, &Command::Mute), of(&keys, &Command::Pause)), (vec!["p".to_owned()], vec![]));
+        assert_eq!(set.losing_to(&["p".to_owned()], &Command::Mute), [Command::Pause]);
+        let (text, keys) = change(&text, &Command::Pause, &["p"]);
+        assert_eq!((of(&keys, &Command::Mute), of(&keys, &Command::Pause)), (vec![], vec!["p".to_owned()]));
+
+        // With its usual keys, nothing is left of it in the file.
+        let (text, _) = change(&text, &Command::Mute, &["m"]);
+        assert_eq!(text, "// mine\n\"Q\" \"stats\"\n");
+        let digits = ["1 g".to_owned()];
+        assert!(set.give("", &Command::Mute, &digits).is_err());
     }
 }

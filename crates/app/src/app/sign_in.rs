@@ -127,6 +127,7 @@ impl App {
     }
 
     pub(super) fn sign_in_box(&self, state: &SignIn, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let close = Self::close_page_button(theme, cx);
         let button = |text: &'static str| {
             div()
                 .id("sign-in-enter")
@@ -158,7 +159,9 @@ impl App {
                 .child(letters)
         };
         let page = raised(theme).w(px(640.0)).max_w(relative(0.92)).px(px(30.0)).py(px(26.0));
-        let page = page.flex().flex_col().gap(px(15.0)).child(heading("Sign in to Twitch", 22.0, theme));
+        let page = page.flex().flex_col().gap(px(15.0));
+        let head = div().flex().items_center().justify_between().child(heading("Sign in to Twitch", 22.0, theme));
+        let page = page.child(head.child(close));
         let page = match state {
             SignIn::NoClient => page.child(div().text_color(theme.dim).child("This build has no client ID.")),
             SignIn::Asking => page.child(code("····  ····".into()).text_color(theme.faint)),

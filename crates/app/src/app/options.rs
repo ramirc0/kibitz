@@ -7,9 +7,10 @@ use gpui::{
 
 use gpui_component::scroll::ScrollableElement;
 
-use super::elements::{capitalized, choice, face, field, heading, key, name, search_field, switch};
+use super::elements::{capitalized, choice, face, field, heading, key, name, search_field, small_push, switch};
 use super::player::{Area, share_along, slider};
 use super::{App, Ask, Page};
+use crate::hint;
 use crate::icons::{Icon, icon};
 use crate::keys::{Command, GROUPS};
 use crate::layout::arrangement::arrange;
@@ -67,6 +68,15 @@ pub struct Options {
     /// What the names of options have to contain, on all pages.
     wanted: String,
     scroll: gpui::ScrollHandle,
+    new_keys: Option<NewKeys>,
+}
+
+/// Keys that the viewer presses for a command.
+struct NewKeys {
+    command: &'static Command,
+    typed: Vec<String>,
+    /// Whether the command keeps its other keys.
+    is_added: bool,
 }
 
 /// Something on the page.
@@ -109,6 +119,11 @@ fn icon_of(page: &str) -> Option<Icon> {
 impl Options {
     fn title(&self) -> &'static str {
         PAGES[self.page].0
+    }
+
+    /// Whether every key belongs to a command that gets new ones.
+    pub fn takes_keys(&self) -> bool {
+        self.new_keys.is_some()
     }
 
     /// Whether the page has a line for what is asked.
@@ -208,6 +223,7 @@ impl Options {
     fn turn_to(&mut self, page: usize, filters: usize) {
         self.page = page % PAGES.len();
         self.wanted.clear();
+        self.new_keys = None;
         self.go_to_first(filters);
     }
 
@@ -255,12 +271,19 @@ impl App {
                 self.ask(Ask::Option, wanted, window, cx);
             }
             "Enter" | "Space" => self.use_row(row, window, cx),
-            "r" => {
-                if let Some(Row::Setting(setting)) = row {
-                    self.choose(setting, None, window, cx);
+            "r" => match row {
+                Some(Row::Setting(setting)) => self.choose(setting, None, window, cx),
+                Some(Row::Key(command)) => {
+                    let usual: Vec<String> = self.setup.usual_keys().keys_for(command).collect();
+                    self.give_keys(command, &usual, window, cx);
                 }
-            }
+                _ => {}
+            },
+            "o" if let Some(Row::Key(command)) = row => self.take_new_keys(command, true),
             "d" | "x" | "Delete" => {
+                if let Some(Row::Key(command)) = row {
+                    self.give_keys(command, &[], window, cx);
+                }
                 if let Some(Row::Filter(place)) = row {
                     if let Err(error) = self.setup.remove_filter(place) {
                         self.say(format!("{error:#}"), cx);
@@ -304,8 +327,100 @@ impl App {
                 };
                 self.say(note, cx);
             }
-            Some(Row::Filter(_) | Row::Heading(_) | Row::Key(_)) | None => {}
+            Some(Row::Key(command)) => self.take_new_keys(command, false),
+            Some(Row::Filter(_) | Row::Heading(_)) | None => {}
         }
+    }
+
+    /// Waits for the keys that shall lead to a command.
+    fn take_new_keys(&mut self, command: &'static Command, is_added: bool) {
+        if let Some(Page::Options(options)) = &mut self.page {
+            options.new_keys = Some(NewKeys { command, typed: Vec::new(), is_added });
+        }
+    }
+
+    /// Reads a key for the command that gets new ones.
+    pub(super) fn press_new_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Page::Options(options)) = &mut self.page else { return };
+        let Some(mut new) = options.new_keys.take() else { return };
+        match key {
+            "Escape" => {}
+            "Enter" if !new.typed.is_empty() => {
+                let mut wanted = vec![new.typed.join(" ")];
+                if new.is_added {
+                    // Those that collide with the new ones have to go.
+                    let others = self.setup.keys.keys_for(new.command).filter(|other| {
+                        let other: Vec<String> = other.split(' ').map(str::to_owned).collect();
+                        !other.starts_with(&new.typed) && !new.typed.starts_with(&other)
+                    });
+                    wanted.extend(others);
+                }
+                self.give_keys(new.command, &wanted, window, cx);
+            }
+            _ => {
+                if key != "Backspace" || new.typed.pop().is_none() {
+                    new.typed.push(key.to_owned());
+                }
+                options.new_keys = Some(new);
+            }
+        }
+    }
+
+    fn give_keys(&mut self, command: &Command, wanted: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = self.setup.give_keys(command, wanted) {
+            self.say(format!("Not saved: {error:#}"), cx);
+        }
+        self.follow_settings(window, cx);
+    }
+
+    /// The keys of a command, or those that the viewer presses for it.
+    fn key_control(
+        &self,
+        command: &'static Command,
+        options: &Options,
+        is_picked: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let row = div().flex().flex_wrap().items_center().justify_end().gap(px(6.0));
+        let push = |sign: Icon, typed: &'static str, hint: &'static str, cx: &mut Context<Self>| {
+            let push = small_push(sign, theme).hover(|push| push.text_color(theme.text));
+            let push = push.id(SharedString::from(format!("{hint} {}", command.name())));
+            let push = push.tooltip(hint::with_key(hint.into(), typed.to_owned()));
+            push.on_click(cx.listener(move |app, _, window, cx| {
+                cx.stop_propagation();
+                match typed {
+                    "Enter" | "Escape" => app.press_new_key(typed, window, cx),
+                    _ => app.press_on_options(typed, window, cx),
+                }
+                cx.notify();
+            }))
+        };
+        if let Some(new) = options.new_keys.as_ref().filter(|new| is_picked && new.command == command) {
+            let losing = self.setup.keys.losing_to(&new.typed, command);
+            let losing: Vec<String> = losing.iter().map(|command| command.does().to_string()).collect();
+            let losing = (!new.typed.is_empty() && !losing.is_empty())
+                .then(|| div().min_w_0().truncate().text_color(theme.alert).child(losing.join(", ")));
+            let typed = field(theme).flex().items_center().gap(px(6.0)).min_w(px(96.0)).border_color(theme.current);
+            let typed = if new.typed.is_empty() {
+                typed.text_color(theme.faint).child("Press keys")
+            } else {
+                typed.children(new.typed.iter().map(|typed| key(typed.clone(), theme)))
+            };
+            let row = row.flex_nowrap().children(losing).child(typed);
+            let save = (!new.typed.is_empty()).then(|| push(Icon::Save, "Enter", "Save", cx));
+            return row.children(save).child(push(Icon::Close, "Escape", "Cancel", cx));
+        }
+        let keys: Vec<String> = self.setup.keys.keys_for(command).collect();
+        let is_changed = keys != self.setup.usual_keys().keys_for(command).collect::<Vec<_>>();
+        let has_keys = !keys.is_empty();
+        let row = row.children(keys.into_iter().map(|typed| key(typed, theme)));
+        if !is_picked {
+            return row;
+        }
+        let reset = is_changed.then(|| push(Icon::Restore, "r", "Reset", cx));
+        let remove = has_keys.then(|| push(Icon::Delete, "d", "Remove", cx));
+        row.children(reset).children(remove).child(push(Icon::Add, "o", "Add", cx))
     }
 
     /// Goes to the next value of an option, or to the one before.
@@ -468,6 +583,10 @@ impl App {
             let entry = entry.mx(px(6.0)).px(px(12.0)).rounded(theme.radius);
             entry.cursor_pointer().hover(|entry| entry.bg(theme.picked))
         };
+        let input = matches!(self.ask, Some(Ask::Option)).then(|| self.input());
+        let is_asked = input.is_some();
+        let search = search_field(input, &options.wanted, theme);
+        let search = if is_asked { self.left_by_a_click(search, cx) } else { search };
         let names = PAGES.iter().enumerate().map(|(place, (page, _))| {
             let row = entry(page).on_click(cx.listener(move |app, _, _, cx| app.turn_options_to(place, cx)));
             let row = row.children(icon_of(page).map(|sign| icon(sign, px(16.0))));
@@ -477,8 +596,7 @@ impl App {
                 row.child(*page)
             }
         });
-        let input = matches!(self.ask, Some(Ask::Option)).then(|| self.input());
-        let search = search_field(input, &options.wanted, theme)
+        let search = search
             .id("search-options")
             .w_auto()
             .mx(px(12.0))
@@ -548,9 +666,7 @@ impl App {
             }
             Row::Setting(setting) => (text(setting.name), self.control(setting, theme, cx)),
             Row::Key(command) => {
-                let keys = self.setup.keys.keys_for(command).map(|typed| key(typed.to_string(), theme));
-                let keys = div().flex().gap(px(6.0)).children(keys.collect::<Vec<_>>());
-                (div().child(command.does()), keys)
+                (div().child(command.does()), self.key_control(command, options, is_picked, theme, cx))
             }
             Row::Filter(place) => {
                 let filter = &self.setup.filters.0[place];
@@ -558,10 +674,8 @@ impl App {
                 let count: usize = counts.sum();
                 let verdict = div().w(px(76.0)).flex_none().text_color(theme.dim).child(capitalized(filter.verdict()));
                 let title = div().flex().child(verdict).child(div().min_w_0().child(filter.in_words()));
-                let delete = choice("", false, theme)
-                    .py(px(5.0))
-                    .child(icon(Icon::Delete, px(14.0)))
-                    .id(("delete-filter", place));
+                let delete = small_push(Icon::Delete, theme).hover(|push| push.text_color(theme.text));
+                let delete = delete.id(("delete-filter", place));
                 let delete = delete.on_click(cx.listener(move |app, _, window, cx| {
                     cx.stop_propagation();
                     app.delete_filter(place, window, cx);
@@ -569,7 +683,9 @@ impl App {
                 let count = div().text_color(theme.dim).child(count.to_string());
                 (title, div().flex().items_center().gap(px(14.0)).child(count).child(delete))
             }
-            Row::AddFilter if matches!(self.ask, Some(Ask::Filter)) => (field(theme).child(self.text(theme)), div()),
+            Row::AddFilter if matches!(self.ask, Some(Ask::Filter)) => {
+                (field(theme).child(self.text(theme, cx)), div())
+            }
             Row::AddFilter => {
                 let title = div().flex().items_center().gap(px(8.0)).text_color(theme.dim);
                 (title.child(icon(Icon::Add, px(15.0))).child("Add filter"), key("o", theme))
@@ -586,7 +702,7 @@ impl App {
             Row::WebsiteToken => {
                 let is_asked = matches!(self.ask, Some(Ask::WebsiteToken));
                 let state = if self.memory.now.has_website_token { "Saved" } else { "None" };
-                let line = field(theme).child(if is_asked { self.text(theme).w(px(220.0)) } else { text(state) });
+                let line = field(theme).child(if is_asked { self.text(theme, cx).w(px(220.0)) } else { text(state) });
                 (text("Website token"), line)
             }
             Row::File(title, file) => (text(title), path(self.setup.folder.join(file).display().to_string())),
@@ -607,6 +723,7 @@ impl App {
             .on_click(cx.listener(move |app, _, window, cx| {
                 if let Some(Page::Options(options)) = &mut app.page {
                     options.row = place;
+                    options.new_keys = None;
                 }
                 let has_controls =
                     matches!(row, Row::Setting(Setting { kind: Kind::Choice(..) | Kind::Amount(..), .. }));
@@ -626,7 +743,7 @@ impl App {
         if is_picked {
             frame = frame.bg(theme.picked);
         }
-        if !matches!(row, Row::Setting(Setting { kind: Kind::Choice(..) | Kind::Amount(..), .. }) | Row::Key(_)) {
+        if !matches!(row, Row::Setting(Setting { kind: Kind::Choice(..) | Kind::Amount(..), .. })) {
             frame = frame.cursor_pointer();
         }
         frame.into_any_element()
@@ -665,7 +782,11 @@ impl App {
                     button(choice, is_chosen, Value::Words(words))
                 });
                 let row = row.children(choices.collect::<Vec<_>>());
-                if self.asks_for(setting) { row.child(field(theme).child(self.text(theme).w(px(220.0)))) } else { row }
+                if self.asks_for(setting) {
+                    row.child(field(theme).child(self.text(theme, cx).w(px(220.0))))
+                } else {
+                    row
+                }
             }
             Kind::Amount(_, unit, range) => {
                 let amount = self.shown_amount(setting, cx);
@@ -697,7 +818,7 @@ impl App {
                 let line = (range[1] <= MOST_ON_A_LINE).then_some(line);
                 let number = field(theme).w(px(76.0)).flex().justify_end().cursor_text();
                 let number = match self.asks_for(setting) {
-                    true => number.border_color(theme.current).child(self.text(theme)),
+                    true => number.border_color(theme.current).child(self.text(theme, cx)),
                     false => number.child(self.shown_number(setting, cx)),
                 };
                 let number = number.id(SharedString::from(format!("{} number", setting.path)));
@@ -708,7 +829,7 @@ impl App {
                 let unit = div().w(px(26.0)).text_color(theme.dim).child(unit);
                 row.flex_none().flex_nowrap().gap(px(12.0)).children(line).child(number).child(unit)
             }
-            Kind::Text(_) if self.asks_for(setting) => row.child(field(theme).child(self.text(theme).w(px(220.0)))),
+            Kind::Text(_) if self.asks_for(setting) => row.child(field(theme).child(self.text(theme, cx).w(px(220.0)))),
             Kind::Text(_) => {
                 let text = Some(settings.text(setting)).filter(|text| !text.is_empty());
                 row.min_w_0().child(field(theme).truncate().child(text.unwrap_or_else(|| "None".into())))

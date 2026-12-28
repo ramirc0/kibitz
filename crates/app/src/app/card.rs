@@ -120,7 +120,7 @@ impl App {
         });
         let badges = div().flex().flex_wrap().gap_x(px(16.0)).gap_y(px(4.0)).children(badges.collect::<Vec<_>>());
         let note = match self.memory.now.notes.get(&line.chatter) {
-            _ if matches!(self.ask, Some(Ask::Note(_))) => self.text(theme),
+            _ if matches!(self.ask, Some(Ask::Note(_))) => self.text(theme, cx),
             Some(note) => div().min_w_0().child(SharedString::from(note.clone())),
             None => div().text_color(theme.faint).child("Note"),
         };

@@ -123,6 +123,12 @@ pub fn push(sign: Icon, text: Option<&'static str>, theme: &Theme) -> Div {
     push.child(icon(sign, px(16.0))).children(text)
 }
 
+/// A button in a row, which is no higher than the text beside it.
+pub fn small_push(sign: Icon, theme: &Theme) -> Div {
+    let push = div().flex().flex_none().items_center().justify_center().size(px(24.0)).rounded(theme.radius);
+    push.bg(theme.key).text_color(theme.dim).cursor_pointer().child(icon(sign, px(14.0)))
+}
+
 /// A fact with the icon that stands for it.
 pub fn fact(sign: Icon, text: impl Into<SharedString>, theme: &Theme) -> Div {
     let fact = div().flex().flex_none().items_center().gap(px(5.0));

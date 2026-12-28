@@ -256,7 +256,7 @@ impl App {
             .border_t_1()
             .border_color(theme.current)
             .children(self.answered(theme))
-            .child(self.text(theme))
+            .child(self.text(theme, cx))
             .children(list)
     }
 }

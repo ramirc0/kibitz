@@ -62,6 +62,7 @@ icons! {
     Reply "reply",
     Restore "undo-2",
     Rewind "rotate-ccw",
+    Save "check",
     Search "search",
     Settings "settings",
     SignIn "log-in",
