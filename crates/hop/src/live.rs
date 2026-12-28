@@ -1,0 +1,286 @@
+//! Live channels on Twitch: which qualities they offer, and following one of them.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use player::access;
+use player::adblock::{AdBlocker, AdStatus};
+use player::hls::{self, MediaPlaylist, Variant};
+use reqwest::blocking::Client;
+
+use crate::moment::Moment;
+use crate::segment::{Segment, Shelf};
+use crate::source::Quality;
+
+/// Seconds between two looks at a playlist. Twitch adds a segment every two seconds.
+const PLAYLIST_INTERVAL: f64 = 1.0;
+
+/// Failed requests in a row after which a stream counts as over.
+const PATIENCE: u32 = 5;
+
+/// Seconds by which two segments may overlap, because dates are rounded and ad breaks shift them.
+const OVERLAP: f64 = 0.25;
+
+/// A session that Twitch opened for one channel.
+pub struct Session {
+    channel: String,
+    client: Client,
+    device: String,
+    parameters: Vec<(String, String)>,
+    /// The qualities on offer, the best one first.
+    variants: Vec<Variant>,
+}
+
+impl Session {
+    /// Asks Twitch for the stream of `channel`.
+    pub fn open(channel: &str) -> Result<Self> {
+        let client = access::http_client();
+        let parameters = access::usher_params();
+        let token = access::live_embed_access_token(&client, channel, &[])?;
+        let url = access::live_master_url(channel, &parameters, &token);
+        let answer = client.get(&url).send()?;
+        if !answer.status().is_success() {
+            bail!("Twitch answered {}", answer.status());
+        }
+        let mut variants = hls::parse_master(&answer.text()?, &url);
+        variants.retain(|variant| !variant.is_audio_only());
+        if variants.is_empty() {
+            bail!("no picture on offer");
+        }
+        Ok(Self {
+            channel: channel.to_owned(),
+            client,
+            device: access::random_device_id(),
+            parameters,
+            variants,
+        })
+    }
+
+    /// What Twitch offers for this quality. Channels without 360p use the smallest quality above it.
+    fn variant(&self, quality: Quality) -> &Variant {
+        let height = |variant: &&Variant| variant.resolution.map_or(0, |(_, height)| height);
+        let best = &self.variants[0];
+        match quality {
+            Quality::Full => best,
+            Quality::Warm => self
+                .variants
+                .iter()
+                .filter(|variant| height(variant) >= 360)
+                .min_by_key(height)
+                .unwrap_or(best),
+        }
+    }
+
+    /// Puts the segments of one quality on `shelf` until the stream ends or `ended` is set.
+    ///
+    /// It begins with the segment that holds `from`, or else with the second newest.
+    pub fn follow(
+        &self,
+        quality: Quality,
+        shelf: &Shelf,
+        from: Option<Moment>,
+        ended: &AtomicBool,
+    ) -> Result<()> {
+        let variant = self.variant(quality);
+        let mut blocker = AdBlocker::new(
+            true,
+            &self.channel,
+            self.parameters.clone(),
+            self.device.clone(),
+            Vec::new(),
+        );
+        blocker.set_target_variant(variant);
+        Feed {
+            session: self,
+            blocker,
+            variant,
+            shelf,
+            next: from,
+            head: None,
+            ended,
+        }
+        .run()
+    }
+}
+
+/// The start that every segment of an fMP4 stream needs, and where it came from.
+struct Head {
+    url: String,
+    bytes: Vec<u8>,
+}
+
+/// Brings the segments of one quality from Twitch to a shelf.
+struct Feed<'a> {
+    session: &'a Session,
+    blocker: AdBlocker,
+    variant: &'a Variant,
+    shelf: &'a Shelf,
+    /// Where the next segment starts. Segments that end before it are left out.
+    next: Option<Moment>,
+    head: Option<Head>,
+    ended: &'a AtomicBool,
+}
+
+impl Feed<'_> {
+    fn run(mut self) -> Result<()> {
+        let mut failures = 0;
+        while !self.ended.load(Ordering::Relaxed) {
+            let started = Instant::now();
+            match self.catch_up() {
+                Ok(true) => return Ok(()),
+                Ok(false) => failures = 0,
+                Err(error) if failures == PATIENCE => return Err(error),
+                Err(error) => {
+                    failures += 1;
+                    log::info!(
+                        "{} in {}: {error:#}",
+                        self.session.channel,
+                        self.variant.name
+                    );
+                }
+            }
+            let rest = PLAYLIST_INTERVAL - started.elapsed().as_secs_f64();
+            thread::sleep(Duration::from_secs_f64(rest.max(0.0)));
+        }
+        Ok(())
+    }
+
+    /// Fetches the segments that are new in the playlist. Says whether the stream is over.
+    fn catch_up(&mut self) -> Result<bool> {
+        let playlist = self.playlist()?;
+        for (start, segment) in new_segments(&playlist, self.next) {
+            let mut bytes = self.head(segment.map.as_deref())?;
+            bytes.extend(self.fetch(&segment.url)?);
+            if self.ended.load(Ordering::Relaxed) {
+                break;
+            }
+            let segment = Segment::read(bytes, start, segment.duration)
+                .with_context(|| format!("a segment of {} cannot be read", self.session.channel))?;
+            self.next = Some(segment.end());
+            self.shelf.put(segment);
+        }
+        Ok(playlist.end_list)
+    }
+
+    /// The playlist as it is now, without ads.
+    fn playlist(&mut self) -> Result<MediaPlaylist> {
+        let text = self
+            .session
+            .client
+            .get(&self.variant.url)
+            .send()?
+            .error_for_status()?
+            .text()?;
+        let before = self.blocker.status.clone();
+        let text = self.blocker.process(&self.session.client, text);
+        self.note_ads(&before);
+        Ok(hls::parse_media(&text, &self.variant.url))
+    }
+
+    /// Logs when an ad break begins, changes or ends.
+    fn note_ads(&self, before: &AdStatus) {
+        let now = &self.blocker.status;
+        if (now.showing_ad, &now.backup_player_type)
+            != (before.showing_ad, &before.backup_player_type)
+        {
+            log::info!(
+                "{} in {}: ads {now:?}",
+                self.session.channel,
+                self.variant.name
+            );
+        }
+    }
+
+    /// The start of an fMP4 stream, which is fetched once.
+    fn head(&mut self, url: Option<&str>) -> Result<Vec<u8>> {
+        let Some(url) = url else {
+            return Ok(Vec::new());
+        };
+        if self.head.as_ref().is_none_or(|head| head.url != url) {
+            self.head = Some(Head {
+                url: url.to_owned(),
+                bytes: self.fetch(url)?,
+            });
+        }
+        Ok(self
+            .head
+            .as_ref()
+            .map(|head| head.bytes.clone())
+            .unwrap_or_default())
+    }
+
+    fn fetch(&self, url: &str) -> Result<Vec<u8>> {
+        Ok(self
+            .session
+            .client
+            .get(url)
+            .send()?
+            .error_for_status()?
+            .bytes()?
+            .to_vec())
+    }
+}
+
+/// The complete segments from `next` on, with the moments at which they start.
+fn new_segments(playlist: &MediaPlaylist, next: Option<Moment>) -> Vec<(Moment, &hls::Segment)> {
+    let complete: Vec<_> = playlist
+        .segments
+        .iter()
+        .filter(|segment| !segment.prefetch && (!segment.fmp4 || segment.is_live_content()))
+        .filter_map(|segment| {
+            let start = segment.program_date_time?;
+            Some((Moment((start * 1e6).round() as i64), segment))
+        })
+        .collect();
+    match next {
+        Some(next) => complete
+            .into_iter()
+            .filter(|(start, segment)| *start + (segment.duration - OVERLAP) > next)
+            .collect(),
+        None => complete[complete.len().saturating_sub(2)..].to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playlist() -> MediaPlaylist {
+        let segments: String = (0..5)
+            .map(|index| {
+                let second = index * 2;
+                format!("#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:00:0{second}.000Z\n#EXTINF:2.000,live\n{index}.ts\n")
+            })
+            .collect();
+        hls::parse_media(
+            &format!("#EXTM3U\n{segments}#EXT-X-TWITCH-PREFETCH:5.ts\n"),
+            "https://example.com/",
+        )
+    }
+
+    fn starts(next: Option<Moment>) -> Vec<i64> {
+        new_segments(&playlist(), next)
+            .iter()
+            .map(|(start, _)| start.0 / 1_000_000)
+            .collect()
+    }
+
+    #[test]
+    fn a_new_stream_begins_with_the_second_newest_segment() {
+        assert_eq!(starts(None), [6, 8]);
+    }
+
+    #[test]
+    fn a_stream_goes_on_where_it_was() {
+        assert_eq!(starts(Some(Moment(8_000_000))), [8]);
+        assert_eq!(starts(Some(Moment(10_000_000))), [0; 0]);
+    }
+
+    #[test]
+    fn a_stream_can_begin_with_the_segment_that_holds_a_moment() {
+        assert_eq!(starts(Some(Moment(4_100_000))), [4, 6, 8]);
+        assert_eq!(starts(Some(Moment(5_500_000))), [4, 6, 8]);
+    }
+}

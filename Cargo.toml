@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+mod_module_files = "warn"
+
+[profile.release]
+debug = "line-tables-only"
+incremental = true
+
+# GPUI 0.3.0 with the changes of Other Place, which draw decoded video without a copy.
+[patch.crates-io]
+gpui = { path = "../references/serumtoxin-other-place/vendor/gpui" }
+gpui_renderer_d3d11 = { path = "../references/serumtoxin-other-place/vendor/gpui_renderer_d3d11" }
+gpui_platform_windows = { path = "../references/serumtoxin-other-place/vendor/gpui_platform_windows" }
+gpui_renderer_wgpu = { path = "../references/serumtoxin-other-place/vendor/gpui_renderer_wgpu" }
+gpui_platform_linux = { path = "../references/serumtoxin-other-place/vendor/gpui_platform_linux" }

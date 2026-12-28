@@ -1,0 +1,22 @@
+[package]
+name = "hop"
+description = "Throwaway prototype of a Twitch client that changes channels as fast as an editor changes buffers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+env_logger = "0.11"
+ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "format"] }
+gpui = "0.3.0"
+gpui-component = { path = "../../../references/longbridge-gpui-kit/crates/component" }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "runtime_shaders"] }
+log = "0.4"
+player = { path = "../../../references/serumtoxin-other-place/crates/player" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "gzip", "rustls-tls"] }
+
+[lints]
+workspace = true
