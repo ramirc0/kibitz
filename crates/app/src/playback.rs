@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use ffmpeg_next::Packet;
 
 use crate::decoder::Decoder;
 use crate::moment::{Clock, Moment};
@@ -161,6 +162,12 @@ fn segment_after(
     Some((segment, next))
 }
 
+/// The packets that it takes to show the picture at `moment` and those after it, which begin with a keyframe.
+fn needed_from(packets: &[Packet], moment: Moment) -> &[Packet] {
+    let is_start = |packet: &Packet| packet.is_key() && packet.pts().is_some_and(|time| Moment(time) <= moment);
+    &packets[packets.iter().rposition(is_start).unwrap_or(0)..]
+}
+
 /// Decodes the segments one after the other until the playback is dropped.
 fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) -> Result<()> {
     let mut decoder = None;
@@ -177,7 +184,9 @@ fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) -> Result<()> {
             None => decoder.insert(Decoder::new(&segment.video.parameters)?),
         };
         let interval = segment.duration / segment.video.packets.len() as f64;
-        for packet in &segment.video.packets {
+        let packets = &segment.video.packets;
+        let packets = if from.is_none() { needed_from(packets, clock.due(Instant::now())) } else { packets };
+        for packet in packets {
             // Nothing of it can show any more.
             if clock.due(Instant::now()) > segment.end() {
                 break;
@@ -208,6 +217,8 @@ fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use ffmpeg_next::packet::Flags;
+
     use super::*;
     use crate::segment::Track;
 
@@ -227,6 +238,19 @@ mod tests {
     /// A clock on which `moment`, in milliseconds, is due now.
     fn clock(moment: i64) -> Clock {
         Clock::new(Instant::now(), Moment(moment * SECOND / 1_000))
+    }
+
+    #[test]
+    fn a_long_segment_is_decoded_from_the_last_keyframe() {
+        let packet = |index: i64| {
+            let mut packet = Packet::empty();
+            packet.set_pts(Some(index * SECOND));
+            packet.set_flags(if index % 2 == 0 { Flags::KEY } else { Flags::empty() });
+            packet
+        };
+        let packets: Vec<Packet> = (0..10).map(packet).collect();
+        let first = |moment: i64| needed_from(&packets, Moment(moment * SECOND))[0].pts();
+        assert_eq!((first(7), first(6), first(-3)), (Some(6 * SECOND), Some(6 * SECOND), Some(0)));
     }
 
     #[test]
