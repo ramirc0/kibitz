@@ -1,0 +1,17 @@
+[package]
+name = "recorder"
+description = "Records streams to a folder without ever filling its disk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
+[dev-dependencies]
+anyhow = "1"
+fastrand = "2"
+
+[lints]
+workspace = true
