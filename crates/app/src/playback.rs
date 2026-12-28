@@ -158,7 +158,7 @@ fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) -> Result<()> {
                     queue.left_out.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
-                queue.push(Picture::new(frame, moment)?);
+                queue.push(Picture::new(decoder.move_to_the_chip(frame)?, moment)?);
                 if queue.stopped() {
                     return Ok(());
                 }

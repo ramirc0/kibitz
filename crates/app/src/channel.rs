@@ -42,6 +42,13 @@ pub struct Stream {
     warm: Arc<Shelf>,
 }
 
+impl Stream {
+    /// The oldest segment in warm quality that is in memory.
+    pub fn warm_segment(&self) -> Option<Arc<Segment>> {
+        self.warm.at(Moment(0), Duration::ZERO)
+    }
+}
+
 /// A channel that is open in the app. It stays warm until it is dropped.
 pub struct Channel {
     /// The name in its address on Twitch, or the files of a recording.

@@ -3,8 +3,13 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
+use anyhow::Result;
+use ffmpeg_next::codec::Parameters;
+
 use crate::channel::{Channel, Screen};
+use crate::decoder::Decoder;
 use crate::measure::Measurements;
+use crate::segment::Segment;
 
 /// Seconds between two pictures of a display with 60 Hz.
 const REFRESH: f64 = 1.0 / 60.0;
@@ -16,6 +21,17 @@ const PATIENCE: f64 = 10.0;
 pub fn measure(names: &[String], seconds: f64, hops: u32) {
     let channels: Vec<Channel> = names.iter().map(|name| Channel::open(name)).collect();
     thread::sleep(Duration::from_secs_f64(PATIENCE));
+    for stream in channels.iter().filter_map(Channel::stream) {
+        let Some(segment) = stream.warm_segment() else { continue };
+        for (place, open) in [("chip", Decoder::on_the_chip as fn(&_) -> _), ("CPU", Decoder::on_the_cpu)] {
+            match decode(&segment, open) {
+                Ok((opened, first, all, count)) => println!(
+                    "{place}: open {opened:.1} ms, first picture {first:.1} ms, all {count} pictures {all:.1} ms"
+                ),
+                Err(error) => println!("{place}: {error:#}"),
+            }
+        }
+    }
     let screen = |channel: &Channel| channel.stream().and_then(Screen::open);
     let mut screens: Vec<_> = channels.iter().map(screen).collect();
     if let Some(Some(first)) = screens.first_mut() {
@@ -45,6 +61,24 @@ pub fn measure(names: &[String], seconds: f64, hops: u32) {
         });
     }
     results.print();
+}
+
+/// Decodes a segment as fast as it goes. Returns milliseconds until the decoder was open, until the first picture and
+/// until the last one, and the number of pictures.
+fn decode(segment: &Segment, open: fn(&Parameters) -> Result<Decoder>) -> Result<(f64, f64, f64, usize)> {
+    let start = Instant::now();
+    let passed = || start.elapsed().as_secs_f64() * 1e3;
+    let mut decoder = open(&segment.video.parameters)?;
+    let opened = passed();
+    let (mut first, mut count) = (None, 0);
+    for packet in &segment.video.packets {
+        decoder.feed(packet)?;
+        while decoder.next_frame()?.is_some() {
+            first = first.or_else(|| Some(passed()));
+            count += 1;
+        }
+    }
+    Ok((opened, first.unwrap_or(f64::NAN), passed(), count))
 }
 
 /// Calls `show` as often as a display would, until it returns true or the time is over.
