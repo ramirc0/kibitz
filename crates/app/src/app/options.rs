@@ -295,7 +295,7 @@ impl App {
             "r" => match row {
                 Some(Row::Setting(setting)) => self.choose(setting, None, window, cx),
                 Some(Row::Key(command)) => {
-                    let usual: Vec<String> = self.setup.usual_keys().keys_for(command).collect();
+                    let usual: Vec<String> = self.setup.usual_keys.keys_for(command).collect();
                     self.give_keys(command, &usual, window, cx);
                 }
                 _ => {}
@@ -458,7 +458,7 @@ impl App {
             return row.children(save).child(push(Icon::Close, "Escape", "Cancel", cx));
         }
         let keys: Vec<String> = self.setup.keys.keys_for(command).collect();
-        let is_changed = keys != self.setup.usual_keys().keys_for(command).collect::<Vec<_>>();
+        let is_changed = keys != self.setup.usual_keys.keys_for(command).collect::<Vec<_>>();
         let has_keys = !keys.is_empty();
         let row = row.children(keys.into_iter().map(|typed| key(typed, theme)));
         if !is_picked {
@@ -494,7 +494,7 @@ impl App {
     }
 
     /// The words that can be chosen for an option.
-    fn choices(&self, setting: &'static Setting) -> Vec<SharedString> {
+    pub(super) fn choices(&self, setting: &'static Setting) -> Vec<SharedString> {
         let (is_theme, is_layout) = (
             [&THEME, &NIGHT_THEME].iter().any(|theme| theme.path == setting.path),
             [&WIDE_LAYOUT, &TALL_LAYOUT, &VERY_WIDE_LAYOUT, &SMALL_LAYOUT].iter().any(|one| one.path == setting.path),

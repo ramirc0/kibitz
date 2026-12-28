@@ -98,6 +98,8 @@ pub struct Setup {
     pub fullscreen: Layout,
     /// The keys.
     pub keys: Keys,
+    /// The set of keys that the settings name, without the changes of the viewer.
+    pub usual_keys: Keys,
     /// Keys that the viewer changed.
     own_keys: Keys,
     /// What the viewer chose.
@@ -120,6 +122,7 @@ impl Setup {
             themes: themes.collect::<Result<_>>()?,
             fullscreen: Layout::read(FULLSCREEN).context("fullscreen")?,
             keys: Keys::default(),
+            usual_keys: Keys::default(),
             own_keys: Keys::default(),
             settings: Settings::default(),
             filters: Filters::read(USUAL)?,
@@ -144,20 +147,16 @@ impl Setup {
         self.follow_settings();
     }
 
-    /// The set of keys that the settings name, without the changes of the viewer.
-    pub fn usual_keys(&self) -> Keys {
+    fn follow_settings(&mut self) {
         let set = match self.settings.text(&KEY_SET).as_ref() {
             "twitch" => include_str!("../files/keys/twitch.kdl"),
             _ => include_str!("../files/keys/vim.kdl"),
         };
-        Keys::read(set).unwrap_or_else(|mistake| {
+        self.usual_keys = Keys::read(set).unwrap_or_else(|mistake| {
             log::error!("the keys that ship: {mistake}");
             Keys::default()
-        })
-    }
-
-    fn follow_settings(&mut self) {
-        self.keys = self.usual_keys().changed_by(&self.own_keys);
+        });
+        self.keys = self.usual_keys.changed_by(&self.own_keys);
     }
 
     /// Lets exactly these keys lead to a command, and writes that down.
@@ -167,7 +166,7 @@ impl Setup {
             Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
             text => text.context(KEYS)?,
         };
-        let text = self.usual_keys().give(&text, command, wanted).map_err(|mistake| anyhow!(mistake.problem))?;
+        let text = self.usual_keys.give(&text, command, wanted).map_err(|mistake| anyhow!(mistake.problem))?;
         self.own_keys = Keys::read(&text)?;
         self.follow_settings();
         settings::replace(&file, &text).context(KEYS)
