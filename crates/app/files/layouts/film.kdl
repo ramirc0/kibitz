@@ -1,0 +1,19 @@
+about "Moving stills under the picture. For watching what the others do."
+
+panes {
+    row {
+        column {
+            picture
+            caption height=40
+            stills
+        }
+        chat width=340
+    }
+    status
+}
+tall {
+    picture
+    stills height=130
+    chat
+    status
+}

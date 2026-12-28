@@ -1,0 +1,14 @@
+about "The streams themselves. For many streams with one chat."
+
+panes {
+    row {
+        wall
+        chat of="all" width=340
+    }
+    status
+}
+tall {
+    wall height="50%"
+    chat of="all"
+    status
+}

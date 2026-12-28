@@ -1,0 +1,17 @@
+about "A list on the left. For a very wide monitor, with two chats."
+
+panes {
+    row {
+        channels width=232
+        column {
+            picture
+            caption
+        }
+        chat width="20%"
+        column width="20%" {
+            chat of="last"
+            mentions height="40%"
+        }
+    }
+    status
+}

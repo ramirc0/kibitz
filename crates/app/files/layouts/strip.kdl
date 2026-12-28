@@ -1,0 +1,19 @@
+about "Text tabs on top. For any window, as in Chatterino."
+
+panes {
+    row {
+        column {
+            tabs
+            picture
+            caption
+        }
+        chat width=340
+    }
+    status
+}
+tall {
+    tabs
+    picture
+    chat
+    status
+}

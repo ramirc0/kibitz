@@ -1,0 +1,10 @@
+about "Names show only while you change channels. One large picture with chat on top of it."
+
+panes {
+    layers {
+        picture
+        chat side="right" width=340
+        names side="left" brief=#true
+        status brief=#true
+    }
+}

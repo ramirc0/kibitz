@@ -1,0 +1,21 @@
+about "A list on the left. For seeing who else is live, as on twitch.tv."
+
+panes {
+    row {
+        channels width=232
+        column {
+            picture
+            caption
+        }
+        chat width=340
+    }
+    status
+}
+tall {
+    picture
+    row {
+        channels width=232
+        chat
+    }
+    status
+}
