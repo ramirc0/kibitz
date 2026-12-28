@@ -322,6 +322,8 @@ impl App {
             .child(self.button("record", Command::Record, self.desk.records(&tab.name), look, cx))
             .child(self.button("second", Command::SecondPicture, self.second.is_some(), look, cx))
             .child(self.button("chat", Command::Chat, self.shows_chat, look, cx))
+            .child(self.button("library", Command::Recordings, true, look, cx))
+            .child(self.button("settings", Command::Settings, true, look, cx))
             .child(self.button("fullscreen", Command::Fullscreen, true, look, cx));
         div()
             .absolute()
