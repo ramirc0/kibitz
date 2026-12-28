@@ -1,6 +1,7 @@
 //! The sound of one stream at a time, in step with its picture.
 
 use std::collections::VecDeque;
+use std::iter;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -21,6 +22,9 @@ const AHEAD: f64 = 0.4;
 /// Seconds by which sound may be off before it jumps. Eyes and ears notice more than about this.
 const TOLERANCE: f64 = 0.04;
 
+/// Seconds until the next piece of sound from which it is left for later.
+const GAP: f64 = 1.0;
+
 /// One sample for the left ear and one for the right.
 type Pair = [f32; 2];
 
@@ -37,12 +41,15 @@ impl Waiting {
         self.start.map(|start| start + self.pairs.len() as f64 / rate)
     }
 
-    /// Adds decoded sound that starts at `moment`.
-    fn add(&mut self, moment: Moment, pairs: impl Iterator<Item = Pair>) {
+    /// Adds decoded sound that starts at `moment`. What is there already counts, and what is missing is silent.
+    fn add(&mut self, moment: Moment, pairs: impl Iterator<Item = Pair>, rate: f64) {
         if self.pairs.is_empty() {
             self.start = Some(moment);
         }
-        self.pairs.extend(pairs);
+        let missing = self.end(rate).map_or(0.0, |end| moment - end);
+        let count = if missing.abs() > TOLERANCE { (missing.abs() * rate).round() as usize } else { 0 };
+        let (silent, known) = if missing > 0.0 { (count, 0) } else { (0, count) };
+        self.pairs.extend(iter::repeat_n([0.0; 2], silent).chain(pairs.skip(known)));
     }
 
     /// Fills `out` with the sound from `due` on. What is missing stays silent.
@@ -283,6 +290,11 @@ fn decode(shared: &Shared, rate: u32) -> Result<()> {
             due
         });
         let Some(segment) = shelf.at(from, Duration::from_millis(100)) else { continue };
+        if segment.start - due > GAP {
+            // Something is missing before it, and the picture waits too.
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
         let Some(audio) = &segment.audio else { return Ok(()) };
         let decoder = match &mut decoder {
             Some(decoder) => decoder,
@@ -326,7 +338,7 @@ impl Decoder {
                 if share > 0.0 {
                     self.loudness.even_out(&mut pairs, share, self.rate as f32);
                 }
-                lock(&shared.waiting).add(moment, pairs.into_iter());
+                lock(&shared.waiting).add(moment, pairs.into_iter(), rate);
             }
             loop {
                 let ahead = lock(&shared.waiting).end(rate).map_or(0.0, |end| end - clock.due(Instant::now()));
@@ -369,7 +381,7 @@ mod tests {
     /// Sound whose samples count the milliseconds.
     fn waiting(start: i64, count: i64) -> Waiting {
         let mut waiting = Waiting::default();
-        waiting.add(Moment(start * 1000), (start..start + count).map(|time| [time as f32; 2]));
+        waiting.add(Moment(start * 1000), (start..start + count).map(|time| [time as f32; 2]), RATE);
         waiting
     }
 
@@ -415,6 +427,20 @@ mod tests {
         let early = heard(&mut waiting(1000, 500), 950);
         assert_eq!((early[49], early[50], early[99]), (0.0, 1000.0, 1049.0));
         assert_eq!(heard(&mut waiting(1000, 500), 1300)[0], 1300.0);
+    }
+
+    #[test]
+    fn sound_stays_in_step_when_pieces_overlap_or_are_missing() {
+        // After an ad break, a piece starts before the end of the last one. After a lost connection, one is missing.
+        for start in [1200, 1700] {
+            let mut waiting = waiting(1000, 500);
+            waiting.add(Moment(start * 1000), (start..start + 800).map(|time| [time as f32; 2]), RATE);
+            for due in (1000..1500).step_by(100) {
+                assert_eq!(heard(&mut waiting, due)[0], due as f32);
+            }
+            assert_eq!(heard(&mut waiting, 1500)[99], if start < 1500 { 1599.0 } else { 0.0 });
+            assert_eq!(heard(&mut waiting, 1800)[0], 1800.0);
+        }
     }
 
     #[test]

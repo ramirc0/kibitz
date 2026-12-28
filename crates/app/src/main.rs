@@ -40,6 +40,7 @@ mod setup;
 mod shell;
 mod sound;
 mod source;
+mod stage;
 mod still;
 mod theme;
 // Only Linux has something in the tray that asks for anything.
@@ -47,6 +48,7 @@ mod theme;
 mod tray;
 mod windowless;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -75,7 +77,7 @@ use shell::ShellCommand;
 struct Arguments {
     #[command(subcommand)]
     command: Option<ShellCommand>,
-    /// Channels to open, or recordings as `WARM:FULL`. Without any, those of last time open.
+    /// Channels to open. Without any, those of last time open.
     channels: Vec<String>,
     /// The layout.
     #[arg(long)]
@@ -87,28 +89,31 @@ struct Arguments {
     #[arg(long)]
     mute: bool,
     /// Type these keys after eight seconds, such as `g t Escape i`, one every 300 ms.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     keys: Option<String>,
     /// Stop after this many seconds and print the measurements.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     seconds: Option<f64>,
     /// Change to the next channel this many times, then stop and print the measurements.
-    #[arg(long, default_value_t = 0)]
+    #[arg(long, hide = true, default_value_t = 0)]
     changes: u32,
     /// Record these channels from the start.
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long, hide = true, value_delimiter = ',')]
     record: Vec<String>,
     /// Add this many made-up messages per second to the first chat.
-    #[arg(long, default_value_t = 0)]
+    #[arg(long, hide = true, default_value_t = 0)]
     flood: u32,
     /// Decode without a window, for a computer whose screen is locked. Takes --seconds and --changes.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     windowless: bool,
     /// Start without a window, to record the channels that are on the list. Starting the app again opens one.
     #[arg(long)]
     background: bool,
+    /// Show the made-up channels from this folder, for pictures of the app.
+    #[arg(long, hide = true)]
+    stage: Option<PathBuf>,
     /// After that time, open these channels too, one each minute.
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long, hide = true, value_delimiter = ',')]
     more: Vec<String>,
 }
 
@@ -139,6 +144,9 @@ fn start(arguments: Arguments) -> Result<()> {
     ffmpeg_next::init()?;
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     return_large_blocks();
+    if let Some(folder) = &arguments.stage {
+        stage::open(folder)?;
+    }
     if arguments.windowless {
         return windowless::measure(&arguments.channels, arguments.seconds.unwrap_or(20.0), arguments.changes);
     }
@@ -207,6 +215,7 @@ async fn run(
         start.check(&setup)?;
         anyhow::Ok(cx.new(|cx| App::open(setup, start, cx).expect("the app can start")))
     })?;
+    app.update(cx, |app, cx| app.hear(stage::events(), cx));
     let mut window = None;
     if !arguments.background {
         window = Some(show(&app, cx).await?);
@@ -238,6 +247,13 @@ async fn answer(
         Request::Stop(name) => app.update(cx, |app, cx| app.answer_stop(name.clone(), cx)),
         Request::Recordings => app.update(cx, |app, _| app.answer_recordings()),
         Request::Status => app.update(cx, |app, _| app.answer_status()),
+        Request::Run(line) if window.is_none_or(|open| open.update(cx, |_, _, _| ()).is_err()) => {
+            if !matches!(line.trim(), "q" | "quit") {
+                return Err("The app has no window".to_owned());
+            }
+            cx.update(|cx| cx.quit());
+            Ok(().into())
+        }
         Request::Run(line) => {
             let answer =
                 window.and_then(|open| open.update(cx, |app, window, cx| app.answer_run(line, window, cx)).ok());

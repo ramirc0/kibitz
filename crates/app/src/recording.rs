@@ -31,6 +31,12 @@ impl Recording {
         Ok(Self { warm, full, live })
     }
 
+    /// Both qualities of a stream that is live since the first segment.
+    pub fn live(warm: Vec<Segment>, full: Vec<Segment>) -> Self {
+        let live = Clock::new(Instant::now(), Moment::now());
+        Self { warm, full, live }
+    }
+
     /// Puts segments on `shelf`, each one when its last picture is live. It starts over at the end of the file.
     pub fn follow(&self, quality: Quality, shelf: &Shelf, from: Option<Moment>, ended: &AtomicBool) {
         let segments = match quality {

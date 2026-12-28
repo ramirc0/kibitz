@@ -9,6 +9,7 @@ use crate::live::Session;
 use crate::moment::Moment;
 use crate::recording::Recording;
 use crate::segment::Shelf;
+use crate::stage;
 
 /// The qualities in which the app uses a stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +31,7 @@ impl Quality {
 pub enum Source {
     /// A live channel.
     Twitch(Session),
-    /// Two files that play in a loop.
+    /// Video from files that plays in a loop.
     Recording(Recording),
     /// A recording of the viewer, which is on disk as a whole.
     Saved,
@@ -39,6 +40,9 @@ pub enum Source {
 impl Source {
     /// Opens the live channel with this name, or the recordings in `WARM:FULL`.
     pub fn open(name: &str) -> Result<Self> {
+        if let Some(stream) = stage::stream(name) {
+            return stream.map(Self::Recording);
+        }
         match name.split_once(':') {
             Some((warm, full)) => Recording::open(Path::new(warm), Path::new(full)).map(Self::Recording),
             None => Session::open(name).map(Self::Twitch),
