@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use futures::StreamExt;
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use gpui::{AppContext, Context, Entity, FocusHandle, Pixels, SharedString, Size, Window, WindowAppearance, px};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollbarMode;
@@ -57,6 +57,7 @@ use crate::setup::{Setup, cache_folder, expanded};
 use crate::sound::Sound;
 use crate::source::Quality;
 use crate::theme::Theme;
+use crate::tray::{Tray, Wish};
 use card::Card;
 use labels::Labels;
 use library_page::{LibraryPage, Replay};
@@ -282,6 +283,7 @@ pub struct App {
     emotes: HashMap<Option<SharedString>, Vec<Emote>>,
     desk: Desk,
     desktop: Desktop,
+    tray: Tray,
     /// The last alerts, the newest one at the end.
     alerts: Vec<Alert>,
     /// The alert that shows, and until when.
@@ -389,7 +391,8 @@ impl App {
             chat,
             emotes: HashMap::new(),
             desk: Desk::new(),
-            desktop: Desktop::new(start.requests),
+            desktop: Desktop::new(start.requests.clone()),
+            tray: Tray::open(Self::hear_wishes(start.requests, cx)),
             alerts: Vec::new(),
             shown_alert: None,
             recorded_lately: None,
@@ -446,6 +449,25 @@ impl App {
         self.ask_for_channel(window, cx);
     }
 
+    /// Does what the viewer asks for at the icon in the tray.
+    fn hear_wishes(requests: UnboundedSender<Request>, cx: &mut Context<Self>) -> UnboundedSender<Wish> {
+        let (sender, mut wishes) = mpsc::unbounded();
+        cx.spawn(async move |app, cx| {
+            while let Some(wish) = wishes.next().await {
+                let is_done = match wish {
+                    Wish::Open => requests.unbounded_send(Vec::new()).is_ok(),
+                    Wish::Stop(channel) => app.update(cx, |app, cx| app.stop_recording(&channel, cx)).is_ok(),
+                    Wish::Quit => app.update(cx, |_, cx| cx.quit()).is_ok(),
+                };
+                if !is_done {
+                    return;
+                }
+            }
+        })
+        .detach();
+        sender
+    }
+
     /// Goes on without a window while there is something to record, or else ends the app.
     fn detach(&mut self, cx: &mut Context<Self>) {
         self.keep_draft(cx);
@@ -462,13 +484,9 @@ impl App {
             sound.follow(None);
         }
         self.choose_warm();
-        let title = match self.desk.count() {
-            0 => "Waiting for the channels to record".to_owned(),
-            1 => "One recording goes on".to_owned(),
-            count => format!("{count} recordings go on"),
-        };
-        let text = "Start the app again to see them. The command :quit ends everything.".to_owned();
-        self.desktop.show(Alert { title, text, channel: None });
+        self.tell_tray();
+        let title = "Still running".to_owned();
+        self.desktop.show(Alert { title, text: self.shown_in_tray().in_words(), channel: None });
     }
 
     /// The line for text. It exists while there is a window.

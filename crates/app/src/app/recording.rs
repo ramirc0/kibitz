@@ -23,6 +23,7 @@ use crate::saved::{ABOUT, CHAT, about_line, chat_line};
 use crate::segment::Arrived;
 use crate::settings::{ALWAYS, AUTOSTART, CLIP_MP4, RECORD_CHAT, RECORDINGS, STAY_AWAKE, WARN, WHEN_FULL};
 use crate::setup::expanded;
+use crate::tray::Shown;
 
 /// Time between two looks at what the recordings do.
 const LOOK_INTERVAL: Duration = Duration::from_secs(1);
@@ -228,6 +229,27 @@ impl App {
         self.look_at_channels();
     }
 
+    /// What the icon in the tray has to tell.
+    pub(super) fn shown_in_tray(&self) -> Shown {
+        let recorded = self.desk.running.keys().map(|name| (name.clone(), self.display_name(name).to_string()));
+        Shown { recorded: recorded.collect(), has_window: self.has_window }
+    }
+
+    /// Lets the icon in the tray show what goes on now.
+    pub(super) fn tell_tray(&mut self) {
+        let shown = self.shown_in_tray();
+        self.tray.tell(shown);
+    }
+
+    /// Ends the recording of a channel, if there is one.
+    pub(super) fn stop_recording(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.desk.records(name) {
+            let ended =
+                self.record(name, cx).map_or_else(|error| format!("{error:#}"), |_| "Recording saved".to_owned());
+            self.say(ended, cx);
+        }
+    }
+
     /// Starts or stops the recording of a channel. Returns whether it records now.
     pub fn record(&mut self, name: &str, cx: &gpui::App) -> Result<bool> {
         if self.desk.running.remove(name).is_some() {
@@ -337,6 +359,7 @@ impl App {
             };
             self.tell(Alert { title, text, channel: Some(name.into()) }, cx);
         }
+        self.tell_tray();
         // On battery power, a closed lid in a bag has to win.
         let stays_awake = !self.desk.running.is_empty() && self.setup.settings.is_on(&STAY_AWAKE) && has_mains();
         match (stays_awake, &self.desk.awake) {

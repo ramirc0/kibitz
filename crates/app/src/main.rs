@@ -40,6 +40,7 @@ mod sound;
 mod source;
 mod still;
 mod theme;
+mod tray;
 mod windowless;
 
 use std::time::Duration;
@@ -135,6 +136,9 @@ fn main() -> Result<()> {
         log::info!("version {} starts", env!("CARGO_PKG_VERSION"));
     }
     let application = gpui_platform::application().with_assets(Icons).with_quit_mode(QuitMode::Explicit);
+    // A click on the icon in the Dock.
+    let reopen = sender.clone();
+    application.on_reopen(move |_| drop(reopen.unbounded_send(Vec::new())));
     application.run(move |cx| {
         gpui_component::init(cx);
         cx.set_global(Images::default());
