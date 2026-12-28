@@ -1,6 +1,6 @@
 [package]
 name = "app"
-description = "Throwaway prototype of a Twitch client that changes channels as fast as an editor changes buffers"
+description = "A Twitch client that changes channels as fast as an editor changes buffers"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -31,6 +31,9 @@ serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 twitch = { path = "../../../references/serumtoxin-other-place/crates/twitch" }
+souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
+emojis = "0.9.1"
+unicode-segmentation = "1.14.0"
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc.workspace = true

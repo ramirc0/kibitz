@@ -73,6 +73,11 @@ impl App {
         self.keep_draft(cx);
         self.mode = mode;
         self.typed.clear();
+        self.input().clone().update(cx, |input, cx| {
+            // A secret has to go before the line shows its text again.
+            input.set_value("", window, cx);
+            input.set_masked(false, window, cx);
+        });
         let (text, placeholder) = match mode {
             Mode::Normal => {
                 window.focus(&self.focus, cx);

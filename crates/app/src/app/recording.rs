@@ -11,6 +11,7 @@ use recorder::{Library, Outcome, Room};
 
 use super::{App, Page, rules};
 use crate::alerts::Alert;
+use crate::autostart::start_with_computer;
 use crate::awake::Awake;
 use crate::chat::Line;
 use crate::info::Info;
@@ -18,7 +19,7 @@ use crate::moment::Moment;
 use crate::record::{RATE, Recorder, State};
 use crate::saved::{ABOUT, CHAT, about_line, chat_line};
 use crate::segment::Arrived;
-use crate::settings::{ALWAYS, RECORD_CHAT, RECORDINGS, WARN, WHEN_FULL};
+use crate::settings::{ALWAYS, AUTOSTART, RECORD_CHAT, RECORDINGS, WARN, WHEN_FULL};
 use crate::setup::expanded;
 
 /// Time between two looks at what the recordings do.
@@ -135,7 +136,10 @@ impl App {
     }
 
     /// Lets the options for recordings count that the files hold now.
-    pub(super) fn follow_recording_settings(&mut self) {
+    pub(super) fn follow_recording_settings(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = start_with_computer(self.setup.settings.is_on(&AUTOSTART)) {
+            self.say(format!("Starting with the computer: {error}"), cx);
+        }
         if let Some(library) = &self.desk.library {
             library.follow(rules(&self.setup.settings));
         }

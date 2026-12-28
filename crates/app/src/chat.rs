@@ -22,6 +22,7 @@ use twitch::irc::{ChatMessage, IrcMessage, MessageKind, TwitchEmoteRange};
 
 use crate::account::{self, Code};
 use crate::badges::{self, Badges};
+use crate::emoji;
 use crate::filter::Verdict;
 use crate::info::{Info, about};
 use crate::live;
@@ -60,6 +61,13 @@ pub enum Piece {
         from: Provider,
         /// Whether it belongs on top of the emote before it.
         is_stacked: bool,
+    },
+    /// An emoji. The fonts of many systems have none that can be drawn, so it is an image too.
+    Emoji {
+        /// The emoji itself.
+        text: SharedString,
+        /// Where the image comes from.
+        url: SharedString,
     },
 }
 
@@ -452,7 +460,7 @@ impl Images {
     /// Fetches the images in a message that nobody has asked for yet.
     fn fetch_all(&self, line: &Line) {
         let emotes = line.pieces.iter().filter_map(|piece| match piece {
-            Piece::Emote { url, .. } => Some(url.clone()),
+            Piece::Emote { url, .. } | Piece::Emoji { url, .. } => Some(url.clone()),
             _ => None,
         });
         emotes.chain(line.badges.iter().map(|badge| badge.url.clone().into())).for_each(|url| self.fetch(&url));
@@ -718,6 +726,10 @@ fn pieces<'a>(text: &str, twitch: &[TwitchEmoteRange], known: impl Fn(&str) -> O
             continue;
         }
         let own = twitch.iter().find(|emote| emote.start == start);
+        if own.is_none() && emoji::is_in(word) {
+            pieces.extend(emoji::apart(word));
+            continue;
+        }
         let name = SharedString::from(word.to_owned());
         pieces.push(if let Some(emote) = own {
             let url = emotes::twitch_emote_url(&emote.id, "2.0").into();
@@ -770,10 +782,11 @@ mod tests {
     fn twitch_counts_characters_and_not_bytes() {
         let twitch = [TwitchEmoteRange { id: "25".to_owned(), start: 4, end: 8 }];
         let pieces = pieces("日本🎉 Kappa ok", &twitch, |_| None);
-        assert_eq!(pieces.len(), 3);
-        assert_eq!(pieces[0], word("日本🎉"));
-        assert!(matches!(&pieces[1], Piece::Emote { name, .. } if name == "Kappa"));
-        assert_eq!(pieces[2], word("ok"));
+        assert_eq!(pieces.len(), 4);
+        assert_eq!(pieces[0], word("日本"));
+        assert!(matches!(&pieces[1], Piece::Emoji { text, .. } if text == "🎉"));
+        assert!(matches!(&pieces[2], Piece::Emote { name, .. } if name == "Kappa"));
+        assert_eq!(pieces[3], word("ok"));
     }
 
     #[test]

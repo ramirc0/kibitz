@@ -177,6 +177,7 @@ pages! {
             WHEN_FULL = setting("recording.when-full", "When either is reached", "Deleting works like a security camera. What you keep always stays. If it brings no room, recording stops.", Kind::Choice("stop", &["stop", "delete the oldest"]));
             WARN = setting("recording.warn", "Warn me", "In the app and on your desktop, while there is still time.", Kind::Amount(60.0, "min before", [10.0, 240.0, 10.0]));
             ALWAYS = setting("recording.always", "Always record", "Starts by itself whenever one of these is live.", Kind::Words(&[]));
+            AUTOSTART = setting("recording.start-with-computer", "Start with the computer", "Without a window, to record the channels above.", Kind::Switch(false));
             RECORD_CHAT = setting("recording.chat", "Record chat too", "Takes a few MB per hour.", Kind::Switch(true));
         }
         "Clips" {

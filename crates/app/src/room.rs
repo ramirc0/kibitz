@@ -34,9 +34,8 @@ impl Global for Images {}
 
 impl Images {
     /// Takes out the images that none of `rooms` has a message for.
-    pub fn take_unused<'a>(&mut self, rooms: impl IntoIterator<Item = &'a Room>) -> Vec<(SharedString, Arc<Image>)> {
-        let used: HashSet<&str> = rooms.into_iter().flat_map(Room::images).collect();
-        self.0.extract_if(|url, _| !used.contains(url.as_ref())).collect()
+    pub fn take_unused(&mut self, used: &HashSet<SharedString>) -> Vec<(SharedString, Arc<Image>)> {
+        self.0.extract_if(|url, _| !used.contains(url)).collect()
     }
 }
 
@@ -169,12 +168,12 @@ impl Room {
     }
 
     /// The addresses of the images in its messages.
-    fn images(&self) -> impl Iterator<Item = &str> {
+    pub fn images(&self) -> impl Iterator<Item = SharedString> {
         let emotes = self.lines.iter().flat_map(|line| &line.pieces).filter_map(|piece| match piece {
-            Piece::Emote { url, .. } => Some(url.as_ref()),
+            Piece::Emote { url, .. } | Piece::Emoji { url, .. } => Some(url.clone()),
             _ => None,
         });
-        emotes.chain(self.lines.iter().flat_map(|line| &line.badges).map(|badge| badge.url.as_str()))
+        emotes.chain(self.lines.iter().flat_map(|line| &line.badges).map(|badge| badge.url.clone().into()))
     }
 
     /// The names of those who wrote lately, the last one first.
@@ -496,6 +495,10 @@ impl Room {
                         None => words.push(emote),
                     }
                 }
+                Piece::Emoji { text, url } => words.push(match images.0.get(url) {
+                    Some(image) => img(image.clone()).size(look.size * 1.4).into_any_element(),
+                    None => div().child(text.clone()).into_any_element(),
+                }),
                 Piece::Word(word) | Piece::Name(word) | Piece::Link(word) | Piece::Emote { name: word, .. } => {
                     let is_found = !self.wanted.is_empty() && word.to_lowercase().contains(&self.wanted);
                     let mut text = div().min_w_0().child(word.clone());
@@ -652,10 +655,10 @@ mod tests {
         let (mut first, mut second) = (Room::new(), Room::new());
         first.add(with("old"), KEPT);
         second.add(with("new"), KEPT);
-        assert!(images.take_unused([&first, &second]).is_empty());
+        assert!(images.take_unused(&first.images().chain(second.images()).collect()).is_empty());
 
         (0..KEPT).for_each(|_| first.add(line(String::new()), KEPT));
-        let unused = images.take_unused([&first, &second]);
+        let unused = images.take_unused(&first.images().chain(second.images()).collect());
         assert_eq!(unused.iter().map(|(url, _)| url.as_ref()).collect::<Vec<_>>(), ["old"]);
         assert!(images.0.contains_key("new"));
     }

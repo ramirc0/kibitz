@@ -4,11 +4,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use futures::StreamExt;
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement,
     Styled, Window, canvas, div, point, px, relative,
 };
+
+use souvlaki::MediaControlEvent;
 
 use super::labels::{Clickable, Target, clickable};
 use super::panes::screen;
@@ -17,6 +20,7 @@ use crate::icons::icon;
 use crate::info::duration;
 use crate::keys::Command;
 use crate::look::Look;
+use crate::media::{MediaKeys, Showing};
 use crate::moment::Moment;
 use crate::segment::Trouble;
 
@@ -136,6 +140,49 @@ impl App {
             cx.hide_cursor_until_mouse_moves();
         }
         is_over
+    }
+
+    /// Does what the media keys say, as long as this window is open.
+    pub(super) fn listen_to_media_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((keys, mut events)) = MediaKeys::listen() else { return };
+        self.media_keys = Some(keys);
+        cx.spawn_in(window, async move |app, cx| {
+            while let Some(event) = events.next().await {
+                if app.update_in(cx, |app, window, cx| app.press_media_key(&event, window, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn press_media_key(&mut self, event: &MediaControlEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.watched()) else { return };
+        let is_paused = is_paused(tab);
+        match event {
+            MediaControlEvent::Toggle => self.do_now(Command::Pause, window, cx),
+            MediaControlEvent::Play if is_paused => self.do_now(Command::Pause, window, cx),
+            MediaControlEvent::Pause | MediaControlEvent::Stop if !is_paused => self.do_now(Command::Pause, window, cx),
+            MediaControlEvent::Next => self.do_now(Command::NextChannel, window, cx),
+            MediaControlEvent::Previous => self.do_now(Command::PreviousChannel, window, cx),
+            MediaControlEvent::Raise => window.activate_window(),
+            MediaControlEvent::Quit => cx.quit(),
+            _ => {}
+        }
+    }
+
+    /// Tells the desktop what shows.
+    pub(super) fn tell_media_keys(&mut self) {
+        let Some(tab) = self.tabs.get(self.watched()) else { return };
+        let title = match (&tab.replay, &tab.info) {
+            (Some(replay), _) => replay.about.title.to_string(),
+            (None, Some(info)) => info.title.to_string(),
+            (None, None) => String::new(),
+        };
+        let showing = Showing { channel: tab.name.to_string(), title, is_paused: is_paused(tab) };
+        if let Some(keys) = &mut self.media_keys {
+            keys.tell(showing);
+        }
     }
 
     /// What lies over the watched picture.

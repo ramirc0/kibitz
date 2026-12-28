@@ -3,18 +3,21 @@
 use gpui::{
     AnyElement, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Render, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement,
-    Styled, Window, canvas, div, px, relative,
+    Styled, Window, canvas, div, img, px, relative,
 };
 use gpui_component::input::Input;
 
 use super::command_line::matching_commands;
 use super::labels::{Target, clickable};
 use super::{App, Mode, Page};
+use crate::chat::Piece;
+use crate::emoji;
 use crate::info::{Info, duration, short};
 use crate::keys::Command;
 use crate::layout::{Chatters, Length, Pane, Place, Side};
 use crate::look::Look;
 use crate::picture::Picture;
+use crate::room::Images;
 use crate::settings::{self, CHAT_WIDTH};
 
 /// Width divided by height of most streams.
@@ -158,9 +161,9 @@ impl App {
             }
             Pane::Channels => panel(area).child(self.channels(&look, cx)).into_any_element(),
             Pane::Stills => panel(area.min_h(px(96.0))).child(self.stills(&look, cx)).into_any_element(),
-            Pane::Caption => panel(area.min_h(px(40.0))).child(self.caption(&look, is_over)).into_any_element(),
+            Pane::Caption => panel(area.min_h(px(40.0))).child(self.caption(&look, is_over, cx)).into_any_element(),
             Pane::Names => {
-                let names = div().size_full().flex().flex_col().child(self.caption(&look, is_over));
+                let names = div().size_full().flex().flex_col().child(self.caption(&look, is_over, cx));
                 panel(area).child(names.child(self.channels(&look, cx))).into_any_element()
             }
             Pane::Chat(chatters) => {
@@ -351,7 +354,26 @@ impl App {
         list
     }
 
-    fn caption(&self, look: &Look, is_over: bool) -> Div {
+    /// The title of a stream. Its emoji are images.
+    fn stream_title(&self, title: &SharedString, look: &Look, cx: &gpui::App) -> Div {
+        let line = div().truncate().font_weight(FontWeight::SEMIBOLD);
+        if !emoji::is_in(title) {
+            return line.child(title.clone());
+        }
+        let images = cx.global::<Images>();
+        let pieces = emoji::apart(title).into_iter().map(|piece| match piece {
+            Piece::Emoji { text, url } => match images.0.get(&url) {
+                Some(image) => img(image.clone()).flex_none().size(look.size * 1.2).into_any_element(),
+                None => div().child(text).into_any_element(),
+            },
+            Piece::Word(text) | Piece::Name(text) | Piece::Link(text) | Piece::Emote { name: text, .. } => {
+                div().flex_none().child(text).into_any_element()
+            }
+        });
+        line.flex().items_center().children(pieces.collect::<Vec<_>>())
+    }
+
+    fn caption(&self, look: &Look, is_over: bool, cx: &gpui::App) -> Div {
         let caption = div().px(look.padding).py_1().text_size(look.size).line_height(look.line_height);
         let Some(tab) = self.tabs.get(self.watched()) else { return caption };
         let dim = if is_over { look.over_dim } else { look.dim };
@@ -359,16 +381,14 @@ impl App {
             let categories = replay.about.categories.join(", ");
             let facts = format!("{}  recorded {}  {categories}", tab.channel_name(), replay.started);
             return caption
-                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(replay.about.title.clone()))
+                .child(self.stream_title(&replay.about.title, look, cx))
                 .child(div().truncate().text_color(dim).child(facts));
         }
         let Some(info) = &tab.info else { return caption.child(tab.name.clone()) };
         let Some(since) = info.since else { return caption.child(format!("{} is offline", info.name)) };
         let time = (chrono::Utc::now() - since).num_seconds() as f64;
         let facts = format!("{}  {}  {} viewers  {}", info.name, info.category, short(info.viewers), duration(time));
-        caption
-            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(info.title.clone()))
-            .child(div().truncate().text_color(dim).child(facts))
+        caption.child(self.stream_title(&info.title, look, cx)).child(div().truncate().text_color(dim).child(facts))
     }
 
     fn title(&self, title: SharedString, look: &Look) -> Div {

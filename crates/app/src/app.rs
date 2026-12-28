@@ -30,13 +30,15 @@ use twitch::emotes::Emote;
 
 use crate::alerts::{Alert, Desktop};
 use crate::channel::{Channel, PastFolder, SHORT_DELAY, Screen, is_outdated};
-use crate::chat::{Chat, Event, Line};
+use crate::chat::{Chat, Event, Line, Piece};
+use crate::emoji;
 use crate::filter::Verdict;
 use crate::info::Info;
 use crate::instance::Request;
 use crate::layout::Layout;
 use crate::look::Look;
 use crate::measure::Measurements;
+use crate::media::MediaKeys;
 use crate::memory::Memory;
 use crate::moment::Moment;
 use crate::picture::Picture;
@@ -139,6 +141,8 @@ enum Ask {
     Client,
     /// What to search in all recordings.
     Recordings,
+    /// The token of the website, which stays hidden.
+    WebsiteToken,
 }
 
 /// What lies over everything.
@@ -275,6 +279,8 @@ pub struct App {
     alerts: Vec<Alert>,
     /// Why there is no new picture, in a few words and at length.
     trouble: Option<(String, String)>,
+    /// They count while there is a window.
+    media_keys: Option<MediaKeys>,
     /// What channels said last about their streams, open or not.
     known: HashMap<String, Info>,
     /// Whether the window has the focus.
@@ -371,6 +377,7 @@ impl App {
             desktop: Desktop::new(start.requests),
             alerts: Vec::new(),
             trouble: None,
+            media_keys: None,
             known: HashMap::new(),
             is_active: false,
             has_window: false,
@@ -406,6 +413,7 @@ impl App {
             Err(error) => log::warn!("saved files count at the next start: {error:#}"),
         }
         Self::tidy_emotes(window, cx);
+        self.listen_to_media_keys(window, cx);
         cx.observe_window_appearance(window, |app, window, cx| app.wear(window, cx)).detach();
         let app = cx.entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -428,7 +436,7 @@ impl App {
         for tab in &mut self.tabs {
             (tab.screen, tab.picture) = (None, None);
         }
-        self.last = None;
+        (self.last, self.media_keys) = (None, None);
         if let Some(sound) = &self.sound {
             sound.follow(None);
         }
@@ -620,7 +628,7 @@ impl App {
         self.choose_warm();
         let delay = self.delay();
         self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.stay_behind(delay));
-        self.follow_recording_settings();
+        self.follow_recording_settings(cx);
         self.judge_again(cx);
         self.wear(window, cx);
     }
@@ -708,6 +716,7 @@ impl App {
                     app.move_chat(cx);
                     app.move_saved_chat(cx);
                     app.look_after_recordings(cx);
+                    app.tell_media_keys();
                     let trouble = app.find_trouble();
                     if trouble != app.trouble {
                         app.trouble = trouble;
@@ -737,7 +746,13 @@ impl App {
 
     fn drop_unused_emotes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut images = std::mem::take(cx.global_mut::<Images>());
-        let unused = images.take_unused(self.rooms().map(|room| room.read(cx)));
+        let in_titles =
+            self.known.values().flat_map(|info| emoji::apart(&info.title)).filter_map(|piece| match piece {
+                Piece::Emoji { url, .. } => Some(url),
+                _ => None,
+            });
+        let used = self.rooms().flat_map(|room| room.read(cx).images()).chain(in_titles).collect();
+        let unused = images.take_unused(&used);
         cx.set_global(images);
         for (url, image) in unused {
             self.chat.forget(&url);

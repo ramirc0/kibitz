@@ -5,6 +5,7 @@ use gpui::{Context, SharedString, Window};
 use super::App;
 use crate::alerts::Alert;
 use crate::chat::Line;
+use crate::emoji;
 use crate::info::Info;
 use crate::settings::{ALERT_GAME, ALERT_LIVE, ALERT_SOUND, ALWAYS, DESKTOP, MENTION_ALERTS, NONE, ONLY_AWAY};
 use crate::sound::Tone;
@@ -98,6 +99,9 @@ impl App {
                 _ => info.title.to_string(),
             };
             self.tell(Alert { title, text, channel: Some(name.to_owned().into()) }, cx);
+        }
+        if emoji::is_in(&info.title) {
+            self.chat.fetch_images_of(&[Line { pieces: emoji::apart(&info.title), ..Line::default() }]);
         }
         self.record_if_wanted(name, &info, cx);
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.name == name) {

@@ -36,6 +36,7 @@ enum Row {
     Filter(usize),
     AddFilter,
     Account,
+    WebsiteToken,
     /// A file or folder of the viewer, with its name.
     File(&'static str, &'static str),
     WriteExamples,
@@ -47,9 +48,9 @@ impl Options {
     }
 
     fn rows(&self, filters: usize) -> Vec<Row> {
-        match self.title() {
+        let mut own = match self.title() {
             "Filters" => (0..filters).map(Row::Filter).chain([Row::AddFilter]).collect(),
-            "Account" => vec![Row::Account],
+            "Account" => vec![Row::Account, Row::WebsiteToken],
             "Files" => vec![
                 Row::File("Settings", "settings.kdl"),
                 Row::File("Keys", "keys.kdl"),
@@ -58,19 +59,17 @@ impl Options {
                 Row::File("Looks", "looks"),
                 Row::WriteExamples,
             ],
-            _ => {
-                let mut rows = Vec::new();
-                for (heading, settings) in PAGES[self.page].1 {
-                    let shown = settings.iter().filter(|setting| self.shows_all || !setting.is_advanced);
-                    let mut shown = shown.map(|setting| Row::Setting(setting)).peekable();
-                    if shown.peek().is_some() && !heading.is_empty() {
-                        rows.push(Row::Heading(heading));
-                    }
-                    rows.extend(shown);
-                }
-                rows
+            _ => Vec::new(),
+        };
+        for (heading, settings) in PAGES[self.page].1 {
+            let shown = settings.iter().filter(|setting| self.shows_all || !setting.is_advanced);
+            let mut shown = shown.map(|setting| Row::Setting(setting)).peekable();
+            if shown.peek().is_some() && !heading.is_empty() {
+                own.push(Row::Heading(heading));
             }
+            own.extend(shown);
         }
+        own
     }
 
     /// Moves the cursor to the next row that is more than a heading.
@@ -162,6 +161,7 @@ impl App {
             },
             Some(Row::AddFilter) => self.ask(Ask::Filter, SharedString::default(), window, cx),
             Some(Row::Account) => self.sign_in_or_out(window, cx),
+            Some(Row::WebsiteToken) => self.ask(Ask::WebsiteToken, "", window, cx),
             Some(Row::File(_, name)) => cx.reveal_path(&self.setup.folder.join(name)),
             Some(Row::WriteExamples) => {
                 let note = match self.setup.write_examples() {
@@ -326,6 +326,11 @@ impl App {
                     None,
                 ),
             },
+            Row::WebsiteToken => (
+                if self.memory.now.has_website_token { "The keyring holds a website token" } else { "Website token" }.into(),
+                "Adds 1440p, and no ads where you subscribe. It is the cookie auth-token of your browser and opens your whole Twitch account, so the app keeps it in the system keyring.".into(),
+                None,
+            ),
             Row::File(name, file) => (name.into(), self.setup.folder.join(file).display().to_string().into(), None),
             Row::WriteExamples => (
                 "Put the layouts, looks and rules that ship there".into(),
@@ -423,7 +428,11 @@ impl App {
                     .child(div().min_w(px(86.0)).text_center().child(shown))
                     .child(button("+".into(), false, step_to(step)))
             }
-            Kind::Text(_) => row.child(div().px_2().border_1().border_color(look.line).child(settings.text(setting))),
+            Kind::Text(_) => {
+                let text = Some(settings.text(setting)).filter(|text| !text.is_empty());
+                let text = text.unwrap_or_else(|| "none yet".into());
+                row.child(div().px_2().border_1().border_color(look.line).child(text))
+            }
         }
     }
 }

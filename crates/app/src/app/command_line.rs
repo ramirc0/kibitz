@@ -7,7 +7,7 @@ use crate::keys::Command;
 use crate::settings::{self, CLIENT, Settings, Value};
 
 /// Words of the command line that are no command of a key.
-const WORDS: [&str; 4] = ["open", "quit", "reload", "website-token"];
+const WORDS: [&str; 5] = ["close-window", "open", "quit", "reload", "website-token"];
 
 /// Whether this can be the name of a channel on Twitch.
 pub fn is_channel(name: &str) -> bool {
@@ -33,12 +33,17 @@ impl App {
         match first {
             "" => {}
             "q" | "quit" => cx.quit(),
+            "close-window" => {
+                self.detach(cx);
+                window.remove_window();
+            }
             "reload" => {
                 self.setup.reload();
                 self.follow_settings(window, cx);
             }
             "open" | "o" | "e" if is_channel(rest) => self.go_to(&rest.to_lowercase(), window, cx),
             "highlight" | "hide" | "mention" => self.add_filter(&line, cx),
+            "website-token" if rest.is_empty() => self.ask(Ask::WebsiteToken, "", window, cx),
             "website-token" => self.use_website_token(rest, cx),
             _ => match Settings::read(&line) {
                 Ok(chosen) => {
@@ -70,13 +75,16 @@ impl App {
             Ask::Note(_) => "What do you want to remember?",
             Ask::Client => "Client ID",
             Ask::Recordings => "A name, a title, or something from chat",
+            Ask::WebsiteToken => "Paste the token. Nothing here deletes the one in the keyring",
         };
         let text = text.into();
+        let is_secret = matches!(ask, Ask::WebsiteToken);
         self.enter(Mode::Asking, window, cx);
         self.ask = Some(ask);
         self.input().clone().update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
             input.set_value(text, window, cx);
+            input.set_masked(is_secret, window, cx);
         });
     }
 
@@ -96,6 +104,7 @@ impl App {
                 };
                 self.choose(setting, value, window, cx);
             }
+            Some(Ask::WebsiteToken) => self.use_website_token(text, cx),
             Some(Ask::Recordings) => self.search_library(text, cx),
             Some(Ask::Filter) if !text.is_empty() => self.add_filter(text, cx),
             Some(Ask::Note(chatter)) => {
