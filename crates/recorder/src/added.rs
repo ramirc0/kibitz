@@ -3,6 +3,8 @@
 use std::fs::File;
 use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
 
+use crate::disk;
+
 /// A file beside the video of a recording, whose room is booked. It takes no byte more than that.
 ///
 /// What it has not used comes back when it is dropped.
@@ -44,6 +46,6 @@ impl Seek for Added {
 impl Drop for Added {
     fn drop(&mut self) {
         // The room stays booked if this fails. Nothing is lost.
-        let _ = self.file.metadata().and_then(|written| self.file.set_len(written.len()));
+        let _ = self.file.metadata().and_then(|written| disk::give_back(&self.file, written.len()));
     }
 }

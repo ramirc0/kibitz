@@ -729,7 +729,7 @@ fn remove_if_there(file: &Path) -> io::Result<()> {
 fn give_back_unused(file: &Path) -> io::Result<()> {
     let written = file.metadata()?;
     if disk::taken_by(file)? > written.len().next_multiple_of(written.blksize()) {
-        File::options().write(true).open(file)?.set_len(written.len())?;
+        disk::give_back(&File::options().write(true).open(file)?, written.len())?;
     }
     Ok(())
 }

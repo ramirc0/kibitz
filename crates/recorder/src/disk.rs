@@ -64,6 +64,15 @@ pub fn book(file: &File, before: u64, wanted: u64, step: u64) -> io::Result<Book
     Ok(Booked::Bytes(booked))
 }
 
+/// Ends a file after `length` bytes, and gives back what it has booked behind them.
+pub fn give_back(file: &File, length: u64) -> io::Result<()> {
+    if cfg!(target_os = "macos") {
+        // APFS keeps the room unless the file gets shorter.
+        file.set_len(length + 1)?;
+    }
+    file.set_len(length)
+}
+
 /// Books `size` bytes behind the first `booked` ones. The length of the file stays the same.
 #[cfg(target_os = "linux")]
 fn book_step(file: &File, booked: u64, size: u64) -> rustix::io::Result<()> {

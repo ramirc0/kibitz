@@ -6,6 +6,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::disk;
 use crate::library::{INDEX, Library, NOTES, Part};
 
 /// What became of a segment.
@@ -62,7 +63,7 @@ impl Beside {
 impl Drop for Beside {
     fn drop(&mut self) {
         // The room stays booked if this fails. Nothing is lost.
-        let _ = self.file.set_len(self.written);
+        let _ = disk::give_back(&self.file, self.written);
     }
 }
 
@@ -215,7 +216,7 @@ impl Recording {
     /// Gives back the room that the current part did not use, and drops a segment that is not complete.
     fn close_part(&mut self) -> io::Result<()> {
         match self.part.take() {
-            Some(part) => part.file.set_len(part.written),
+            Some(part) => disk::give_back(&part.file, part.written),
             None => Ok(()),
         }
     }
