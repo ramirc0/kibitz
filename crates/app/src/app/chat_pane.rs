@@ -49,7 +49,7 @@ impl App {
                     let note = viewers.map(|info| short(info.viewers));
                     (Head { title: tab.title(), note, is_away: false }, Some(tab.room.clone()))
                 }
-                None => (Head { title: "The channel before".into(), note: None, is_away: false }, None),
+                None => (Head { title: "Last channel".into(), note: None, is_away: false }, None),
             },
             Chatters::All => {
                 let note = Some(format!("{} chats", self.tabs.len()).into());
@@ -166,7 +166,7 @@ impl App {
         let messages = self.messages(self.mentions.clone(), false, cx);
         let is_empty = self.mentions.read(cx).count() == 0;
         let hint = is_empty
-            .then(|| div().absolute().bottom_0().px(look.padding).py(px(6.0)).text_color(look.faint).child("None yet"));
+            .then(|| div().absolute().bottom_0().px(look.padding).py(px(6.0)).text_color(look.faint).child("none"));
         Self::framed(area, head, false, is_focused, look, |body| {
             body.child(div().relative().flex_1().min_h_0().child(messages).children(hint))
         })
@@ -203,7 +203,7 @@ impl App {
         let limits = tab.and_then(|tab| tab.limits.clone());
         let text: SharedString = match (&self.account, draft, limits) {
             (_, Some(draft), _) => draft,
-            (None, ..) => "sign in to write".into(),
+            (None, ..) => "sign in".into(),
             (_, _, Some(limits)) => format!("write, {limits}").into(),
             _ if chatters == Chatters::All => format!("write in {}", tab.map(Tab::title).unwrap_or_default()).into(),
             _ => "write".into(),

@@ -178,7 +178,7 @@ impl App {
                 .cursor_pointer()
                 .hover(|hint| hint.text_color(look.text))
                 .child(quiet_key(self.key_of(&Command::SignIn), look))
-                .child("sign in to see who you follow")
+                .child("sign in")
                 .on_click(cx.listener(|app, _, window, cx| app.do_now(Command::SignIn, window, cx)))
         });
         let more = div()
@@ -192,7 +192,7 @@ impl App {
             .cursor_pointer()
             .hover(|more| more.text_color(look.text))
             .child(quiet_key(self.key_of(&Command::PickChannel), look))
-            .child("another channel")
+            .child("open")
             .on_click(cx.listener(|app, _, window, cx| app.do_now(Command::PickChannel, window, cx)));
         div()
             .id("channels")

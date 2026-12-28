@@ -2,6 +2,8 @@
 
 use gpui::{Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px, relative};
 
+use gpui_component::input::Input;
+
 use super::elements::{face, field, heading, key, name, switch};
 use super::panes::button;
 use super::{App, Mode};
@@ -13,8 +15,11 @@ use crate::settings::{HISTORY, KEY_SET, Value};
 /// Live channels that the page offers.
 const OFFERED: usize = 8;
 
+/// Keys, and what they do.
+type KeyTip = (&'static str, &'static str);
+
 /// Keys that show how the sets differ: `familiar`, then `vim`.
-const SETS: [(&str, &str, [(&str, &str); 4]); 2] = [
+const SETS: [(&str, &str, [KeyTip; 4]); 2] = [
     (
         "familiar",
         "Familiar",
@@ -34,7 +39,11 @@ impl App {
             .line_height(px(28.0))
             .child(div().flex_none().text_color(look.dim).child("twitch.tv/"));
         // The picker lies over the page and has the line then.
-        let address = if self.mode == Mode::Picking { address.child(self.text().h(px(28.0))) } else { address };
+        let address = if self.mode == Mode::Picking {
+            address.child(div().flex_1().child(Input::new(self.input()).appearance(false).p_0().text_size(px(20.0))))
+        } else {
+            address
+        };
         let address =
             address.id("address").on_click(cx.listener(|app, _, window, cx| app.enter(Mode::Picking, window, cx)));
         let part = |text: &'static str| heading(text, 13.0, look).mt(px(16.0)).mb(px(8.0)).text_color(look.dim);

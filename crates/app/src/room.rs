@@ -462,7 +462,12 @@ impl Room {
             row = row.child(number.text_color(look.dim).bg(look.picked).child((place + 1).to_string()));
         }
         if let Some(notice) = &line.notice {
-            row = row.child(div().w_full().min_w_0().text_color(dim).child(notice.clone()));
+            let is_alone = self.kind != Kind::Shared && look.time_format.is_empty();
+            let text = div().min_w_0().text_color(dim).child(notice.clone());
+            row = row.child(if is_alone { text.w_full() } else { text.flex_1() });
+            if !line.pieces.is_empty() {
+                row = row.child(div().w_full());
+            }
         }
         if line.pieces.is_empty() {
             return row.into_any_element();

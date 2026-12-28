@@ -401,6 +401,9 @@ impl App {
         for (place, (saved, about)) in shown.iter().take(recordings).enumerate() {
             let info = self.info_of(&saved.name);
             let title = info.map_or(saved.name.clone().into(), |info| info.name.clone());
+            // The library counts the room that a running one has booked.
+            let running = self.desk.figures(&saved.name).filter(|_| saved.is_running);
+            let taken = running.map_or(saved.size, |figures| figures.bytes as u64);
             let state = match saved {
                 Saved { is_running: true, .. } => {
                     Some(div().flex().items_center().gap(px(7.0)).child(dot(look)).child("recording"))
@@ -429,7 +432,7 @@ impl App {
                 .cursor_pointer()
                 .child(self.still_of(saved, 107.0, 60.0, look, cx))
                 .child(texts)
-                .child(div().flex_none().child(size(saved.size)))
+                .child(div().flex_none().child(size(taken)))
                 .on_click(cx.listener(move |app, event, window, cx| app.click_on_library(place, event, window, cx)));
             let row = if place == page.row { row.bg(look.picked) } else { row.hover(|row| row.bg(look.stripe)) };
             rows.push(row.into_any_element());

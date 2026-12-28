@@ -221,7 +221,7 @@ impl App {
                     return None;
                 }
                 let keys = keys.into_iter().map(|name| key(name, look));
-                let keys = div().flex_none().w(px(150.0)).flex().gap(px(4.0)).children(keys.collect::<Vec<_>>());
+                let keys = div().flex_none().w(px(184.0)).flex().gap(px(4.0)).children(keys.collect::<Vec<_>>());
                 Some(div().flex().items_center().gap(px(12.0)).h(px(24.0)).child(keys).child(command.does()))
             });
             let title = div().text_color(look.dim).font_weight(FontWeight::SEMIBOLD).pb(px(4.0)).child(title);

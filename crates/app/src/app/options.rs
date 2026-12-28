@@ -13,8 +13,8 @@ use crate::layout::arrangement::arrange;
 use crate::layout::{Layout, Pane};
 use crate::look::Look;
 use crate::settings::{
-    ALERT_GAME, ALERT_LIVE, ALWAYS, CHAT_OPACITY, CHAT_WIDTH, EMOTE_SIZE, Kind, LOOK, NIGHT_LOOK, PAGES, ROW_GAP,
-    SMALL_LAYOUT, Setting, TALL_LAYOUT, TEXT_SIZE, VERY_WIDE_LAYOUT, Value, WIDE_LAYOUT,
+    ALERT_GAME, ALERT_LIVE, ALWAYS, BADGE_SIZE, CHAT_OPACITY, CHAT_WIDTH, EMOTE_SIZE, Kind, LOOK, NIGHT_LOOK, PAGES,
+    ROW_GAP, SMALL_LAYOUT, Setting, TALL_LAYOUT, TEXT_SIZE, VERY_WIDE_LAYOUT, Value, WIDE_LAYOUT,
 };
 use crate::setup::log_path;
 
@@ -326,6 +326,7 @@ impl App {
             (&TEXT_SIZE, f32::from(look.size)),
             (&EMOTE_SIZE, f32::from(look.emote)),
             (&ROW_GAP, f32::from(look.gap)),
+            (&BADGE_SIZE, f32::from(look.badge)),
             (&CHAT_WIDTH, 340.0),
             (&CHAT_OPACITY, look.over.a * 100.0),
         ];
@@ -367,7 +368,7 @@ impl App {
         let title = heading(title, 18.0, look).flex_none().px(px(if is_narrow { 26.0 } else { 38.0 }));
         let body = div().flex_1().min_w_0().min_h_0().flex().flex_col();
         let body = body.child(title.pt(px(24.0)).pb(px(8.0))).child(list);
-        let file = (options.shows_all && width > WIDE).then(|| self.settings_file(options, &rows, look));
+        let file = (options.shows_all && width > WIDE).then(|| self.settings_file(options, &rows, look, cx));
         let page = div().size_full().flex();
         if is_narrow {
             return page.flex_col().child(self.page_names_above(options, look, cx)).child(body);
@@ -382,8 +383,7 @@ impl App {
             let entry = choice(*name, is_current, look).id(*name);
             entry.on_click(cx.listener(move |app, _, _, cx| app.turn_options_to(place, cx)))
         });
-        let names = div().flex_none().flex().flex_wrap().gap(px(4.0)).px(px(26.0)).pt(px(14.0)).children(names);
-        names
+        div().flex_none().flex().flex_wrap().gap(px(4.0)).px(px(26.0)).pt(px(14.0)).children(names)
     }
 
     /// The names of the pages in a column, with the picture below.
@@ -447,7 +447,7 @@ impl App {
     }
 
     /// The file as the choices make it, with the line of the option under the cursor.
-    fn settings_file(&self, options: &Options, rows: &[Row], look: &Look) -> Div {
+    fn settings_file(&self, options: &Options, rows: &[Row], look: &Look, cx: &gpui::App) -> Div {
         let picked = match rows.get(options.row) {
             Some(Row::Setting(setting)) => Some(*setting),
             _ => None,
@@ -456,7 +456,10 @@ impl App {
         let settings = &self.setup.settings;
         let lines = crate::settings::all().filter(|setting| settings.chosen(setting).is_some() || is_picked(setting));
         let lines = lines.map(|setting| {
-            let line = div().px(px(18.0)).py(px(1.0)).child(setting.line(&settings.value(setting)));
+            let line = div().px(px(18.0)).py(px(1.0)).child(setting.line(&match setting.kind {
+                Kind::Amount(..) => Value::Amount(self.shown_amount(setting, cx)),
+                _ => settings.value(setting),
+            }));
             let line = if settings.chosen(setting).is_some() { line } else { line.text_color(look.faint) };
             if is_picked(setting) { line.bg(look.picked) } else { line }
         });
@@ -541,7 +544,9 @@ impl App {
                 cx.notify();
             }));
         frame = if is_large {
-            frame.flex_col().child(title).child(control)
+            // The page about looks starts with them, under the same name.
+            let is_named = !matches!(row, Row::Setting(setting) if setting.path == LOOK.path);
+            frame.flex_col().children(is_named.then_some(title)).child(control)
         } else {
             let title = title.flex_1().min_w(px(120.0));
             frame.items_center().child(title).child(control.max_w(relative(0.66)))
@@ -690,7 +695,9 @@ impl App {
             SHAPES.iter().find(|(known, _)| known.path == setting.path).map_or((16.0, 9.0), |(_, shape)| *shape);
         let now = self.setup.settings.text(setting);
         let plans = self.choices(setting).into_iter().map(|chosen| {
-            let layout = self.setup.layouts.iter().find(|(name, _)| *name == chosen).map(|(_, layout)| layout);
+            // Windows of other shapes can have the layout of wide ones.
+            let named = if chosen == "the same" { self.setup.settings.text(&WIDE_LAYOUT) } else { chosen.clone() };
+            let layout = self.setup.layouts.iter().find(|(name, _)| *name == named).map(|(_, layout)| layout);
             let is_chosen = now == chosen;
             let drawing = match layout {
                 Some(layout) => plan(layout, shape, look),

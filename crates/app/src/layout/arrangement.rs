@@ -154,6 +154,8 @@ fn one_below_another(places: &[Place], area: Bounds<f32>, measures: &Measures) -
     let place_one = |(place, own): (&Place, &Option<f32>)| {
         let height = match own {
             Some(own) => *own,
+            // What lies over a picture that is alone can use the whole window.
+            None if places.len() == 1 => area.size.height,
             None if is_picture(place) => picture(place),
             None => left * weight(place) / weights,
         };
@@ -309,6 +311,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_picture_alone_leaves_no_strip_below_what_lies_over_it() {
+        let tile = layout("tile");
+        let placed = arrange(tile.panes(false, false), size(640.0, 480.0), &MEASURES);
+        let status = placed.iter().find(|placed| placed.place.pane == Pane::Status).expect("this pane");
+        assert_eq!(status.area.bottom_right().y, 480.0);
     }
 
     #[test]

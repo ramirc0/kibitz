@@ -14,14 +14,7 @@ const KEPT: i64 = 3 * 3_600_000;
 pub struct Pace(BTreeMap<i64, u32>);
 
 impl Pace {
-    /// Counts the messages with these times, in milliseconds since 1970.
-    pub fn of(times: impl Iterator<Item = i64>) -> Self {
-        let mut pace = Self::default();
-        times.for_each(|time| *pace.0.entry(time / STRETCH).or_default() += 1);
-        pace
-    }
-
-    /// Counts one more message.
+    /// Counts one more message. Its time is in milliseconds since 1970.
     pub fn note(&mut self, time: i64) {
         *self.0.entry(time / STRETCH).or_default() += 1;
         while self.0.first_key_value().is_some_and(|(first, _)| *first < (time - KEPT) / STRETCH) {
@@ -56,8 +49,8 @@ mod tests {
 
     #[test]
     fn messages_are_counted_by_their_time() {
-        let mut pace = Pace::of([5_000, 9_000, 12_000].into_iter());
-        pace.note(25_000);
+        let mut pace = Pace::default();
+        [5_000, 9_000, 12_000, 25_000].into_iter().for_each(|time| pace.note(time));
         assert_eq!(pace.lately(30_000, 4), [0.0, 2.0, 1.0, 1.0]);
         assert_eq!(pace.over(0..40_000, 2), [3.0, 1.0]);
         pace.note(25_000 + KEPT);

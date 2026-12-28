@@ -481,11 +481,6 @@ impl Keys {
     pub fn keys_for(&self, wanted: &Command) -> impl Iterator<Item = String> {
         self.0.iter().filter(move |(_, command)| *command == wanted).map(|(keys, _)| keys.join(" "))
     }
-
-    /// All keys and the names of their commands.
-    pub fn all(&self) -> impl Iterator<Item = (String, String)> {
-        self.0.iter().map(|(keys, command)| (keys.join(" "), command.name()))
-    }
 }
 
 /// Splits the number at the start from the keys after it.
@@ -614,7 +609,8 @@ mod tests {
     fn a_change_wins_over_the_keys_of_the_set() {
         let set = Keys::read("\"g t\" \"live\"\n\"g g\" \"pause\"\n\"x\" \"mute\"").expect("a set");
         let changes = Keys::read("\"g\" \"record\"\n\"x\" \"nothing\"\n\"z\" \"channel\" 3").expect("changes");
-        let keys: Vec<_> = set.changed_by(&changes).all().collect();
+        let changed = set.changed_by(&changes);
+        let keys: Vec<_> = changed.0.iter().map(|(keys, command)| (keys.join(" "), command.name())).collect();
         assert_eq!(keys, [("g", "record"), ("z", "channel 3")].map(|(key, name)| (key.to_owned(), name.to_owned())));
     }
 
