@@ -101,6 +101,26 @@ fn a_lower_limit_deletes_nothing_until_somebody_says_so() {
 }
 
 #[test]
+fn a_running_recording_follows_a_new_limit() {
+    let folder = folder("changed");
+    let library = Library::open(&folder, rules(WhenFull::DeleteOldest)).expect("a folder");
+    let mut oldest = library.record("oldest", 2048.0);
+    fill(&mut oldest, 10);
+    let oldest_folder = oldest.folder().to_owned();
+    drop(oldest);
+
+    let mut running = library.record("running", 2048.0);
+    assert_eq!(fill(&mut running, 5), 5);
+    library.follow(Rules { limit: 11 * 4096, ..rules(WhenFull::DeleteOldest) });
+    assert_eq!(fill(&mut running, 100), 5, "the part that runs is finished");
+    assert!(oldest_folder.exists());
+
+    library.follow(rules(WhenFull::Stop));
+    assert_eq!(fill(&mut running, 10), 10);
+    fs::remove_dir_all(folder).expect("cleaned up");
+}
+
+#[test]
 fn what_was_deleted_goes_when_its_room_is_needed() {
     let folder = folder("discarded");
     let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
