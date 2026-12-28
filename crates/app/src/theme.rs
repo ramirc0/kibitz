@@ -6,6 +6,7 @@ use gpui::{Font, FontFallbacks, FontFeatures, FontWeight, Global, Hsla, Pixels, 
 
 use crate::file::{File, Mistake, number};
 use crate::layout::arrangement::Measures;
+use crate::scheme::Scheme;
 use crate::settings::{
     BADGE_SIZE, CHAT_OPACITY, EMOTE_SIZE, FONT, NAME_COLORS, NAMES_FONT, ROW_GAP, Settings, TEXT_SIZE, TIMESTAMPS,
     TINT_ROWS,
@@ -274,24 +275,14 @@ impl Theme {
         self
     }
 
-    /// The same theme with the colors of a base16 or base24 scheme.
-    pub fn painted(mut self, scheme: &str) -> Result<Self, &'static str> {
-        let colors: Vec<Hsla> = (0..16)
-            .map(|number| {
-                let name = format!("base{number:02x}:");
-                let line = scheme.lines().find_map(|line| {
-                    let line = line.trim();
-                    line.get(..name.len()).filter(|start| start.eq_ignore_ascii_case(&name))?;
-                    Some(line[name.len()..].trim_start_matches([' ', '"', '\'', '#']))
-                })?;
-                Rgba::try_from(format!("#{}", line.get(..6)?).as_str()).ok().map(Hsla::from)
-            })
-            .collect::<Option<_>>()
-            .ok_or("this file has no colors from base00 to base0F")?;
+    /// The same theme with the colors of a scheme.
+    pub fn painted(mut self, Scheme(colors): &Scheme) -> Self {
         let (behind, text, red, blue) = (colors[0], colors[5], colors[8], colors[13]);
         self.panel = behind;
         self.bar = behind.blend(colors[1].opacity(0.6));
-        self.void = behind.blend(gpui::black().opacity(0.25));
+        // Much black on white looks dirty.
+        let shade = if luminance(behind) > 0.5 { 0.05 } else { 0.25 };
+        self.void = behind.blend(gpui::black().opacity(shade));
         self.stripe = if self.stripe == self.panel { behind } else { behind.blend(colors[1].opacity(0.5)) };
         self.picked = colors[1];
         self.line = colors[2];
@@ -304,7 +295,7 @@ impl Theme {
         (self.plan_picture, self.plan_chat, self.plan_channels) = (colors[4], colors[2], colors[3]);
         self.alert_fill = behind.blend(red.opacity(0.15));
         (self.over, self.over_text, self.over_dim) = (behind.alpha(self.over.a), text, colors[4]);
-        Ok(self)
+        self
     }
 
     /// The lengths that panes have by themselves.
@@ -385,11 +376,9 @@ mod tests {
 
     #[test]
     fn a_scheme_paints_a_theme() {
-        let scheme: String =
-            (0..16).map(|number| format!("  base{number:02X}: \"#{number:x}{number:x}0000\"\n")).collect();
-        let painted = theme(THEMES[0].1).expect("a theme").painted(&format!("palette:\n{scheme}")).expect("a scheme");
-        assert_eq!(painted.text, Hsla::from(Rgba::try_from("#550000").expect("a color")));
-        assert!(theme(THEMES[0].1).expect("a theme").painted("base00: \"000000\"").is_err());
+        let scheme = Scheme::open("miami").expect("a scheme");
+        let painted = theme(THEMES[0].1).expect("a theme").painted(&scheme);
+        assert_eq!((painted.panel, painted.text), (scheme.0[0], scheme.0[5]));
     }
 
     #[test]

@@ -15,7 +15,8 @@ use crate::icons::{Icon, icon};
 use crate::info::{Info, duration};
 use crate::keys::{Command, GROUPS};
 use crate::layout::arrangement::ASPECT;
-use crate::settings;
+use crate::scheme::Scheme;
+use crate::settings::{self, PALETTE};
 use crate::theme::Theme;
 
 /// How many rows a list to choose from has.
@@ -180,10 +181,16 @@ impl App {
                     let value = div().ml(px(16.0)).max_w(relative(0.5)).truncate().text_color(theme.dim);
                     value.child(self.value_in_words(setting, cx))
                 });
+                let scheme =
+                    whole.strip_prefix(PALETTE.path).filter(|_| !is_name).and_then(|_| Scheme::open(&label).ok());
+                let swatches = scheme.map(|Scheme(colors)| {
+                    let shown = [0, 5, 8, 10, 11, 13, 14].map(|place| div().w(px(16.0)).h(px(14.0)).bg(colors[place]));
+                    div().flex_none().flex().border_1().border_color(theme.edge).children(shown)
+                });
                 let does = Command::named(&label).filter(|_| is_name);
                 let keys = does.and_then(|command| self.setup.keys.key_for(&command));
                 let label = div().flex_1().min_w_0().truncate().font(theme.code_font.clone()).child(label);
-                let row = line().rounded(theme.radius).child(label).children(value);
+                let row = line().rounded(theme.radius).child(label).children(value).children(swatches);
                 let row = row.children(keys.map(|keys| key(keys, theme)));
                 let row = if place == picked { row.bg(theme.picked) } else { row.hover(|row| row.bg(theme.key)) };
                 keeping_focus(row.id(("command", place)))

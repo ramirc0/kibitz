@@ -12,16 +12,17 @@ use super::elements::{
 };
 use super::panes::keeping_focus;
 use super::player::{Area, share_along, slider};
-use super::{App, Ask, Page};
+use super::{App, Ask, Mode, Page};
 use crate::filter::{SUBJECTS, VERDICTS, rule};
 use crate::hint;
 use crate::icons::{Icon, icon};
 use crate::keys::{Command, GROUPS};
 use crate::layout::arrangement::arrange;
 use crate::layout::{Layout, Pane};
+use crate::scheme::Scheme;
 use crate::settings::{
-    ALERT_GAME, ALERT_LIVE, ALWAYS, BADGE_SIZE, CHAT_OPACITY, CHAT_WIDTH, EMOTE_SIZE, Kind, NIGHT_THEME, PAGES,
-    ROW_GAP, SMALL_LAYOUT, Setting, TALL_LAYOUT, TEXT_SIZE, THEME, VERY_WIDE_LAYOUT, Value, WIDE_LAYOUT,
+    ALERT_GAME, ALERT_LIVE, ALWAYS, BADGE_SIZE, CHAT_OPACITY, CHAT_WIDTH, EMOTE_SIZE, Kind, NIGHT_THEME, NONE, PAGES,
+    PALETTE, ROW_GAP, SMALL_LAYOUT, Setting, TALL_LAYOUT, TEXT_SIZE, THEME, VERY_WIDE_LAYOUT, Value, WIDE_LAYOUT,
 };
 use crate::setup::log_path;
 use crate::theme::Theme;
@@ -322,6 +323,12 @@ impl App {
     fn use_row(&mut self, row: Option<Row>, window: &mut Window, cx: &mut Context<Self>) {
         match row {
             Some(Row::Setting(setting)) => match setting.kind {
+                // Its names are too many for this page.
+                Kind::Text(_) if setting.path == PALETTE.path => {
+                    self.enter(Mode::Commanding, window, cx);
+                    let line = format!("{} ", setting.path);
+                    self.input().clone().update(cx, |input, cx| input.set_value(line, window, cx));
+                }
                 Kind::Text(_) => {
                     let text = self.setup.settings.chosen(setting).map(|_| self.setup.settings.text(setting));
                     self.ask(Ask::Setting(setting), text.unwrap_or_default(), window, cx);
@@ -477,7 +484,7 @@ impl App {
                 let amount = self.shown_amount(setting, cx) + if forward { step } else { -step };
                 Value::Amount((amount / step).round().mul_add(step, 0.0).clamp(least, most))
             }
-            Kind::Choice(..) => {
+            _ if matches!(setting.kind, Kind::Choice(..)) || setting.path == PALETTE.path => {
                 let choices = self.choices(setting);
                 let now = self.setup.settings.text(setting);
                 let place = choices.iter().position(|choice| *choice == now);
@@ -488,7 +495,7 @@ impl App {
                 };
                 Value::Text(choices[next].clone())
             }
-            Kind::Text(_) | Kind::Words(_) => return,
+            _ => return,
         };
         self.choose(setting, Some(value), window, cx);
     }
@@ -499,6 +506,9 @@ impl App {
             [&THEME, &NIGHT_THEME].iter().any(|theme| theme.path == setting.path),
             [&WIDE_LAYOUT, &TALL_LAYOUT, &VERY_WIDE_LAYOUT, &SMALL_LAYOUT].iter().any(|one| one.path == setting.path),
         );
+        if setting.path == PALETTE.path {
+            return [NONE].into_iter().chain(Scheme::names()).map(SharedString::from).collect();
+        }
         let is_channels = [&ALWAYS, &ALERT_LIVE, &ALERT_GAME].iter().any(|one| one.path == setting.path);
         let fixed: Vec<SharedString> = match setting.kind {
             Kind::Choice(_, words) | Kind::Words(words) => words.iter().map(|word| (*word).into()).collect(),

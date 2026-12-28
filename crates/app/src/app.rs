@@ -50,13 +50,14 @@ use crate::memory::Memory;
 use crate::moment::Moment;
 use crate::picture::Picture;
 use crate::room::{Click, Images, Kind, Room, kept_messages};
+use crate::scheme::Scheme;
 use crate::script::warm_up;
 use crate::settings::{
     self, ALWAYS, DELAY, FLOOR, LIMIT, LOW_LATENCY, NIGHT_THEME, NONE, PALETTE, QUALITY, REMEMBER_TABS, REWIND,
     SHARED_LIMIT, SHARPEN_AFTER, SMALL_LAYOUT, Setting, TALL_LAYOUT, THEME, VERY_WIDE_LAYOUT, VOLUME, WARM, WHEN_FULL,
     WIDE_LAYOUT,
 };
-use crate::setup::{Setup, cache_folder, expanded};
+use crate::setup::{Setup, cache_folder};
 use crate::sound::Sound;
 use crate::source::Quality;
 use crate::theme::Theme;
@@ -629,9 +630,8 @@ impl App {
         if palette == NONE {
             return theme.changed_by(settings);
         }
-        let painted = std::fs::read_to_string(expanded(&palette)).map_err(|error| error.to_string());
-        match painted.and_then(|scheme| theme.clone().painted(&scheme).map_err(str::to_owned)) {
-            Ok(painted) => painted.changed_by(settings),
+        match Scheme::open(&palette) {
+            Ok(scheme) => theme.painted(&scheme).changed_by(settings),
             Err(problem) => {
                 log::warn!("{palette}: {problem}");
                 theme.changed_by(settings)
@@ -675,6 +675,15 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let value = match value {
+            Some(settings::Value::Text(words)) if setting.path == PALETTE.path && words != NONE => {
+                if let Err(problem) = Scheme::open(&words) {
+                    return self.refuse(problem, cx);
+                }
+                Some(settings::Value::Text(Scheme::name_from(&words).map_or(words, SharedString::from)))
+            }
+            value => value,
+        };
         if let Err(line) = self.setup.choose(setting, value) {
             self.say(format!("Not saved: {line}"), cx);
         }

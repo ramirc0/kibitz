@@ -32,6 +32,7 @@ mod recording;
 mod renamed;
 mod room;
 mod saved;
+mod scheme;
 mod script;
 mod segment;
 mod settings;

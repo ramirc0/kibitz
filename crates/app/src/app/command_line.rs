@@ -4,7 +4,7 @@ use gpui::{Context, SharedString, Window};
 
 use super::{App, Ask, Mode, Page};
 use crate::keys::Command;
-use crate::settings::{self, Kind, Setting, Settings, Value};
+use crate::settings::{self, Kind, PALETTE, Setting, Settings, Value};
 
 /// Words of the command line that are no command of a key.
 const WORDS: [&str; 5] = ["close-window", "open", "quit", "reload", "website-token"];
@@ -53,6 +53,7 @@ impl App {
             let values = match setting.kind {
                 Kind::Switch(_) => vec!["on".into(), "off".into()],
                 Kind::Choice(..) => self.choices(setting),
+                _ if setting.path == PALETTE.path => self.choices(setting),
                 _ => Vec::new(),
             };
             let values = matching_values(rest, values).into_iter();
@@ -119,6 +120,11 @@ impl App {
             "highlight" | "hide" | "mention" => self.add_filter(&line, cx),
             "website-token" if rest.is_empty() => self.ask(Ask::WebsiteToken, "", window, cx),
             "website-token" => self.use_website_token(rest, cx),
+            _ if let Some((setting, words)) = setting_in(&line)
+                && setting.path == PALETTE.path =>
+            {
+                self.choose(setting, Some(Value::Text(words.trim_matches('"').to_owned().into())), window, cx);
+            }
             _ if let Some((setting, words)) = setting_in(&line)
                 && matches!(setting.kind, Kind::Switch(_) | Kind::Choice(..) | Kind::Amount(..)) =>
             {
