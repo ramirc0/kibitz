@@ -6,7 +6,7 @@ use gpui::{
     canvas, div, point, px, size,
 };
 
-use super::elements::{field, heading, over_window, raised, tip, tips, typed_text};
+use super::elements::{field, heading, over_window, raised, tip, tips, typed_text, watch_mouse};
 use super::labels::{Target, clickable};
 use super::player::CONTROLS_HEIGHT;
 use super::{App, Mode, Page};
@@ -379,8 +379,6 @@ impl Render for App {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::press_early))
             .on_key_down(cx.listener(Self::press))
-            .on_mouse_move(cx.listener(Self::move_mouse))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::release_mouse))
             .relative()
             .size_full()
             .overflow_hidden()
@@ -389,6 +387,7 @@ impl Render for App {
             .text_size(theme.size)
             .line_height(theme.line_height)
             .text_color(theme.text);
+        let frame = frame.child(watch_mouse(cx.listener(Self::move_mouse), cx.listener(Self::release_mouse)));
         if self.tabs.is_empty() && !self.shows_page() {
             let first = self.first_page(&theme, cx);
             return frame.child(first).children(self.boxes(&theme, cx)).children(self.labels(&theme, cx));

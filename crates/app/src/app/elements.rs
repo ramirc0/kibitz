@@ -1,9 +1,9 @@
 //! The small parts that pages, boxes and panes are made of.
 
 use gpui::{
-    AnyElement, App, BoxShadow, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
-    SharedString, Stateful, Styled, black, div, hsla, img, linear_color_stop, linear_gradient, point, px, relative,
-    white,
+    AnyElement, App, Bounds, BoxShadow, DispatchPhase, Div, Entity, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, SharedString, Stateful, Styled, Window, black,
+    canvas, div, hsla, img, linear_color_stop, linear_gradient, point, px, relative, white,
 };
 use gpui_component::input::{Input, InputState};
 
@@ -267,12 +267,57 @@ pub fn face(info: Option<&Info>, name: &str, size: Pixels, theme: &Theme, cx: &A
         .into_any_element()
 }
 
+/// Hears every move and release of the mouse, also over what keeps them from the parts below.
+pub fn watch_mouse(
+    moves: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
+    releases: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let listen = move |_: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture {
+                moves(event, window, cx);
+            }
+        });
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                releases(event, window, cx);
+            }
+        });
+    };
+    canvas(|_, _, _| (), listen).absolute()
+}
+
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext, Context, FontFallbacks, Render, TestAppContext, Window};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{AppContext, Context, FontFallbacks, Modifiers, Render, TestAppContext};
 
     use super::super::player::{Area, remember};
     use super::*;
+
+    /// A chat that keeps the mouse from the picture below it.
+    struct Covered(Rc<Cell<usize>>);
+
+    impl Render for Covered {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let watch = watch_mouse(
+                cx.listener(|covered, _, _, _| covered.0.set(covered.0.get() + 1)),
+                cx.listener(|covered, _, _, _| covered.0.set(covered.0.get() + 10)),
+            );
+            div().relative().size_full().child(watch).child(div().absolute().inset_0().occlude())
+        }
+    }
+
+    #[gpui::test]
+    fn the_mouse_is_heard_over_a_chat(cx: &mut TestAppContext) {
+        let heard = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| Covered(heard.clone()));
+        cx.simulate_mouse_move(point(px(20.0), px(20.0)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(point(px(20.0), px(20.0)), MouseButton::Left, Modifiers::default());
+        assert_eq!(heard.get(), 11);
+    }
 
     /// The same field at rest and while something is typed in it.
     struct Fields {
