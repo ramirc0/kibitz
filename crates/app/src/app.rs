@@ -15,10 +15,12 @@ mod panes;
 mod picker;
 pub mod player;
 mod recording;
+mod shell;
 mod sign_in;
 mod status_line;
 mod writing;
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -40,7 +42,7 @@ use crate::chat::{Chat, Event, Line, Piece};
 use crate::emoji;
 use crate::filter::Verdict;
 use crate::info::Info;
-use crate::instance::Request;
+use crate::instance::Call;
 use crate::layout::Layout;
 use crate::measure::Measurements;
 use crate::media::MediaKeys;
@@ -101,7 +103,7 @@ pub struct Start {
     /// What it remembers from last time.
     pub memory: Memory,
     /// Takes what the viewer clicks on the desktop.
-    pub requests: UnboundedSender<Request>,
+    pub calls: UnboundedSender<Call>,
 }
 
 impl Start {
@@ -245,6 +247,8 @@ pub struct App {
     /// The place in the list of channels to go to.
     picked: usize,
     note: Option<(SharedString, Instant)>,
+    /// Why the last command did not work, for a shell that waits for the answer.
+    refusal: Option<SharedString>,
     /// Until when brief panes show.
     brief_until: Option<Instant>,
     shows_chat: bool,
@@ -331,6 +335,11 @@ impl Refresh {
     }
 }
 
+/// Sorts channels by how soon the viewer may want them: those beside the one that shows, and then the last ones seen.
+fn warmth(place: usize, watched: usize, visited: Instant) -> (bool, Reverse<Instant>) {
+    (place.abs_diff(watched) > 1, Reverse(visited))
+}
+
 impl App {
     /// Opens the channels of the command line, or those of last time. Nothing shows before [`App::attach`].
     pub fn open(setup: Setup, start: Start, cx: &mut Context<Self>) -> Result<Self> {
@@ -363,6 +372,7 @@ impl App {
             input: None,
             picked: 0,
             note: None,
+            refusal: None,
             brief_until: Some(now + BRIEF),
             shows_chat: true,
             shows_stats: false,
@@ -392,8 +402,8 @@ impl App {
             chat,
             emotes: HashMap::new(),
             desk: Desk::new(),
-            desktop: Desktop::new(start.requests.clone()),
-            tray: Tray::open(Self::hear_wishes(start.requests, cx)),
+            desktop: Desktop::new(start.calls.clone()),
+            tray: Tray::open(Self::hear_wishes(start.calls, cx)),
             alerts: Vec::new(),
             shown_alert: None,
             recorded_lately: None,
@@ -457,12 +467,12 @@ impl App {
     }
 
     /// Does what the viewer asks for at the icon in the tray.
-    fn hear_wishes(requests: UnboundedSender<Request>, cx: &mut Context<Self>) -> UnboundedSender<Wish> {
+    fn hear_wishes(calls: UnboundedSender<Call>, cx: &mut Context<Self>) -> UnboundedSender<Wish> {
         let (sender, mut wishes) = mpsc::unbounded();
         cx.spawn(async move |app, cx| {
             while let Some(wish) = wishes.next().await {
                 let is_done = match wish {
-                    Wish::Open => requests.unbounded_send(Vec::new()).is_ok(),
+                    Wish::Open => calls.unbounded_send(Call::open(Vec::new())).is_ok(),
                     Wish::Stop(channel) => app.update(cx, |app, cx| app.stop_recording(&channel, cx)).is_ok(),
                     Wish::Quit => app.update(cx, |_, cx| cx.quit()).is_ok(),
                 };
@@ -480,7 +490,7 @@ impl App {
         self.keep_draft(cx);
         self.close_page(cx);
         (self.has_window, self.is_active) = (false, false);
-        if self.desk.count() == 0 && self.setup.settings.words(&ALWAYS).is_empty() {
+        if !self.desk.is_busy() && self.setup.settings.words(&ALWAYS).is_empty() {
             return cx.quit();
         }
         for tab in &mut self.tabs {
@@ -598,7 +608,7 @@ impl App {
                 *place != watched && Some(&tab.name) != self.second.as_ref()
             })
             .collect();
-        others.sort_by_key(|place| std::cmp::Reverse(self.tabs[*place].visited));
+        others.sort_by_key(|place| warmth(*place, watched, self.tabs[*place].visited));
         let cold: Vec<usize> = others.into_iter().skip(most).collect();
         for (place, tab) in self.tabs.iter().enumerate() {
             tab.channel.stay_warm(self.has_window && !cold.contains(&place));
@@ -614,7 +624,7 @@ impl App {
             _ => settings.text(&THEME),
         });
         let themes = &self.setup.themes;
-        let theme = themes.iter().find(|(known, _)| *known == name).unwrap_or(&themes[0]).1.clone();
+        let theme = themes.iter().find(|(known, _)| known.eq_ignore_ascii_case(&name)).unwrap_or(&themes[0]).1.clone();
         let palette = settings.text(&PALETTE);
         if palette == NONE {
             return theme.changed_by(settings);
@@ -738,7 +748,7 @@ impl App {
     fn windowed_layout(&self) -> &Layout {
         let name = self.layout.clone().unwrap_or_else(|| self.setup.settings.text(self.layout_setting()));
         let layouts = &self.setup.layouts;
-        &layouts.iter().find(|(known, _)| *known == name).unwrap_or(&layouts[0]).1
+        &layouts.iter().find(|(known, _)| known.eq_ignore_ascii_case(&name)).unwrap_or(&layouts[0]).1
     }
 
     /// The place of the channel whose picture shows.
@@ -750,6 +760,13 @@ impl App {
     fn say(&mut self, note: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.note = Some((note.into(), Instant::now() + BRIEF));
         cx.notify();
+    }
+
+    /// Says why something that the viewer wanted does not work.
+    fn refuse(&mut self, problem: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let problem = problem.into();
+        self.refusal = Some(problem.clone());
+        self.say(problem, cx);
     }
 
     /// Hands messages to their rooms.
@@ -796,11 +813,16 @@ impl App {
 
     fn drop_unused_emotes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut images = std::mem::take(cx.global_mut::<Images>());
-        let in_titles =
-            self.known.values().flat_map(|info| emoji::apart(&info.title)).filter_map(|piece| match piece {
-                Piece::Emoji { url, .. } => Some(url),
-                _ => None,
-            });
+        let recorded: Vec<&SharedString> = match &self.page {
+            Some(Page::Recordings(page)) => page.titles().collect(),
+            _ => Vec::new(),
+        };
+        let played = self.tabs.iter().filter_map(|tab| Some(&tab.replay.as_ref()?.about.title));
+        let titles = self.known.values().map(|info| &info.title).chain(recorded).chain(played);
+        let in_titles = titles.flat_map(|title| emoji::apart(title)).filter_map(|piece| match piece {
+            Piece::Emoji { url, .. } => Some(url),
+            _ => None,
+        });
         let faces = self.known.values().chain(self.followed.iter().map(|(_, info)| info));
         let faces = faces.flat_map(|info| info.face.iter().chain(&info.cover).cloned());
         let used = self.rooms().flat_map(|room| room.read(cx).images()).chain(in_titles).chain(faces);
@@ -1091,7 +1113,7 @@ impl App {
             // The viewer clicked on the line for messages.
             (InputEvent::Focus, Mode::Normal) => self.enter(Mode::Writing, window, cx),
             (InputEvent::PressEnter { .. }, Mode::Writing) => self.send(window, cx),
-            (InputEvent::PressEnter { .. }, Mode::Commanding) => self.obey(&text, window, cx),
+            (InputEvent::PressEnter { .. }, Mode::Commanding) => self.use_command_line(None, window, cx),
             (InputEvent::PressEnter { .. }, Mode::Asking) => self.answer(&text, window, cx),
             (InputEvent::Change, Mode::Writing | Mode::Commanding) => {
                 self.picked = 0;
@@ -1135,4 +1157,19 @@ pub fn rules(settings: &settings::Settings) -> Rules {
         _ => WhenFull::Stop,
     };
     Rules { limit: gigabytes(&LIMIT), floor: gigabytes(&FLOOR), when_full, ..Rules::default() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_channels_beside_the_current_one_stay_warm_first() {
+        let now = Instant::now();
+        // The channel at each place was seen that many seconds ago.
+        let ages = [1, 2, 50, 0, 90, 3];
+        let mut places = vec![0, 1, 2, 4, 5];
+        places.sort_by_key(|place| warmth(*place, 3, now - Duration::from_secs(ages[*place])));
+        assert_eq!(places, [2, 4, 0, 1, 5]);
+    }
 }

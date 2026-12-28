@@ -83,12 +83,20 @@ impl App {
         let settings = &self.setup.settings;
         let wanted = [&ALWAYS, &ALERT_LIVE, &ALERT_GAME].into_iter().flat_map(|setting| settings.words(setting));
         let mut channels: Vec<String> = wanted.map(|name| name.to_string()).collect();
+        channels.extend(self.desk.running().map(|(name, _)| name.to_owned()));
         if let Some(Page::Recordings(page)) = &self.page {
             channels.extend(page.channels());
         }
         channels.sort();
         channels.dedup();
         self.chat.look_at(channels);
+    }
+
+    /// Fetches the images of the emoji in a title.
+    pub(super) fn fetch_emoji_in(&self, title: &str) {
+        if emoji::is_in(title) {
+            self.chat.fetch_images_of(&[Line { pieces: emoji::apart(title), ..Line::default() }]);
+        }
     }
 
     /// Notes what a channel says about its stream.
@@ -110,9 +118,7 @@ impl App {
             };
             self.tell(Alert { title, text, channel: Some(name.to_owned().into()) }, cx);
         }
-        if emoji::is_in(&info.title) {
-            self.chat.fetch_images_of(&[Line { pieces: emoji::apart(&info.title), ..Line::default() }]);
-        }
+        self.fetch_emoji_in(&info.title);
         info.face.iter().chain(&info.cover).for_each(|image| self.chat.fetch(image));
         self.record_if_wanted(name, &info, cx);
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.name == name) {

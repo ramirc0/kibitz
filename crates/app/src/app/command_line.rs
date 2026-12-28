@@ -4,7 +4,7 @@ use gpui::{Context, SharedString, Window};
 
 use super::{App, Ask, Mode, Page};
 use crate::keys::Command;
-use crate::settings::{self, Settings, Value};
+use crate::settings::{self, Kind, Setting, Settings, Value};
 
 /// Words of the command line that are no command of a key.
 const WORDS: [&str; 5] = ["close-window", "open", "quit", "reload", "website-token"];
@@ -24,11 +24,85 @@ pub fn matching_commands(typed: &str) -> Vec<SharedString> {
     found.into_iter().map(Into::into).collect()
 }
 
+/// Those of `values` that contain what was typed. Those that start with it come first.
+fn matching_values(typed: &str, values: Vec<SharedString>) -> Vec<SharedString> {
+    let typed = typed.trim().trim_matches('"').to_lowercase();
+    let mut found: Vec<_> = values.into_iter().filter(|value| value.to_lowercase().contains(&typed)).collect();
+    found.sort_by_key(|value| !value.to_lowercase().starts_with(&typed));
+    found
+}
+
+/// The option that a line begins with, and the rest of the line.
+fn setting_in(line: &str) -> Option<(&'static Setting, &str)> {
+    let (first, rest) = line.trim_start().split_once(' ')?;
+    settings::all().find(|setting| setting.path == first).map(|setting| (setting, rest.trim()))
+}
+
+/// Something that the command line offers.
+pub(super) struct Offer {
+    /// What the viewer reads.
+    pub label: SharedString,
+    /// What the line says once this is picked.
+    pub line: String,
+}
+
 impl App {
+    /// The values of the option that was typed, or else the commands that fit.
+    pub(super) fn offers(&self, typed: &str) -> Vec<Offer> {
+        if let Some((setting, rest)) = setting_in(typed) {
+            let values = match setting.kind {
+                Kind::Switch(_) => vec!["on".into(), "off".into()],
+                Kind::Choice(..) => self.choices(setting),
+                _ => Vec::new(),
+            };
+            let values = matching_values(rest, values).into_iter();
+            return values.map(|label| Offer { line: format!("{} {label}", setting.path), label }).collect();
+        }
+        matching_commands(typed).into_iter().map(|label| Offer { line: format!("{label} "), label }).collect()
+    }
+
+    /// Does what the line says, or what was picked at `place`. An option without a value asks for one.
+    pub(super) fn use_command_line(&mut self, place: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.input().read(cx).value();
+        // The first value is picked from the start, but a command can be typed that is not in the list.
+        let place = place.or((self.picked > 0 || setting_in(&typed).is_some()).then_some(self.picked));
+        let offers = self.offers(&typed);
+        let picked = place.and_then(|place| offers.get(place.min(offers.len().saturating_sub(1))));
+        let line = picked.map_or(typed.to_string(), |offer| offer.line.clone());
+        if settings::all().any(|setting| setting.path == line.trim()) {
+            self.picked = 0;
+            let line = format!("{} ", line.trim());
+            return self.input().clone().update(cx, |input, cx| input.set_value(line, window, cx));
+        }
+        self.obey(&line, window, cx);
+    }
+
+    /// The value for an option that these words mean.
+    fn value_for(&self, setting: &'static Setting, words: &str) -> Result<Value, String> {
+        let words = words.trim_matches('"').to_lowercase();
+        match setting.kind {
+            Kind::Switch(_) => match words.as_str() {
+                "on" | "true" | "#true" => Ok(Value::Switch(true)),
+                "off" | "false" | "#false" => Ok(Value::Switch(false)),
+                _ => Err("is on or off".to_owned()),
+            },
+            Kind::Choice(..) => {
+                let choice = self.choices(setting).into_iter().find(|choice| choice.to_lowercase() == words);
+                choice.map(Value::Text).ok_or_else(|| format!("cannot be {words}"))
+            }
+            _ => setting.typed_amount(&words),
+        }
+    }
+
     /// Does what the command line says.
     pub(super) fn obey(&mut self, line: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let line = line.trim().trim_start_matches(':').to_owned();
         self.enter(Mode::Normal, window, cx);
+        self.follow_line(line, window, cx);
+    }
+
+    /// Does what a line says, whatever the viewer is typing.
+    pub(super) fn follow_line(&mut self, line: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let line = line.trim().trim_start_matches(':').to_owned();
         let (first, rest) = line.split_once(' ').map_or((line.as_str(), ""), |(first, rest)| (first, rest.trim()));
         match first {
             "" => {}
@@ -45,23 +119,33 @@ impl App {
             "highlight" | "hide" | "mention" => self.add_filter(&line, cx),
             "website-token" if rest.is_empty() => self.ask(Ask::WebsiteToken, "", window, cx),
             "website-token" => self.use_website_token(rest, cx),
+            _ if let Some((setting, words)) = setting_in(&line)
+                && matches!(setting.kind, Kind::Switch(_) | Kind::Choice(..) | Kind::Amount(..)) =>
+            {
+                match self.value_for(setting, words) {
+                    Ok(value) => self.choose(setting, Some(value), window, cx),
+                    Err(problem) => self.refuse(format!("{first} {problem}"), cx),
+                }
+            }
             _ => match Settings::read(&line) {
                 Ok(chosen) => {
                     if let Some(setting) = settings::all().find(|setting| setting.path == first) {
                         self.choose(setting, chosen.chosen(setting).cloned(), window, cx);
                     }
                 }
-                Err(mistake) if settings::all().any(|setting| setting.path == first) => self.say(mistake.problem, cx),
+                Err(mistake) if settings::all().any(|setting| setting.path == first) => {
+                    self.refuse(mistake.problem, cx)
+                }
                 Err(_) => match Command::named(&line) {
                     Some(command) => self.do_now(command, window, cx),
                     None if matching_commands(first).first().is_some_and(|name| name.starts_with(first)) => {
                         let name = matching_commands(first)[0].clone();
                         match Command::named(&name) {
                             Some(command) => self.do_now(command, window, cx),
-                            None => self.say(format!("{name} needs a value"), cx),
+                            None => self.refuse(format!("{name} needs a value"), cx),
                         }
                     }
-                    None => self.say(format!("There is no command {first}"), cx),
+                    None => self.refuse(format!("There is no command {first}"), cx),
                 },
             },
         }
@@ -152,6 +236,19 @@ mod tests {
         assert_eq!(found[0], "record");
         assert!(found.iter().any(|name| name == "auto-record"));
         assert!(matching_commands("video.d").iter().any(|name| name == "video.delay"));
+    }
+
+    #[test]
+    fn values_are_found_in_any_case() {
+        let themes = || ["paper", "quiet", "roomy", "terminal"].map(SharedString::from).to_vec();
+        assert_eq!(matching_values("Qu", themes()), ["quiet"]);
+        assert_eq!(matching_values("r", themes()), ["roomy", "paper", "terminal"]);
+        assert_eq!(matching_values("", themes()).len(), 4);
+        assert_eq!(
+            setting_in("theme.name  Quiet").map(|(setting, rest)| (setting.path, rest)),
+            Some(("theme.name", "Quiet"))
+        );
+        assert!(setting_in("theme.name").is_none() && setting_in("record now").is_none());
     }
 
     #[test]

@@ -5,12 +5,12 @@ use gpui::{
     StatefulInteractiveElement, Styled, black, div, px, relative,
 };
 
-use super::command_line::matching_commands;
+use super::App;
+use super::command_line::Offer;
 use super::elements::{
     capitalized, face, fact, heading, key, name, over_window, raised, tip, tips, typed_text, viewers,
 };
 use super::panes::{keeping_focus, screen};
-use super::{App, Mode};
 use crate::icons::{Icon, icon};
 use crate::info::{Info, duration};
 use crate::keys::{Command, GROUPS};
@@ -167,39 +167,32 @@ impl App {
 
     /// The line for a command, below the commands and options that fit it.
     pub(super) fn command_box(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let names = matching_commands(&self.input().read(cx).value());
-        let picked = self.picked.min(names.len().saturating_sub(1));
+        let offers = self.offers(&self.input().read(cx).value());
+        let picked = self.picked.min(offers.len().saturating_sub(1));
         let first = picked.saturating_sub(MOST - 1);
-        let line = |sign: &'static str| {
-            let sign = div().flex_none().w(px(12.0)).text_color(theme.dim).child(sign);
-            div().flex().items_center().h(px(28.0)).px(px(12.0)).child(sign)
-        };
-        let rows = names.into_iter().enumerate().skip(first).take(MOST).map(|(place, name)| {
-            let setting = settings::all().find(|setting| name == setting.path);
-            let value = setting.map(|setting| {
-                let value = div().ml(px(16.0)).max_w(relative(0.5)).truncate().text_color(theme.dim);
-                value.child(self.value_in_words(setting, cx))
+        let line = || div().flex().items_center().h(px(28.0)).px(px(12.0));
+        let rows =
+            offers.into_iter().enumerate().skip(first).take(MOST).map(|(place, Offer { label, line: whole })| {
+                // Values have the name of their option before them.
+                let is_name = whole.trim_end() == label.as_ref();
+                let setting = settings::all().find(|setting| is_name && label.as_ref() == setting.path);
+                let value = setting.map(|setting| {
+                    let value = div().ml(px(16.0)).max_w(relative(0.5)).truncate().text_color(theme.dim);
+                    value.child(self.value_in_words(setting, cx))
+                });
+                let does = Command::named(&label).filter(|_| is_name);
+                let keys = does.and_then(|command| self.setup.keys.key_for(&command));
+                let label = div().flex_1().min_w_0().truncate().font(theme.code_font.clone()).child(label);
+                let row = line().rounded(theme.radius).child(label).children(value);
+                let row = row.children(keys.map(|keys| key(keys, theme)));
+                let row = if place == picked { row.bg(theme.picked) } else { row.hover(|row| row.bg(theme.key)) };
+                keeping_focus(row.id(("command", place)))
+                    .on_click(cx.listener(move |app, _, window, cx| app.use_command_line(Some(place), window, cx)))
             });
-            let does = Command::named(&name);
-            let keys = does.as_ref().and_then(|command| self.setup.keys.key_for(command));
-            let name = div().flex_1().min_w_0().truncate().font(theme.code_font.clone()).child(name);
-            let row = line("").rounded(theme.radius).child(name).children(value);
-            let row = row.children(keys.map(|keys| key(keys, theme)));
-            let row = if place == picked { row.bg(theme.picked) } else { row.hover(|row| row.bg(theme.key)) };
-            keeping_focus(row.id(("command", place))).on_click(cx.listener(move |app, _, window, cx| match &does {
-                Some(command) => {
-                    app.enter(Mode::Normal, window, cx);
-                    app.do_now(command.clone(), window, cx);
-                }
-                None => {
-                    app.picked = place;
-                    app.complete_command(window, cx);
-                }
-            }))
-        });
         let rows = div().p(px(6.0)).children(rows.collect::<Vec<_>>());
         let typed = typed_text(self.input(), theme.size, theme.line_height);
-        let typed = line(":").h(px(36.0)).mx(px(6.0)).font(theme.code_font.clone()).child(typed);
+        let sign = div().flex_none().text_color(theme.dim).child(":");
+        let typed = line().h(px(36.0)).mx(px(6.0)).font(theme.code_font.clone()).child(sign).child(typed);
         let command = raised(theme).w(px(520.0)).max_w(self.size.width - px(16.0)).child(rows);
         let command = command.child(div().border_t_1().border_color(theme.edge).child(typed));
         let command = command.on_mouse_down_out(cx.listener(|app, _, window, cx| app.leave_text(window, cx)));

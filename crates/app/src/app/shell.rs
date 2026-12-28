@@ -1,0 +1,79 @@
+//! What the app answers to commands from a shell.
+
+use gpui::{Context, Window};
+
+use super::App;
+use crate::instance::Answer;
+use crate::shell::{OpenTab, RunningRecording, Status, recordings_in};
+
+impl App {
+    /// Records a channel, unless that goes on already.
+    pub fn answer_record(&mut self, name: &str, cx: &gpui::App) -> Answer {
+        if !self.desk.records(name) {
+            self.record(name, cx).map_err(|error| format!("{error:#}"))?;
+        }
+        Ok(().into())
+    }
+
+    /// Ends the recording of a channel, or all recordings. Answers with their channels.
+    pub fn answer_stop(&mut self, name: Option<String>, cx: &mut Context<Self>) -> Answer {
+        let names = match name {
+            Some(name) if !self.desk.records(&name) => return Err(format!("{name} is not recorded")),
+            Some(name) => vec![name],
+            None => self.desk.running().map(|(name, _)| name.to_owned()).collect(),
+        };
+        names.iter().for_each(|name| self.stop_recording(name, cx));
+        Ok(names.into())
+    }
+
+    /// Lists the recordings.
+    pub fn answer_recordings(&mut self) -> Answer {
+        let library = self.library().map_err(|error| format!("{error:#}"))?;
+        let recordings = recordings_in(&library).map_err(|error| error.to_string())?;
+        serde_json::to_value(recordings).map_err(|error| error.to_string())
+    }
+
+    /// Says what goes on.
+    pub fn answer_status(&mut self) -> Answer {
+        let room = self.library().ok().and_then(|library| library.room_left().ok());
+        let tabs = self.tabs.iter().map(|tab| {
+            let info = tab.info.as_ref();
+            OpenTab {
+                channel: tab.channel_name().to_owned(),
+                is_recording: tab.replay.is_some(),
+                live: info.is_some_and(|info| info.since.is_some()),
+                title: info.map(|info| info.title.to_string()).unwrap_or_default(),
+                category: info.map(|info| info.category.to_string()).unwrap_or_default(),
+                viewers: info.map_or(0, |info| info.viewers),
+            }
+        });
+        let recording = self.desk.running().map(|(name, progress)| RunningRecording {
+            channel: name.to_owned(),
+            state: progress.state,
+            seconds: progress.seconds,
+            bytes: progress.bytes as u64,
+            bytes_per_second: progress.rate as u64,
+        });
+        let watched = self.tabs.get(self.watched()).filter(|_| self.has_window);
+        let status = Status {
+            running: true,
+            window: self.has_window,
+            watching: watched.map(|tab| tab.channel_name().to_owned()),
+            tabs: tabs.collect(),
+            recording: recording.collect(),
+            room: room.map(Into::into),
+        };
+        serde_json::to_value(status).map_err(|error| error.to_string())
+    }
+
+    /// Does what a command does after a `:`. Answers with what the app says about it, if it says anything.
+    pub fn answer_run(&mut self, line: &str, window: &mut Window, cx: &mut Context<Self>) -> Answer {
+        (self.note, self.refusal) = (None, None);
+        self.follow_line(line, window, cx);
+        cx.notify();
+        match self.refusal.take() {
+            Some(problem) => Err(problem.to_string()),
+            None => Ok(self.note.as_ref().map(|(note, _)| note.to_string()).into()),
+        }
+    }
+}

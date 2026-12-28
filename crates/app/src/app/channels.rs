@@ -6,7 +6,9 @@ use gpui::{
     prelude::FluentBuilder, px, relative,
 };
 
-use super::elements::{card, chip, dot, face, fact, heading, name, push, quiet_key, ringed_face, small, viewers};
+use super::elements::{
+    card, chip, face, fact, heading, name, push, quiet_key, recording_dot, ringed_face, small, viewers,
+};
 use super::labels::{Target, clickable};
 use super::panes::screen;
 use super::{App, Tab};
@@ -78,8 +80,8 @@ impl App {
             let count = div().flex_none().text_color(theme.alert).font_weight(FontWeight::BOLD);
             marks.push(count.child(format!("@{}", tab.mentions)));
         }
-        if self.desk.records(&tab.name) {
-            marks.push(dot(theme));
+        if let Some(figures) = self.desk.figures(&tab.name) {
+            marks.push(recording_dot(figures.state, theme));
         }
         if self.pinned.as_ref() == Some(&tab.name) {
             marks.push(div().flex_none().text_color(theme.alert).child(icon(Icon::Pin, px(13.0))));
@@ -667,8 +669,11 @@ impl App {
 
     /// Closes the channel at `index`.
     fn close_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.watch(index, window, cx);
-        self.do_now(Command::CloseChannel, window, cx);
+        if index == self.current {
+            return self.do_now(Command::CloseChannel, window, cx);
+        }
+        self.close_beside(index);
+        cx.notify();
     }
 }
 

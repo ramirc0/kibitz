@@ -18,7 +18,7 @@ use super::labels::Clickable;
 use super::panes::screen;
 use super::{App, Tab};
 use crate::icons::Icon;
-use crate::info::duration;
+use crate::info::{duration, size};
 use crate::keys::Command;
 use crate::layout::Pane;
 use crate::layout::arrangement::ASPECT;
@@ -287,7 +287,7 @@ impl App {
         let figures = self.desk.figures(channel)?;
         let gigabytes = |bytes: f64| format!("{:.1} GB", bytes / 1e9);
         let mut rows = vec![
-            ("So far", format!("{}, {}", duration(figures.seconds), super::library_page::size(figures.bytes as u64))),
+            ("So far", format!("{}, {}", duration(figures.seconds), size(figures.bytes as u64))),
             ("Per hour", gigabytes(figures.rate * 3600.0)),
         ];
         rows.extend(figures.likely.map(|likely| ("Likely total", gigabytes(likely))));

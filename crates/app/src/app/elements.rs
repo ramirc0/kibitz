@@ -9,6 +9,7 @@ use gpui_component::input::{Input, InputState};
 
 use crate::icons::{Icon, icon};
 use crate::info::{Info, short};
+use crate::record::State;
 use crate::room::Images;
 use crate::theme::Theme;
 
@@ -238,6 +239,12 @@ pub fn choice(text: impl Into<SharedString>, is_chosen: bool, theme: &Theme) -> 
 /// A round dot, which marks a recording.
 pub fn dot(theme: &Theme) -> Div {
     div().flex_none().size(px(7.0)).rounded_full().bg(theme.recording)
+}
+
+/// The dot of a recording, which is red only while video arrives.
+pub fn recording_dot(state: State, theme: &Theme) -> Div {
+    let dot = dot(theme);
+    if state == State::Running { dot } else { dot.bg(theme.faint) }
 }
 
 /// A name in its font.

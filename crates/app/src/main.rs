@@ -36,6 +36,7 @@ mod script;
 mod segment;
 mod settings;
 mod setup;
+mod shell;
 mod sound;
 mod source;
 mod still;
@@ -45,6 +46,7 @@ mod theme;
 mod tray;
 mod windowless;
 
+use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -59,15 +61,19 @@ use gpui::{
 use app::{App, Start, rules};
 use chat::{Event, Line};
 use icons::Icons;
-use instance::{Instance, Request};
+use instance::{Answer, Call, Request, Socket};
 use log_file::Log;
 use memory::Memory;
 use room::Images;
 use setup::{Setup, config_folder, log_path, state_folder};
+use shell::ShellCommand;
 
 /// A Twitch client that changes channels as fast as an editor changes buffers.
 #[derive(Parser)]
+#[command(args_conflicts_with_subcommands = true)]
 struct Arguments {
+    #[command(subcommand)]
+    command: Option<ShellCommand>,
     /// Channels to open, or recordings as `WARM:FULL`. Without any, those of last time open.
     channels: Vec<String>,
     /// The layout.
@@ -111,24 +117,40 @@ impl Arguments {
     }
 }
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
+    let mut arguments = Arguments::parse();
+    let done = match arguments.command.take() {
+        Some(command) => command.run(),
+        None => start(arguments),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs the app, or hands the channels to the one that runs.
+fn start(arguments: Arguments) -> Result<()> {
     let log = Log::start();
     ffmpeg_next::init()?;
-    let arguments = Arguments::parse();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     return_large_blocks();
     if arguments.windowless {
         return windowless::measure(&arguments.channels, arguments.seconds.unwrap_or(20.0), arguments.changes);
     }
-    let (sender, requests) = mpsc::unbounded();
+    let (sender, calls) = mpsc::unbounded();
     // A measurement stands beside the app that the viewer uses.
     let _socket = if arguments.is_measurement() {
         None
     } else {
-        match Instance::find(&state_folder().join("socket"), &arguments.channels, sender.clone())? {
-            Instance::Only(socket) => Some(socket),
-            Instance::Other => return Ok(()),
+        let file = state_folder().join("socket");
+        if let Some(answer) = instance::ask(&file, &Request::Open(arguments.channels.clone()))? {
+            return answer.map(drop).map_err(anyhow::Error::msg);
         }
+        Some(Socket::open(&file, sender.clone())?)
     };
     let setup = Setup::open(&config_folder(), script::fallback_fonts())?;
     if !arguments.is_measurement() {
@@ -140,12 +162,12 @@ fn main() -> Result<()> {
     let application = gpui_platform::application().with_assets(Icons).with_quit_mode(QuitMode::Explicit);
     // A click on the icon in the Dock.
     let reopen = sender.clone();
-    application.on_reopen(move |_| drop(reopen.unbounded_send(Vec::new())));
+    application.on_reopen(move |_| drop(reopen.unbounded_send(Call::open(Vec::new()))));
     application.run(move |cx| {
         gpui_component::init(cx);
         cx.set_global(Images::default());
         cx.spawn(async move |cx| {
-            if let Err(error) = run(arguments, setup, sender, requests, cx).await {
+            if let Err(error) = run(arguments, setup, sender, calls, cx).await {
                 log::error!("{error:#}");
                 cx.update(|cx| cx.quit());
             }
@@ -164,12 +186,12 @@ fn return_large_blocks() {
     unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024) };
 }
 
-/// Opens the window, and opens it again when somebody asks for it.
+/// Opens the window, and answers what the app is asked for.
 async fn run(
     arguments: Arguments,
     setup: Setup,
-    sender: UnboundedSender<Request>,
-    mut requests: UnboundedReceiver<Request>,
+    sender: UnboundedSender<Call>,
+    mut calls: UnboundedReceiver<Call>,
     cx: &mut AsyncApp,
 ) -> Result<()> {
     let start = Start {
@@ -178,7 +200,7 @@ async fn run(
         theme: arguments.theme.clone(),
         is_muted: arguments.mute,
         memory: Memory::open(state_folder().join("remembered.kdl")),
-        requests: sender,
+        calls: sender,
     };
     let app = cx.update(|cx| {
         start.check(&setup)?;
@@ -193,19 +215,53 @@ async fn run(
         cx.update(|cx| cx.quit());
         return Ok(());
     }
-    while let Some(channels) = requests.next().await {
-        let is_open = window.is_some_and(|window| window.update(cx, |_, window, _| window.activate_window()).is_ok());
-        let window = match window.filter(|_| is_open) {
-            Some(window) => window,
-            None => *window.insert(show(&app, cx).await?),
-        };
-        window.update(cx, |app, window, cx| {
-            for channel in &channels {
-                app.go_to(channel, window, cx);
-            }
-        })?;
+    while let Some(call) = calls.next().await {
+        let answer = answer(&call.request, &app, &mut window, cx).await;
+        call.answer(answer);
     }
     Ok(())
+}
+
+async fn answer(
+    request: &Request,
+    app: &Entity<App>,
+    window: &mut Option<WindowHandle<App>>,
+    cx: &mut AsyncApp,
+) -> Answer {
+    match request {
+        Request::Open(channels) => {
+            open(channels, app, window, cx).await.map_err(|error| format!("{error:#}"))?;
+            Ok(().into())
+        }
+        Request::Record(name) => app.update(cx, |app, cx| app.answer_record(name, cx)),
+        Request::Stop(name) => app.update(cx, |app, cx| app.answer_stop(name.clone(), cx)),
+        Request::Recordings => app.update(cx, |app, _| app.answer_recordings()),
+        Request::Status => app.update(cx, |app, _| app.answer_status()),
+        Request::Run(line) => {
+            let answer =
+                window.and_then(|open| open.update(cx, |app, window, cx| app.answer_run(line, window, cx)).ok());
+            answer.unwrap_or_else(|| Err("The app has no window".to_owned()))
+        }
+    }
+}
+
+/// Goes to these channels, in the window that is open or in a new one.
+async fn open(
+    channels: &[String],
+    app: &Entity<App>,
+    window: &mut Option<WindowHandle<App>>,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let is_open = window.is_some_and(|window| window.update(cx, |_, window, _| window.activate_window()).is_ok());
+    let window = match window.filter(|_| is_open) {
+        Some(window) => window,
+        None => *window.insert(show(app, cx).await?),
+    };
+    window.update(cx, |app, window, cx| {
+        for channel in channels {
+            app.go_to(channel, window, cx);
+        }
+    })
 }
 
 /// Opens a window with the app in it.

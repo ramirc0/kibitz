@@ -44,6 +44,12 @@ pub const CLIP: &str = " clip";
 pub struct Desk {
     library: Option<Arc<Library>>,
     running: BTreeMap<String, Running>,
+    /// Recordings that have ended, while their last bytes are written.
+    ending: Vec<Recorder>,
+    /// How many clips and MP4 files are being saved.
+    saving: usize,
+    /// Whether anything was recorded or saved since the start of the app.
+    has_worked: bool,
     /// Channels that the viewer stopped by hand. They are not recorded again before their next stream.
     stopped: Vec<String>,
     /// How much room there was at the last look.
@@ -59,6 +65,8 @@ pub struct Desk {
 
 /// The numbers of a running recording.
 pub struct Figures {
+    /// What it does now.
+    pub state: State,
     /// Bytes per second.
     pub rate: f64,
     /// Bytes so far.
@@ -99,6 +107,9 @@ impl Desk {
         Self {
             library: None,
             running: BTreeMap::new(),
+            ending: Vec::new(),
+            saving: 0,
+            has_worked: false,
             stopped: Vec::new(),
             room: None,
             looked: now,
@@ -114,9 +125,15 @@ impl Desk {
         self.running.contains_key(name)
     }
 
-    /// How many channels are recorded.
-    pub fn count(&self) -> usize {
-        self.running.len()
+    /// Whether something still has to be written.
+    pub fn is_busy(&self) -> bool {
+        !self.running.is_empty() || !self.ending.is_empty() || self.saving > 0
+    }
+
+    /// Notes that a clip or an MP4 file is being saved.
+    fn begin_to_save(&mut self) {
+        self.saving += 1;
+        self.has_worked = true;
     }
 
     /// Bytes per second that all recordings take together, or that one would take.
@@ -127,10 +144,19 @@ impl Desk {
 
     /// Ends all recordings, and waits until they are written.
     pub fn finish(&mut self) {
-        let recorders: Vec<Recorder> =
-            std::mem::take(&mut self.running).into_values().map(|one| one.recorder).collect();
-        recorders.iter().for_each(Recorder::end);
-        recorders.into_iter().for_each(Recorder::wait);
+        let names: Vec<String> = self.running.keys().cloned().collect();
+        for name in names {
+            self.end(&name);
+        }
+        self.ending.drain(..).for_each(Recorder::wait);
+    }
+
+    /// Ends the recording of a channel. Returns whether there was one.
+    fn end(&mut self, name: &str) -> bool {
+        let Some(running) = self.running.remove(name) else { return false };
+        running.recorder.end();
+        self.ending.push(running.recorder);
+        true
     }
 
     /// Hands a message to the recording of its channel.
@@ -166,8 +192,8 @@ impl Desk {
     /// The numbers of a running recording.
     pub fn figures(&self, name: &str) -> Option<Figures> {
         let running = self.running.get(name)?;
-        let Progress { rate, bytes, seconds, .. } = running.recorder.progress();
-        Some(Figures { rate, bytes, seconds, likely: running.likely_rest().map(|rest| bytes + rest) })
+        let Progress { state, rate, bytes, seconds } = running.recorder.progress();
+        Some(Figures { state, rate, bytes, seconds, likely: running.likely_rest().map(|rest| bytes + rest) })
     }
 
     /// The channels that are recorded, and what their recordings have done so far.
@@ -252,7 +278,7 @@ impl App {
 
     /// Starts or stops the recording of a channel. Returns whether it records now.
     pub fn record(&mut self, name: &str, cx: &gpui::App) -> Result<bool> {
-        if self.desk.running.remove(name).is_some() {
+        if self.desk.end(name) {
             self.desk.stopped.push(name.to_owned());
             self.leave_unused(name);
             return Ok(false);
@@ -283,6 +309,8 @@ impl App {
         let running =
             Running { recorder, state: State::Waiting, about: None, since: None, usual_length: None, is_judged: false };
         self.desk.running.insert(name.to_owned(), running);
+        self.desk.has_worked = true;
+        self.look_at_channels();
         self.chat.ask_for_usual_length(name);
         if let Some(info) = info {
             self.desk.note_about(name, &info);
@@ -345,19 +373,29 @@ impl App {
         }
         for (name, before, state) in happened {
             let (title, text) = match state {
-                State::Waiting | State::Running if before == State::Waiting => continue,
-                State::Waiting => continue,
+                State::Running if matches!(before, State::Waiting | State::Offline) => continue,
+                State::Waiting | State::Offline => continue,
                 State::Running => (format!("The recording of {name} goes on"), "With a gap".to_owned()),
                 State::NoRoom => (format!("The recording of {name} stopped"), self.why_no_room()),
                 State::Refused => (format!("The recording of {name} stopped"), "The disk refuses to write".to_owned()),
                 State::DiskMissing => (format!("The recording of {name} stopped"), "The disk is gone".to_owned()),
                 State::Ended => {
-                    self.desk.running.remove(&name);
+                    self.desk.end(&name);
                     self.leave_unused(&name);
                     (format!("The stream of {name} is over"), "Recording saved".to_owned())
                 }
             };
             self.tell(Alert { title, text, channel: Some(name.into()) }, cx);
+        }
+        let ending = self.desk.ending.len();
+        self.desk.ending.retain(|recorder| !recorder.is_written());
+        if self.desk.ending.len() < ending {
+            self.delete_for_good(cx);
+            self.look_at_library(cx);
+        }
+        let is_done = self.desk.has_worked && !self.desk.is_busy();
+        if is_done && !self.has_window && self.setup.settings.words(&ALWAYS).is_empty() {
+            return cx.quit();
         }
         self.tell_tray();
         // On battery power, a closed lid in a bag has to win.
@@ -435,18 +473,19 @@ impl App {
     pub(super) fn save_clip(&mut self, from: Moment, to: Moment, cx: &mut Context<Self>) {
         let library = match self.library() {
             Ok(library) => library,
-            Err(error) => return self.say(format!("{error:#}"), cx),
+            Err(error) => return self.refuse(format!("{error:#}"), cx),
         };
         let Some(tab) = self.tabs.get(self.watched()) else { return };
         let segments = tab.screen.as_ref().map(|screen| screen.stretch(from, to)).unwrap_or_default();
         if segments.is_empty() {
-            return self.say("There is nothing to save", cx);
+            return self.refuse("There is nothing to save", cx);
         }
         let chat: String = tab.room.read(cx).between(from.0 / 1000, to.0 / 1000).map(chat_line).collect();
         let about = tab.info.as_ref().map(about_line).unwrap_or_default();
         let name = format!("{}{CLIP}", tab.channel_name());
         let length: f64 = segments.iter().map(Arrived::duration).sum();
         let wants_mp4 = self.setup.settings.is_on(&CLIP_MP4);
+        self.desk.begin_to_save();
         self.say(format!("Saving {length:.0} s"), cx);
         let write = async move {
             let folder = write_clip(&library, &name, segments, &about, &chat)?;
@@ -460,6 +499,7 @@ impl App {
                 Err(error) => format!("The clip is not complete: {error:#}"),
             };
             let _ = app.update(cx, |app, cx| {
+                app.desk.saving -= 1;
                 app.say(note, cx);
                 app.look_at_library(cx);
             });
@@ -471,11 +511,12 @@ impl App {
     pub(super) fn save_mp4(&mut self, saved: Saved, cx: &mut Context<Self>) {
         let library = match self.library() {
             Ok(library) => library,
-            Err(error) => return self.say(format!("{error:#}"), cx),
+            Err(error) => return self.refuse(format!("{error:#}"), cx),
         };
         if mp4::saved_in(&saved.folder).is_some() {
             return self.say("Exported already", cx);
         }
+        self.desk.begin_to_save();
         self.say(format!("Exporting {}", self.display_name(&saved.name)), cx);
         cx.spawn(async move |app, cx| {
             let save = async move { mp4::save(&library, &saved.folder, &saved.name, saved.started) };
@@ -485,6 +526,7 @@ impl App {
                 Err(error) => format!("{error:#}"),
             };
             let _ = app.update(cx, |app, cx| {
+                app.desk.saving -= 1;
                 app.say(note, cx);
                 app.look_at_library(cx);
             });

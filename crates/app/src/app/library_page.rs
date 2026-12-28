@@ -14,14 +14,15 @@ use gpui::{
 use gpui_component::scroll::ScrollableElement;
 use recorder::{Library, Playing, Room, Saved};
 
-use super::elements::{action, card, choice, dot, heading, name, search_field, tips};
+use super::elements::{action, card, choice, heading, name, recording_dot, search_field, tips};
 use super::recording::CLIP;
 use super::{App, Ask, Page, rules};
 use crate::channel::Channel;
 use crate::icons::{Icon, icon};
-use crate::info::duration;
+use crate::info::{duration, size};
 use crate::moment::Moment;
 use crate::mp4;
+use crate::record::State;
 use crate::room::{Images, kept_messages};
 use crate::saved::{About, Next, SavedChat, mentions, read_about, read_chat};
 use crate::still::still;
@@ -78,6 +79,11 @@ impl LibraryPage {
         self.all.iter().map(|(saved, _)| saved.name.strip_suffix(CLIP).unwrap_or(&saved.name).to_owned())
     }
 
+    /// The titles of all recordings.
+    pub fn titles(&self) -> impl Iterator<Item = &SharedString> {
+        self.all.iter().map(|(_, about)| &about.title)
+    }
+
     /// The names of the stills among all images.
     pub fn stills(&self) -> Vec<SharedString> {
         self.stills.iter().map(|folder| still_name(folder)).collect()
@@ -109,12 +115,6 @@ fn day(saved: &Saved) -> String {
     DateTime::<Local>::from(saved.started).format("%-d %b %H:%M").to_string()
 }
 
-/// A size in gigabytes, or in megabytes if it is small.
-pub fn size(bytes: u64) -> String {
-    let megabytes = bytes as f64 / 1e6;
-    if megabytes < 1000.0 { format!("{megabytes:.0} MB") } else { format!("{:.1} GB", megabytes / 1e3) }
-}
-
 impl App {
     /// Shows the page with all recordings, or closes it.
     pub(super) fn show_library(&mut self, cx: &mut Context<Self>) {
@@ -133,9 +133,16 @@ impl App {
         if let Some(Page::Recordings(page)) = self.page.take()
             && !page.deleted.is_empty()
         {
-            self.change_library(cx, |library| library.delete_discarded());
+            self.delete_for_good(cx);
         }
         cx.notify();
+    }
+
+    /// Deletes what was marked as deleted, unless the page is open that can bring it back.
+    pub(super) fn delete_for_good(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.page, Some(Page::Recordings(_))) {
+            self.change_library(cx, |library| library.delete_discarded());
+        }
     }
 
     /// Changes the library beside everything else, and then looks at it again.
@@ -178,6 +185,9 @@ impl App {
                         (page.all, page.beyond) = (all, beyond);
                         page.row = page.row.min(page.shown().len().saturating_sub(1));
                         app.desk.room = Some(room);
+                        if let Some(Page::Recordings(page)) = &app.page {
+                            page.titles().for_each(|title| app.fetch_emoji_in(title));
+                        }
                         app.make_stills(cx);
                         app.look_at_channels();
                     }
@@ -265,20 +275,19 @@ impl App {
             "m" if saved.is_kept => self.change_library(cx, move |library| library.release(&folder)),
             "m" => self.change_library(cx, move |library| library.keep(&folder)),
             "s" if saved.is_running => {
-                let note = match self.record(&saved.name, cx) {
-                    Ok(_) => "Recording saved".to_owned(),
-                    Err(error) => format!("{error:#}"),
-                };
-                self.say(note, cx);
+                self.stop_recording(&saved.name, cx);
+                self.look_at_library(cx);
             }
-            "d" if saved.is_running => self.say("Still recording", cx),
             "d" if !is_deleting => {
                 if let Some(Page::Recordings(page)) = &mut self.page {
                     page.is_deleting = true;
                 }
-                self.say("Press d again", cx);
+                self.say(if saved.is_running { "Press d again to stop and delete" } else { "Press d again" }, cx);
             }
             "d" => {
+                if saved.is_running {
+                    self.stop_recording(&saved.name, cx);
+                }
                 if let Some(Page::Recordings(page)) = &mut self.page {
                     page.deleted.push(folder.clone());
                 }
@@ -431,10 +440,13 @@ impl App {
             let title = self.display_name(&saved.name);
             // The library counts the room that a running one has booked.
             let running = self.desk.figures(&saved.name).filter(|_| saved.is_running);
-            let taken = running.map_or(saved.size, |figures| figures.bytes as u64);
+            let taken = running.as_ref().map_or(saved.size, |figures| figures.bytes as u64);
             let state = match saved {
                 Saved { is_running: true, .. } => {
-                    Some(div().flex().items_center().gap(px(7.0)).child(dot(theme)).child("Recording"))
+                    // Its last bytes are being written if the desk no longer has it.
+                    let state = running.map_or(State::Ended, |figures| figures.state);
+                    let state = div().child(recording_dot(state, theme)).child(state.label());
+                    Some(state.flex().items_center().gap(px(7.0)))
                 }
                 Saved { is_kept: true, .. } => Some(div().text_color(theme.current).child(icon(Icon::Keep, px(15.0)))),
                 _ => None,
@@ -449,7 +461,7 @@ impl App {
                 .children((!is_narrow).then(|| duration(saved.seconds)))
                 .children(state);
             let texts = div().flex_1().min_w_0().child(facts);
-            let texts = texts.child(div().truncate().text_color(theme.dim).child(about.title.clone()));
+            let texts = texts.child(self.stream_title(&about.title, cx).text_color(theme.dim));
             let row = div()
                 .id(("recording", place))
                 .flex()
@@ -500,6 +512,7 @@ impl App {
         }
         let list = div().id("recordings").size_full().overflow_y_scroll().track_scroll(&page.scroll).children(rows);
         let list = div().relative().flex_1().min_h_0().child(list).vertical_scrollbar(&page.scroll);
+        let is_running = page.picked().is_some_and(|(saved, _)| saved.is_running);
         let keys = [
             (Icon::Play, "Enter", "Play"),
             (Icon::Keep, "m", "Keep"),
@@ -509,7 +522,8 @@ impl App {
             (Icon::Copy, "y", "Copy path"),
             (Icon::Folder, "o", "Files"),
         ];
-        let keys = keys.map(|(sign, typed, does)| {
+        let stop = is_running.then_some((Icon::Stop, "s", "Stop"));
+        let keys = stop.into_iter().chain(keys).map(|(sign, typed, does)| {
             action(sign, typed, does, theme)
                 .on_click(cx.listener(move |app, _, window, cx| {
                     app.press_on_library(typed, window, cx);
@@ -517,9 +531,10 @@ impl App {
                 }))
                 .into_any_element()
         });
+        let keys = tips(keys, theme).px(px(28.0));
         let room = self.desk.room.map(|room| self.room_for_recordings(page, room, theme, cx));
         let page = div().size_full().flex().flex_col().children(room).child(list);
-        page.child(tips(keys, theme).px(px(28.0)))
+        page.child(keys)
     }
 
     /// How much room recordings take and have.

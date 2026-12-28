@@ -4,10 +4,10 @@ use gpui::{
     Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled, div, px,
 };
 
-use super::elements::{dot, quiet_key, typed_text};
+use super::elements::{quiet_key, recording_dot, typed_text};
 use super::{App, Mode, Page};
 use crate::icons::{Icon, icon};
-use crate::info::duration;
+use crate::info::{duration, size};
 use crate::keys::Command;
 use crate::theme::{ModeStyle, Theme};
 
@@ -162,9 +162,14 @@ impl App {
 
     fn recording_facts(&self, theme: &Theme) -> Vec<Div> {
         let running = self.desk.running().map(|(name, progress)| {
-            let recorded =
-                div().flex_none().flex().items_center().gap(px(6.0)).child(dot(theme)).child(self.display_name(name));
-            recorded.child(super::library_page::size(progress.bytes as u64))
+            let recorded = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(recording_dot(progress.state, theme))
+                .child(self.display_name(name));
+            recorded.child(size(progress.bytes as u64))
         });
         running.collect()
     }

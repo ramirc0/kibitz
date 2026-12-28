@@ -1,22 +1,60 @@
-//! One app at a time. Another start hands its channels to the one that runs, which may have no window.
+//! One app at a time. Another start, or a command from a shell, asks the one that runs, which may have no window.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fs, io, thread};
 
 use futures::channel::mpsc::UnboundedSender;
+use futures::channel::oneshot;
+use futures::executor::block_on;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-/// Channels to go to. The window comes to the front, also without any.
-pub type Request = Vec<String>;
+/// How long the app may take for an answer.
+const PATIENCE: Duration = Duration::from_secs(30);
 
-/// What a start of the app finds.
-pub enum Instance {
-    /// This is the only app. Requests arrive until this is dropped.
-    Only(Socket),
-    /// Another one runs and has the request now.
-    Other,
+/// What the app that runs can be asked for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Request {
+    /// Go to these channels. The window comes to the front, also without any.
+    Open(Vec<String>),
+    /// Record a channel.
+    Record(String),
+    /// End the recording of a channel, or all recordings.
+    Stop(Option<String>),
+    /// List the recordings.
+    Recordings,
+    /// Say what goes on.
+    Status,
+    /// Do what this command does after a `:`.
+    Run(String),
+}
+
+/// What comes back: something to print, or what went wrong.
+pub type Answer = Result<Value, String>;
+
+/// A request, and who waits for the answer.
+pub struct Call {
+    /// What is wanted.
+    pub request: Request,
+    asker: Option<oneshot::Sender<Answer>>,
+}
+
+impl Call {
+    /// A wish to go to these channels, from inside the app.
+    pub fn open(channels: Vec<String>) -> Self {
+        Self { request: Request::Open(channels), asker: None }
+    }
+
+    /// Hands the answer to whoever waits for it.
+    pub fn answer(self, answer: Answer) {
+        if let Some(asker) = self.asker {
+            let _ = asker.send(answer);
+        }
+    }
 }
 
 /// Where the app listens. The file goes away when this is dropped.
@@ -28,66 +66,99 @@ impl Drop for Socket {
     }
 }
 
-impl Instance {
-    /// Hands `request` to the app that listens at `file`, or listens there itself.
+impl Socket {
+    /// Listens at `file`, where nobody else does.
     ///
     /// # Errors
     ///
     /// Fails if the socket cannot be made.
-    pub fn find(file: &Path, request: &Request, requests: UnboundedSender<Request>) -> io::Result<Self> {
-        if let Ok(mut other) = UnixStream::connect(file) {
-            writeln!(other, "{}", request.join(" "))?;
-            return Ok(Self::Other);
-        }
+    pub fn open(file: &Path, calls: UnboundedSender<Call>) -> io::Result<Self> {
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
         }
-        // Nobody listens there, so an app that crashed has left it.
+        // An app that crashed has left it.
         let _ = fs::remove_file(file);
         let listener = UnixListener::bind(file)?;
+        // Whoever can write to it controls the app.
+        fs::set_permissions(file, fs::Permissions::from_mode(0o600))?;
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                if let Some(request) = read(&stream)
-                    && requests.unbounded_send(request).is_err()
-                {
-                    return;
-                }
+                let calls = calls.clone();
+                thread::spawn(move || {
+                    if let Err(error) = serve(&stream, &calls) {
+                        log::info!("a request got no answer: {error}");
+                    }
+                });
             }
         });
-        Ok(Self::Only(Socket(file.to_owned())))
+        Ok(Self(file.to_owned()))
     }
 }
 
-fn read(stream: &UnixStream) -> Option<Request> {
+fn serve(mut stream: &UnixStream, calls: &UnboundedSender<Call>) -> io::Result<()> {
     // macOS refuses this once the other side has hung up. Then there is nothing to wait for either.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
     let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).ok()?;
-    Some(line.split_whitespace().map(str::to_owned).collect())
+    BufReader::new(stream).read_line(&mut line)?;
+    let answer = match serde_json::from_str(&line) {
+        Ok(request) => {
+            let (asker, answer) = oneshot::channel();
+            let _ = calls.unbounded_send(Call { request, asker: Some(asker) });
+            block_on(answer).unwrap_or_else(|_| Err("The app has quit".to_owned()))
+        }
+        Err(_) => Err("The app does not know this command".to_owned()),
+    };
+    writeln!(stream, "{}", serde_json::to_string(&answer)?)
+}
+
+/// Asks the app that listens at `file`. Nothing comes back if none does.
+///
+/// # Errors
+///
+/// Fails if the app does not answer.
+pub fn ask(file: &Path, request: &Request) -> io::Result<Option<Answer>> {
+    let Ok(mut app) = UnixStream::connect(file) else { return Ok(None) };
+    app.set_read_timeout(Some(PATIENCE))?;
+    writeln!(app, "{}", serde_json::to_string(request)?)?;
+    let mut line = String::new();
+    BufReader::new(app).read_line(&mut line)?;
+    Ok(Some(serde_json::from_str(&line)?))
 }
 
 #[cfg(test)]
 mod tests {
     use futures::StreamExt;
     use futures::channel::mpsc::unbounded;
-    use futures::executor::block_on;
 
     use super::*;
 
     #[test]
-    fn the_second_start_hands_its_channels_to_the_first() {
+    fn the_running_app_answers_and_leaves_no_socket() {
         let file = std::env::temp_dir().join(format!("instance-{}/socket", std::process::id()));
-        let (sender, mut requests) = unbounded();
-        let first = Instance::find(&file, &Vec::new(), sender.clone()).expect("a socket");
-        let second = Instance::find(&file, &vec!["one".to_owned(), "two".to_owned()], sender.clone());
-        assert!(matches!(second, Ok(Instance::Other)));
-        assert_eq!(block_on(requests.next()), Some(vec!["one".to_owned(), "two".to_owned()]));
-
-        drop(first);
-        assert!(!file.exists());
+        assert!(matches!(ask(&file, &Request::Status), Ok(None)));
         // A crash leaves the file behind.
+        fs::create_dir_all(file.parent().expect("a folder")).expect("a folder");
         fs::write(&file, "").expect("a file");
-        assert!(matches!(Instance::find(&file, &Vec::new(), sender), Ok(Instance::Only(_))));
+        assert!(matches!(ask(&file, &Request::Status), Ok(None)));
+
+        let (sender, mut calls) = unbounded();
+        let socket = Socket::open(&file, sender).expect("a socket");
+        assert_eq!(fs::metadata(&file).expect("a socket").permissions().mode() & 0o777, 0o600);
+        thread::spawn(move || {
+            while let Some(call) = block_on(calls.next()) {
+                let answer = match &call.request {
+                    Request::Open(channels) => Ok(channels.join(" ").into()),
+                    _ => Err("no".to_owned()),
+                };
+                call.answer(answer);
+            }
+        });
+        let open = Request::Open(vec!["one".to_owned(), "two".to_owned()]);
+        assert_eq!(ask(&file, &open).expect("an answer"), Some(Ok("one two".into())));
+        assert_eq!(ask(&file, &Request::Status).expect("an answer"), Some(Err("no".to_owned())));
+
+        drop(socket);
+        assert!(!file.exists());
         fs::remove_dir_all(file.parent().expect("a folder")).expect("cleaned up");
     }
 }

@@ -242,9 +242,9 @@ impl App {
 
     /// Writes the picked command into the command line.
     pub(super) fn complete_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let found = super::command_line::matching_commands(&self.input().read(cx).value());
-        if let Some(name) = found.get(self.picked.min(found.len().saturating_sub(1))) {
-            let text = format!("{name} ");
+        let offers = self.offers(&self.input().read(cx).value());
+        if let Some(offer) = offers.get(self.picked.min(offers.len().saturating_sub(1))) {
+            let text = offer.line.clone();
             self.picked = 0;
             self.input().clone().update(cx, |input, cx| input.set_value(text, window, cx));
         }
@@ -433,8 +433,8 @@ impl App {
                         self.recorded_lately = Some((name, Instant::now() + CARD));
                         return;
                     }
-                    Ok(false) => "Recording saved".to_owned(),
-                    Err(error) => format!("{error:#}"),
+                    Ok(false) => "Recording saved",
+                    Err(error) => return self.refuse(format!("{error:#}"), cx),
                 };
                 self.say(note, cx);
             }
@@ -622,6 +622,7 @@ impl App {
         let note = format!("{} is closed", self.tabs[place].name);
         self.forget_tab(place);
         self.current = place.min(self.tabs.len().saturating_sub(1));
+        self.choose_warm();
         if self.tabs.is_empty() {
             self.last = None;
             self.ask_for_channel(window, cx);
@@ -641,6 +642,12 @@ impl App {
         if tab.replay.is_none() {
             self.closed.push((place, tab.name));
         }
+    }
+
+    /// Closes a channel that is not the current one, which stays.
+    pub(super) fn close_beside(&mut self, place: usize) {
+        self.forget_tab(place);
+        self.current -= usize::from(place < self.current);
         self.choose_warm();
     }
 
@@ -792,9 +799,7 @@ impl App {
     fn close_picked(&mut self, cx: &mut Context<Self>) {
         let place = self.picked_channel(cx).and_then(|name| self.tabs.iter().position(|tab| tab.name == name));
         if let Some(place) = place.filter(|place| *place != self.current) {
-            let current = self.tabs[self.current].name.clone();
-            self.forget_tab(place);
-            self.current = self.tabs.iter().position(|tab| tab.name == current).unwrap_or(0);
+            self.close_beside(place);
         }
     }
 }

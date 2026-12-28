@@ -102,6 +102,12 @@ pub fn duration(seconds: f64) -> SharedString {
     if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }.into()
 }
 
+/// Bytes in words, such as 3.2 GB.
+pub fn size(bytes: u64) -> String {
+    let megabytes = bytes as f64 / 1e6;
+    if megabytes < 1000.0 { format!("{megabytes:.0} MB") } else { format!("{:.1} GB", megabytes / 1e3) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

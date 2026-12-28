@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use recorder::{Library, Outcome, Recording};
+use serde::{Deserialize, Serialize};
 
 use crate::channel::EndOnDrop;
 use crate::chat::Line;
@@ -33,12 +34,15 @@ const RETRY: Duration = Duration::from_secs(5);
 const CHAT_INTERVAL: Duration = Duration::from_secs(5);
 
 /// What a recording does at the moment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum State {
     /// It waits for the first segment.
     Waiting,
     /// It runs.
     Running,
+    /// The stream is away. It ends if the stream does not come back soon.
+    Offline,
     /// It waits for room.
     NoRoom,
     /// It waits for the disk, which refuses to write.
@@ -47,6 +51,21 @@ pub enum State {
     DiskMissing,
     /// It is over.
     Ended,
+}
+
+impl State {
+    /// What the viewer reads.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Waiting => "Starting",
+            Self::Running => "Recording",
+            Self::Offline => "Offline",
+            Self::NoRoom => "Disk full",
+            Self::Refused => "Disk error",
+            Self::DiskMissing => "Disk missing",
+            Self::Ended => "Ended",
+        }
+    }
 }
 
 /// What a recording has done so far.
@@ -88,8 +107,9 @@ impl Recorder {
         let has_ended = Arc::new(AtomicBool::new(false));
         thread::spawn({
             let (name, shelf, ended, has_ended) = (name.to_owned(), shelf.clone(), end.0.clone(), has_ended.clone());
+            let progress = progress.clone();
             move || {
-                follow(&name, &shelf, &ended);
+                follow(&name, &shelf, &ended, &progress);
                 has_ended.store(true, Ordering::Relaxed);
             }
         });
@@ -110,6 +130,11 @@ impl Recorder {
     /// Lets it end soon.
     pub fn end(&self) {
         self.end.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether everything is written, after its end.
+    pub fn is_written(&self) -> bool {
+        self.writer.is_finished()
     }
 
     /// Waits until everything is written, once it ends.
@@ -134,7 +159,7 @@ impl Recorder {
 }
 
 /// Puts a stream on `shelf`, and looks for it again when it breaks off.
-fn follow(name: &str, shelf: &Shelf, ended: &AtomicBool) {
+fn follow(name: &str, shelf: &Shelf, ended: &AtomicBool, progress: &Mutex<Progress>) {
     let mut lost = Instant::now();
     while !ended.load(Ordering::Relaxed) && lost.elapsed() < PATIENCE {
         match Source::open(name) {
@@ -148,6 +173,11 @@ fn follow(name: &str, shelf: &Shelf, ended: &AtomicBool) {
             Err(error) => log::info!("the recording of {name} waits for its stream: {error:#}"),
         }
         if !ended.load(Ordering::Relaxed) {
+            let mut progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
+            if progress.state == State::Running {
+                progress.state = State::Offline;
+            }
+            drop(progress);
             thread::sleep(RETRY);
         }
     }
@@ -167,7 +197,7 @@ impl Writer {
     fn write(mut self, shelf: &Shelf, ends: [&AtomicBool; 2]) -> Result<()> {
         let (mut bytes, mut seconds) = (0.0, 0.0);
         let mut next = Moment(0);
-        let mut chat_written = Instant::now();
+        let mut notes_written: Option<Instant> = None;
         loop {
             let is_last = ends.iter().any(|end| end.load(Ordering::Relaxed));
             let segment = shelf.at(next, if is_last { Duration::ZERO } else { Duration::from_millis(500) });
@@ -179,9 +209,9 @@ impl Writer {
                 self.report(outcome, bytes, seconds);
             }
             // The folder appears with the first segment.
-            if seconds > 0.0 && (is_last || chat_written.elapsed() >= CHAT_INTERVAL) {
+            if seconds > 0.0 && (is_last || notes_written.is_none_or(|time| time.elapsed() >= CHAT_INTERVAL)) {
                 self.write_notes()?;
-                chat_written = Instant::now();
+                notes_written = Some(Instant::now());
             }
             if is_last && segment.is_none() {
                 return Ok(());
@@ -215,5 +245,28 @@ impl Writer {
             self.chat.clear();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_that_is_away_is_not_called_recording() {
+        let progress = Progress { state: State::Running, rate: RATE, bytes: 1.0, seconds: 1.0 };
+        let progress = Arc::new(Mutex::new(progress));
+        let ended = Arc::new(AtomicBool::new(false));
+        thread::spawn({
+            let (progress, ended) = (progress.clone(), ended.clone());
+            move || follow("missing:missing", &Shelf::new(KEPT, None, String::new()), &ended, &progress)
+        });
+        let start = Instant::now();
+        let state = || progress.lock().expect("no panic").state;
+        while state() == State::Running && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        ended.store(true, Ordering::Relaxed);
+        assert_eq!(state(), State::Offline);
     }
 }
