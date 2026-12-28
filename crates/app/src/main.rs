@@ -1,10 +1,13 @@
-//! Throwaway prototype of a Twitch client that changes channels as fast as an editor changes buffers.
+//! A Twitch client that changes channels as fast as an editor changes buffers.
 
+mod account;
 mod app;
+mod badges;
 mod channel;
 mod chat;
 mod decoder;
 mod file;
+mod filter;
 mod icons;
 mod info;
 mod keys;
@@ -12,6 +15,7 @@ mod layout;
 mod live;
 mod look;
 mod measure;
+mod memory;
 mod moment;
 mod picture;
 mod playback;
@@ -20,6 +24,7 @@ mod recording;
 mod room;
 mod script;
 mod segment;
+mod settings;
 mod setup;
 mod sound;
 mod source;
@@ -35,14 +40,14 @@ use gpui::{AnyWindowHandle, AppContext, AsyncApp, Keystroke, Modifiers, SharedSt
 use app::{App, Start};
 use chat::{Event, Line};
 use icons::Icons;
+use memory::Memory;
 use room::Images;
-use setup::Setup;
+use setup::{Setup, config_folder, state_folder};
 
 /// A Twitch client that changes channels as fast as an editor changes buffers.
 #[derive(Parser)]
 struct Arguments {
-    /// Channels to open, or recordings as `WARM:FULL`.
-    #[arg(required = true)]
+    /// Channels to open, or recordings as `WARM:FULL`. Without any, those of last time open.
     channels: Vec<String>,
     /// The layout. Without one, a page asks.
     #[arg(long)]
@@ -50,12 +55,6 @@ struct Arguments {
     /// The look. Without one, F8 goes through them.
     #[arg(long)]
     look: Option<SharedString>,
-    /// The folder with the layouts, looks and keys. They count as soon as they are saved.
-    #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/files"))]
-    files: PathBuf,
-    /// Words that mark a message as a mention.
-    #[arg(long, value_delimiter = ',')]
-    highlight: Vec<String>,
     /// Start without sound.
     #[arg(long)]
     mute: bool,
@@ -94,7 +93,7 @@ fn main() -> Result<()> {
     if arguments.windowless {
         return windowless::measure(&arguments.channels, arguments.seconds.unwrap_or(20.0), arguments.changes);
     }
-    let setup = Setup::open(&arguments.files, script::fallback_fonts())?;
+    let setup = Setup::open(&config_folder(), script::fallback_fonts())?;
     gpui_platform::application().with_assets(Icons).run(move |cx| {
         gpui_component::init(cx);
         cx.set_global(Images::default());
@@ -126,9 +125,9 @@ async fn run(arguments: Arguments, setup: Setup, cx: &mut AsyncApp) -> Result<()
         channels: arguments.channels.clone(),
         layout: arguments.layout.clone(),
         look: arguments.look.clone(),
-        highlights: arguments.highlight.clone(),
         recordings: arguments.recordings.clone(),
         is_muted: arguments.mute,
+        memory: Memory::open(state_folder().join("remembered.kdl")),
     };
     let window = cx.update(|cx| {
         cx.open_window(options, move |window, cx| {

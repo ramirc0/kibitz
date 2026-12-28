@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use gpui::{Keystroke, SharedString};
+use kdl::KdlValue;
 
 use crate::file::{File, Mistake};
 
@@ -105,12 +106,48 @@ pub enum Command {
     Help,
     /// Changes to the next look.
     NextLook,
+    /// Goes to the channel at this place, counted from one.
+    Channel(usize),
+    /// Shows the messages that mention the viewer.
+    Mentions,
+    /// Shows what was recorded.
+    Recordings,
+    /// Records this channel whenever it is live, or no longer.
+    AlwaysRecord,
+    /// Says when this channel goes live, or no longer.
+    AlertAbout,
+    /// Shows the page with all options.
+    Settings,
+    /// Signs in to Twitch.
+    SignIn,
+    /// Opens the page of this channel on Twitch.
+    OpenOnTwitch,
+    /// Opens the link in this message.
+    OpenLink,
+    /// Goes to the channel of the last alert.
+    LatestAlert,
+    /// Starts to pick messages, for the next `y`.
+    PickMessages,
+    /// Starts to pick a stretch of video, for the next `y`.
+    PickMoments,
+    /// Copies the message with the cursor.
+    CopyMessage,
+    /// Shows who wrote this message.
+    Chatter,
+    /// Puts a label on everything that can be clicked.
+    Labels,
+    /// Asks for a command by its name.
+    ByName,
+    /// Gives the keys to the next chat on screen.
+    NextChat,
+    /// Does nothing. It takes a key away from the set.
+    Nothing,
     /// Changes to the layout with this name.
     Layout(SharedString),
 }
 
 /// The commands and their names in the file. Layouts are commands too, with the name of the layout behind.
-const COMMANDS: [(&str, Command); 48] = [
+const COMMANDS: [(&str, Command); 65] = [
     ("next-channel", Command::NextChannel),
     ("previous-channel", Command::PreviousChannel),
     ("last-channel", Command::LastChannel),
@@ -159,17 +196,46 @@ const COMMANDS: [(&str, Command); 48] = [
     ("stats", Command::Stats),
     ("help", Command::Help),
     ("next-look", Command::NextLook),
+    ("mentions", Command::Mentions),
+    ("recordings", Command::Recordings),
+    ("always-record", Command::AlwaysRecord),
+    ("alert-about", Command::AlertAbout),
+    ("settings", Command::Settings),
+    ("sign-in", Command::SignIn),
+    ("open-on-twitch", Command::OpenOnTwitch),
+    ("open-link", Command::OpenLink),
+    ("latest-alert", Command::LatestAlert),
+    ("pick-messages", Command::PickMessages),
+    ("pick-moments", Command::PickMoments),
+    ("copy-message", Command::CopyMessage),
+    ("chatter", Command::Chatter),
+    ("labels", Command::Labels),
+    ("command-line", Command::ByName),
+    ("next-chat", Command::NextChat),
+    ("nothing", Command::Nothing),
 ];
 
 impl Command {
-    fn named(name: &str) -> Option<Self> {
+    /// The command with this name, such as `record`, `layout rail` or `channel 3`.
+    pub fn named(name: &str) -> Option<Self> {
+        match name.split_once(' ') {
+            Some(("layout", layout)) => return Some(Self::Layout(layout.to_owned().into())),
+            Some(("channel", number)) => return number.parse().ok().map(Self::Channel),
+            _ => {}
+        }
         COMMANDS.iter().find(|(known, _)| *known == name).map(|(_, command)| command.clone())
     }
 
+    /// The names of all commands that need nothing else.
+    pub fn names() -> impl Iterator<Item = &'static str> {
+        COMMANDS.iter().map(|(name, _)| *name)
+    }
+
     /// Its name in the file.
-    fn name(&self) -> String {
+    pub fn name(&self) -> String {
         match self {
             Self::Layout(layout) => format!("layout {layout}"),
+            Self::Channel(number) => format!("channel {number}"),
             _ => COMMANDS.iter().find(|(_, known)| known == self).map_or("", |(name, _)| name).to_owned(),
         }
     }
@@ -222,7 +288,7 @@ pub enum Reading {
 }
 
 /// Which keys do what.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Keys(BTreeMap<Vec<String>, Command>);
 
 impl Keys {
@@ -234,9 +300,10 @@ impl Keys {
             let typed: Vec<String> = node.name().value().split(' ').map(str::to_owned).collect();
             let name = node.get(0).and_then(|value| value.as_string());
             let name = name.ok_or_else(|| file.mistake(node, "a key needs the name of a command"))?;
-            let command = match (name, node.get(1).and_then(|value| value.as_string())) {
-                ("layout", Some(layout)) => Some(Command::Layout(layout.to_owned().into())),
-                _ => Command::named(name),
+            let command = match node.get(1) {
+                Some(KdlValue::String(rest)) => Command::named(&format!("{name} {rest}")),
+                Some(rest) => Command::named(&format!("{name} {rest}")),
+                None => Command::named(name),
             };
             let command = command.ok_or_else(|| file.mistake(node, format!("there is no command {name}")))?;
             // Nothing has to wait for a timeout when no sequence is the beginning of another one.
@@ -249,6 +316,20 @@ impl Keys {
             keys.insert(typed, command);
         }
         Ok(Self(keys))
+    }
+
+    /// The same keys with `changes`. These win over all keys that they collide with.
+    pub fn changed_by(&self, changes: &Self) -> Self {
+        let mut keys = self.0.clone();
+        keys.retain(|typed, _| !changes.0.keys().any(|new| new.starts_with(typed) || typed.starts_with(new)));
+        keys.extend(changes.0.clone());
+        keys.retain(|_, command| *command != Command::Nothing);
+        Self(keys)
+    }
+
+    /// Whether these keys are the ones that copy what a motion covers.
+    pub fn copies(&self, typed: &[String]) -> bool {
+        self.0.get(typed) == Some(&Command::Copy)
     }
 
     /// Says what the keys that were typed so far mean.
@@ -329,15 +410,18 @@ pub fn name_of(key: &Keystroke) -> String {
     let typed = key.key_char.as_deref().filter(|typed| typed.chars().count() == 1 && *typed != " " && *typed != "\n");
     let name = match (typed, key.key.as_str()) {
         (Some(typed), _) if !key.modifiers.control && !key.modifiers.alt => return typed.to_owned(),
-        (_, "space") => "Space".to_owned(),
-        (_, "enter") => "Enter".to_owned(),
-        (_, "escape") => "Escape".to_owned(),
-        (_, "tab") => "Tab".to_owned(),
-        (_, name) if name.len() > 1 && name.starts_with('f') => name.to_uppercase(),
-        (_, name) if key.modifiers.shift && !key.modifiers.control => name.to_uppercase(),
+        (_, "pageup") => "PageUp".to_owned(),
+        (_, "pagedown") => "PageDown".to_owned(),
+        (_, name) if name.len() > 1 => name[..1].to_uppercase() + &name[1..],
+        (_, name) if key.modifiers.shift => name.to_uppercase(),
         (_, name) => name.to_owned(),
     };
-    if key.modifiers.control { format!("Ctrl-{name}") } else { name }
+    let modifiers = [
+        (key.modifiers.control, "Ctrl-"),
+        (key.modifiers.alt, "Alt-"),
+        (key.modifiers.shift && name.len() > 1, "Shift-"),
+    ];
+    modifiers.into_iter().filter(|(is_held, _)| *is_held).map(|(_, name)| name).collect::<String>() + &name
 }
 
 #[cfg(test)]
@@ -345,7 +429,7 @@ mod tests {
     use super::*;
 
     fn reading(typed: &str) -> Reading {
-        let keys = Keys::read(include_str!("../files/keys.kdl")).expect("the keys that ship");
+        let keys = Keys::read(include_str!("../files/keys/vim.kdl")).expect("the keys that ship");
         keys.reading(&typed.split(' ').map(str::to_owned).collect::<Vec<_>>())
     }
 
@@ -423,5 +507,25 @@ mod tests {
         assert_eq!(name("space", Some(" ")), "Space");
         assert_eq!(name("escape", None), "Escape");
         assert_eq!(name("f8", None), "F8");
+        assert_eq!(name("ctrl-shift-tab", None), "Ctrl-Shift-Tab");
+        assert_eq!(name("ctrl-shift-t", None), "Ctrl-T");
+        assert_eq!(name("alt-c", Some("c")), "Alt-c");
+        assert_eq!(name("shift-left", None), "Shift-Left");
+        assert_eq!(name("pageup", None), "PageUp");
+    }
+
+    #[test]
+    fn a_change_wins_over_the_keys_of_the_set() {
+        let set = Keys::read("\"g t\" \"live\"\n\"g g\" \"pause\"\n\"x\" \"mute\"").expect("a set");
+        let changes = Keys::read("\"g\" \"record\"\n\"x\" \"nothing\"\n\"z\" \"channel\" 3").expect("changes");
+        let keys: Vec<_> = set.changed_by(&changes).all().collect();
+        assert_eq!(keys, [("g", "record"), ("z", "channel 3")].map(|(key, name)| (key.to_owned(), name.to_owned())));
+    }
+
+    #[test]
+    fn the_familiar_keys_can_be_read() {
+        let keys = Keys::read(include_str!("../files/keys/familiar.kdl")).expect("the keys that ship");
+        assert_eq!(keys.key_for(&Command::Pause).as_deref(), Some("Space"));
+        assert_eq!(keys.reading(&["Ctrl-3".to_owned()]), order(Command::Channel(3), None, false));
     }
 }

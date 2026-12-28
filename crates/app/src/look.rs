@@ -1,8 +1,15 @@
 //! Looks: the fonts, sizes and colors of the app. Each one is a text file.
 
-use gpui::{Font, FontFallbacks, FontWeight, Global, Hsla, Pixels, Rgba, px};
+use gpui::{Font, FontFallbacks, FontWeight, Global, Hsla, Pixels, Rgba, SharedString, px};
 
 use crate::file::{File, Mistake, number};
+use crate::settings::{
+    BADGE_SIZE, CHAT_OPACITY, EMOTE_SIZE, FONT, NAME_COLORS, NAMES_FONT, ROW_GAP, Settings, TEXT_SIZE, TIMESTAMPS,
+    TINT_ROWS,
+};
+
+/// Hours and minutes of a whole day.
+const HOURS_24: &str = "%H:%M";
 
 /// The fonts, sizes and colors of the app.
 #[derive(Clone, Debug)]
@@ -25,8 +32,12 @@ pub struct Look {
     pub bar_height: Pixels,
     /// The height of the line at the bottom.
     pub status_height: Pixels,
-    /// Whether messages show when they were sent.
-    pub timestamps: bool,
+    /// The height of a badge.
+    pub badge: Pixels,
+    /// How messages show when they were sent, in the letters of `strftime`. Empty if they do not.
+    pub time_format: SharedString,
+    /// How the colors of names are treated.
+    pub name_colors: NameColors,
     /// Behind and between the panes.
     pub void: Hsla,
     /// Behind chat and lists.
@@ -59,6 +70,17 @@ pub struct Look {
     pub over_text: Hsla,
     /// Text over a picture that matters less.
     pub over_dim: Hsla,
+}
+
+/// How the colors that chatters chose are treated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameColors {
+    /// They move toward white or black until they can be read.
+    Readable,
+    /// They stay as they are.
+    AsChosen,
+    /// All names have the color of text.
+    None,
 }
 
 impl Global for Look {}
@@ -95,7 +117,13 @@ impl Look {
             padding: size("padding")?,
             bar_height: size("bar-height")?,
             status_height: size("status-height")?,
-            timestamps: timestamps.as_bool().ok_or_else(|| file.mistake(node, "timestamps is #true or #false"))?,
+            badge: px(18.0),
+            time_format: match timestamps.as_bool() {
+                Some(true) => HOURS_24.into(),
+                Some(false) => SharedString::default(),
+                None => return Err(file.mistake(node, "timestamps is #true or #false")),
+            },
+            name_colors: NameColors::Readable,
             void: color("void")?,
             panel: color("panel")?,
             bar: color("bar")?,
@@ -115,8 +143,90 @@ impl Look {
         })
     }
 
+    /// The same look with what the viewer chose for all looks.
+    pub fn changed_by(mut self, settings: &Settings) -> Self {
+        if let Some(size) = settings.chosen_amount(&TEXT_SIZE).map(px) {
+            let growth = size / self.size;
+            self.size = size;
+            for length in [&mut self.line_height, &mut self.bar_height, &mut self.status_height] {
+                *length *= growth;
+            }
+        }
+        let sizes = [(&mut self.gap, &ROW_GAP), (&mut self.emote, &EMOTE_SIZE), (&mut self.badge, &BADGE_SIZE)];
+        for (length, setting) in sizes {
+            if let Some(chosen) = settings.chosen_amount(setting) {
+                *length = px(chosen);
+            }
+        }
+        for (font, setting) in [(&mut self.font, &FONT), (&mut self.name_font, &NAMES_FONT)] {
+            if settings.chosen(setting).is_some() {
+                font.family = settings.text(setting);
+            }
+        }
+        match settings.text(&TIMESTAMPS).as_ref() {
+            "off" => self.time_format = SharedString::default(),
+            "24 h" => self.time_format = HOURS_24.into(),
+            "12 h" => self.time_format = "%-I:%M %p".into(),
+            _ => {}
+        }
+        match settings.text(&TINT_ROWS).as_ref() {
+            "off" => self.stripe = self.panel,
+            "on" if self.stripe == self.panel => self.stripe = self.panel.blend(self.text.opacity(0.05)),
+            _ => {}
+        }
+        self.name_colors = match settings.text(&NAME_COLORS).as_ref() {
+            "as chosen" => NameColors::AsChosen,
+            "none" => NameColors::None,
+            _ => NameColors::Readable,
+        };
+        if settings.chosen(&CHAT_OPACITY).is_some() {
+            self.over = self.over.alpha(settings.amount(&CHAT_OPACITY) as f32 / 100.0);
+        }
+        self
+    }
+
+    /// The same look with the colors of a base16 or base24 scheme.
+    pub fn painted(mut self, scheme: &str) -> Result<Self, &'static str> {
+        let colors: Vec<Hsla> = (0..16)
+            .map(|number| {
+                let name = format!("base{number:02x}:");
+                let line = scheme.lines().find_map(|line| {
+                    let line = line.trim();
+                    line.get(..name.len()).filter(|start| start.eq_ignore_ascii_case(&name))?;
+                    Some(line[name.len()..].trim_start_matches([' ', '"', '\'', '#']))
+                })?;
+                Rgba::try_from(format!("#{}", line.get(..6)?).as_str()).ok().map(Hsla::from)
+            })
+            .collect::<Option<_>>()
+            .ok_or("this file has no colors from base00 to base0F")?;
+        let (behind, text, red, blue) = (colors[0], colors[5], colors[8], colors[13]);
+        self.panel = behind;
+        self.bar = behind.blend(colors[1].opacity(0.6));
+        self.void = behind.blend(gpui::black().opacity(0.25));
+        self.stripe = if self.stripe == self.panel { behind } else { behind.blend(colors[1].opacity(0.5)) };
+        self.picked = colors[1];
+        self.line = colors[2];
+        self.text = text;
+        self.dim = colors[4];
+        self.faint = colors[3];
+        (self.current, self.alert, self.recording) = (blue, red, red);
+        self.alert_fill = behind.blend(red.opacity(0.15));
+        (self.over, self.over_text, self.over_dim) = (behind.alpha(self.over.a), text, colors[4]);
+        Ok(self)
+    }
+
+    /// The color for the name of a chatter who chose `color`.
+    pub fn name_color(&self, color: Option<Hsla>) -> Hsla {
+        match (self.name_colors, color) {
+            (NameColors::None, _) => self.text,
+            (_, None) => self.dim,
+            (NameColors::AsChosen, Some(color)) => color,
+            (NameColors::Readable, Some(color)) => self.readable(color),
+        }
+    }
+
     /// Moves a color that a chatter chose toward white or black, until it can be read on the panel.
-    pub fn readable(&self, color: Hsla) -> Hsla {
+    fn readable(&self, color: Hsla) -> Hsla {
         let panel = luminance(self.panel);
         let step = if panel < 0.25 { 0.04 } else { -0.04 };
         let mut color = color;
@@ -167,6 +277,24 @@ mod tests {
         let mistake = look(&wrong).expect_err("a mistake");
         assert_eq!(mistake, Mistake { line, problem: "panel is a color such as \"#1b1b1e\"".to_owned() });
         assert_eq!(look("size 1\nfont \"A").expect_err("a mistake").line, 2);
+    }
+
+    #[test]
+    fn a_scheme_paints_a_look() {
+        let scheme: String =
+            (0..16).map(|number| format!("  base{number:02X}: \"#{number:x}{number:x}0000\"\n")).collect();
+        let painted = look(LOOKS[0].1).expect("a look").painted(&format!("palette:\n{scheme}")).expect("a scheme");
+        assert_eq!(painted.text, Hsla::from(Rgba::try_from("#550000").expect("a color")));
+        assert!(look(LOOKS[0].1).expect("a look").painted("base00: \"000000\"").is_err());
+    }
+
+    #[test]
+    fn text_grows_with_its_line() {
+        let mut settings = Settings::default();
+        let before = look(LOOKS[3].1).expect("a look");
+        settings.choose(&TEXT_SIZE, Some(crate::settings::Value::Amount(27.0)));
+        let after = before.clone().changed_by(&settings);
+        assert_eq!((after.size, after.line_height), (px(27.0), before.line_height * 2.0));
     }
 
     #[test]

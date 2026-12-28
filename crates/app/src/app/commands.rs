@@ -5,25 +5,22 @@ use std::time::{Duration, Instant};
 
 use gpui::{ClipboardItem, Context, Entity, KeyDownEvent, SharedString, Window};
 
-use super::{App, BRIEF, Mode};
-use crate::channel::{DELAY, SHORT_DELAY, Screen};
+use super::command_line::is_channel;
+use super::{App, BRIEF, ChatPane, Mode, Page};
+use crate::channel::Screen;
 use crate::keys::{Command, Order, Reading, name_of};
+use crate::layout::{Chatters, Pane};
 use crate::moment::Moment;
 use crate::record::RATE;
 use crate::room::Room;
 use crate::segment::Arrived;
+use crate::settings::{ALERT_LIVE, ALWAYS, CLIP_LENGTH, KEY_MENU, KEY_MENU_DELAY, LOOK, Setting, Value};
 
 /// Messages that `Ctrl-d` skips.
 const HALF_A_PAGE: isize = 12;
 
 /// Seconds between a message and what it is about.
 const REACTION: f64 = 10.0;
-
-/// Seconds that a clip has when nobody says how long it is.
-const CLIP: f64 = 30.0;
-
-/// Time after which the keys that can follow show.
-const MENU: Duration = Duration::from_millis(400);
 
 impl App {
     /// Watches the channel at `index`.
@@ -38,7 +35,12 @@ impl App {
             self.second = Some(left.clone());
         }
         self.previous = Some(left);
+        self.tabs[self.current].room.update(cx, |room, _| room.leave());
+        self.tabs[self.current].visited = Instant::now();
+        self.focused = ChatPane::Current;
         self.current = index;
+        self.tabs[index].visited = Instant::now();
+        self.choose_warm();
         self.tabs[index].mentions = 0;
         self.arrive(is_pinned);
         if self.mode == Mode::Writing {
@@ -83,6 +85,8 @@ impl App {
             }
             Mode::Searching => (SharedString::default(), "Search this chat"),
             Mode::Picking => (SharedString::default(), "Go to a channel"),
+            Mode::Commanding => (SharedString::default(), "A command"),
+            Mode::Asking => (SharedString::default(), ""),
         };
         self.picked = 0;
         self.input.update(cx, |input, cx| {
@@ -101,13 +105,19 @@ impl App {
         match name_of(&event.keystroke).as_str() {
             "Escape" | "Ctrl-[" => {
                 let was_searching = self.mode == Mode::Searching;
+                self.ask = None;
                 self.enter(Mode::Normal, window, cx);
                 if was_searching {
                     self.in_room(cx, Room::follow);
                 }
             }
-            "down" | "Ctrl-n" if self.mode == Mode::Picking => self.picked += 1,
-            "up" | "Ctrl-p" if self.mode == Mode::Picking => self.picked = self.picked.saturating_sub(1),
+            "Down" | "Ctrl-n" if self.has_choices(cx) => self.picked += 1,
+            "Up" | "Ctrl-p" if self.has_choices(cx) => self.picked = self.picked.saturating_sub(1),
+            "Tab" if self.mode == Mode::Writing => drop(self.complete(window, cx)),
+            "Tab" if self.mode == Mode::Commanding => self.complete_command(window, cx),
+            "Ctrl-s" if self.mode == Mode::Picking => self.show_picked_beside(window, cx),
+            "Ctrl-t" if self.mode == Mode::Picking => self.open_picked_behind(cx),
+            "Ctrl-x" if self.mode == Mode::Picking => self.close_picked(cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -121,13 +131,23 @@ impl App {
             return;
         }
         let name = name_of(&event.keystroke);
-        if ["shift", "control", "alt", "platform", "function"].contains(&name.as_str()) || name.is_empty() {
+        if ["shift", "control", "alt", "platform", "function"].contains(&event.keystroke.key.as_str())
+            || name.is_empty()
+        {
             return;
         }
         cx.stop_propagation();
         window.prevent_default();
+        let is_first = self.layout().is_none() && self.page.is_none() && self.typed.is_empty();
+        if self.press_on_top(&name, window, cx) || is_first && self.press_on_first_page(&name, window, cx) {
+            return cx.notify();
+        }
         self.typed.push(name);
         self.typed_at = Instant::now();
+        if self.is_picking(cx) && self.setup.keys.copies(&self.typed) {
+            self.typed.clear();
+            return self.take_picked(cx);
+        }
         let reading = self.setup.keys.reading(&self.typed);
         if reading != Reading::Waiting {
             self.typed.clear();
@@ -140,16 +160,87 @@ impl App {
         cx.notify();
     }
 
+    /// Gives a key to what lies over everything. Returns whether something took it.
+    fn press_on_top(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.labels.is_some() {
+            if name == "Escape" {
+                self.labels = None
+            } else {
+                self.press_label(name, window, cx)
+            }
+            return true;
+        }
+        let Some(page) = &self.page else { return false };
+        if matches!(name, "Escape" | "q") {
+            self.page = None;
+            return true;
+        }
+        match page {
+            Page::Options(_) => self.press_on_options(name, window, cx),
+            Page::Card(_) => self.press_on_card(name, window, cx),
+            Page::SignIn(_) => self.press_on_sign_in(name, window, cx),
+            Page::Help => self.page = None,
+            // Its messages take the same keys as a chat.
+            Page::Mentions => return false,
+        }
+        true
+    }
+
+    /// Whether the viewer picks messages or a stretch of video.
+    fn is_picking(&self, cx: &gpui::App) -> bool {
+        self.picked_from.is_some() || self.room().is_some_and(|room| room.read(cx).is_picking())
+    }
+
+    /// Copies the messages, or saves the stretch, that the viewer has picked.
+    fn take_picked(&mut self, cx: &mut Context<Self>) {
+        if let Some(from) = self.picked_from.take() {
+            let Some(now) = self.screen().map(|screen| screen.moment()) else { return };
+            return self.save_clip(from.min(now), from.max(now), cx);
+        }
+        let mut text = None;
+        self.in_room(cx, |room| text = room.take_picked());
+        self.copy_text(text, cx);
+    }
+
+    /// Whether the line for text has a list to choose from.
+    fn has_choices(&self, cx: &gpui::App) -> bool {
+        match self.mode {
+            Mode::Picking | Mode::Commanding => true,
+            Mode::Writing => !self.completions(cx).is_empty(),
+            _ => false,
+        }
+    }
+
+    /// Writes the picked command into the command line.
+    fn complete_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let found = super::command_line::matching_commands(&self.input.read(cx).value());
+        if let Some(name) = found.get(self.picked.min(found.len().saturating_sub(1))) {
+            let text = format!("{name} ");
+            self.picked = 0;
+            self.input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+    }
+
     /// Whether it is time to show the keys that can follow.
     pub(super) fn is_menu_due(&self, now: Instant) -> bool {
         let passed = now - self.typed_at;
-        !self.typed.is_empty() && passed >= MENU && passed < 2 * MENU
+        let delay = self.menu_delay();
+        !self.typed.is_empty() && passed >= delay && passed < delay + Duration::from_millis(200)
+    }
+
+    /// Time after which the keys that can follow show.
+    fn menu_delay(&self) -> Duration {
+        Duration::from_secs_f64(self.setup.settings.amount(&KEY_MENU_DELAY) / 1e3)
     }
 
     /// The keys that can follow what was typed, once the viewer hesitates.
     pub(super) fn menu(&self) -> Vec<(String, String)> {
-        let hesitates = !self.typed.is_empty() && self.typed_at.elapsed() >= MENU;
-        if hesitates { self.setup.keys.following(&self.typed) } else { Vec::new() }
+        let hesitates = !self.typed.is_empty() && self.typed_at.elapsed() >= self.menu_delay();
+        if hesitates && self.setup.settings.is_on(&KEY_MENU) {
+            self.setup.keys.following(&self.typed)
+        } else {
+            Vec::new()
+        }
     }
 
     /// Does what a button stands for.
@@ -166,9 +257,26 @@ impl App {
         let steps = isize::try_from(count).unwrap_or(isize::MAX);
         let seconds = count as f64;
         match &order.command {
-            Command::Layout(name) => self.change_layout(name, cx),
+            Command::Nothing => {}
+            Command::Layout(name) => self.change_layout(name, window, cx),
             Command::NextLook => self.change_look(window, cx),
-            Command::Help => self.shows_help = !self.shows_help,
+            Command::Help => {
+                self.page = match self.page {
+                    Some(Page::Help) => None,
+                    _ => Some(Page::Help),
+                }
+            }
+            Command::Settings => self.show_options(),
+            Command::SignIn => self.sign_in_or_out(window, cx),
+            Command::ByName => self.enter(Mode::Commanding, window, cx),
+            Command::Labels => self.show_labels(cx),
+            Command::Mentions => {
+                self.page = match self.page {
+                    Some(Page::Mentions) => None,
+                    _ => Some(Page::Mentions),
+                }
+            }
+            Command::Recordings | Command::LatestAlert => self.say("This is not built yet", cx),
             Command::Stats => self.shows_stats = !self.shows_stats,
             Command::Chat => self.shows_chat = !self.shows_chat,
             Command::Fullscreen => window.toggle_fullscreen(),
@@ -181,7 +289,8 @@ impl App {
             Command::Louder => self.turn_to(self.volume + 0.05 * count as f32, cx),
             Command::Quieter => self.turn_to(self.volume - 0.05 * count as f32, cx),
             Command::Normal => {
-                (self.shows_help, self.shows_stats) = (false, false);
+                self.shows_stats = false;
+                self.picked_from = None;
                 self.in_room(cx, Room::follow);
             }
             // Everything below needs a channel.
@@ -190,6 +299,7 @@ impl App {
                 let next = order.count.map_or((self.current + 1) % tabs, |number| number.max(1) - 1);
                 self.watch(next, window, cx);
             }
+            Command::Channel(number) => self.watch(number.max(&1) - 1, window, cx),
             Command::PreviousChannel => self.watch((self.current + tabs - count % tabs) % tabs, window, cx),
             Command::LastChannel => {
                 let previous = self.previous.clone();
@@ -227,7 +337,40 @@ impl App {
                     room.search_from_here(&name);
                 }
             }),
-            Command::Write => self.enter(Mode::Writing, window, cx),
+            Command::Write => {
+                let current = self.current;
+                if self.tabs[current].draft.is_empty() {
+                    self.tabs[current].answers = None;
+                }
+                self.enter(Mode::Writing, window, cx);
+            }
+            Command::Chatter => {
+                let line = self.room().and_then(|room| room.read(cx).picked().cloned());
+                self.show_card(line, cx);
+            }
+            Command::PickMessages => self.in_room(cx, Room::pick_several),
+            Command::PickMoments => {
+                self.picked_from = match self.picked_from {
+                    Some(_) => None,
+                    None => self.screen().map(|screen| screen.moment()),
+                };
+                if self.picked_from.is_some() {
+                    self.say("h and l move through time, y saves the stretch, Escape drops it", cx);
+                }
+            }
+            Command::CopyMessage => {
+                let mut text = None;
+                self.in_room(cx, |room| text = room.text(0));
+                self.copy_text(text, cx);
+            }
+            Command::OpenLink => match self.room().and_then(|room| room.read(cx).nearest_link()) {
+                Some(address) => cx.open_url(&address),
+                None => self.say("There is no link", cx),
+            },
+            Command::OpenOnTwitch => cx.open_url(&format!("https://www.twitch.tv/{}", self.tabs[self.current].name)),
+            Command::NextChat => self.focus_next_chat(cx),
+            Command::AlwaysRecord => self.toggle_channel(&ALWAYS, "is recorded whenever it is live", window, cx),
+            Command::AlertAbout => self.toggle_channel(&ALERT_LIVE, "alerts you when it goes live", window, cx),
             Command::Reply => self.reply(window, cx),
             Command::Back => self.on_screen(|screen| screen.go_back(seconds * 5.0)),
             Command::Ahead => self.on_screen(|screen| screen.go_back(seconds * -5.0)),
@@ -260,10 +403,10 @@ impl App {
                 Some(moment) => self.on_screen(|screen| screen.go_to(moment)),
                 None => self.say("There is no such mark", cx),
             },
-            Command::Clip => self.save_last(CLIP * seconds, cx),
+            Command::Clip => self.save_last(self.setup.settings.amount(&CLIP_LENGTH) * seconds, cx),
             Command::ShortDelay => {
-                self.delay = if self.delay == DELAY { SHORT_DELAY } else { DELAY };
-                let delay = self.delay;
+                self.has_short_delay = !self.has_short_delay;
+                let delay = self.delay();
                 self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.stay_behind(delay));
                 self.say(format!("{delay:.0} seconds behind what is live"), cx);
             }
@@ -293,7 +436,58 @@ impl App {
 
     /// The room that chat keys act on. Where all channels share a chat, that is the shared one.
     pub(super) fn room(&self) -> Option<&Entity<Room>> {
-        if self.shares_chat() { Some(&self.everyone) } else { self.tabs.get(self.current).map(|tab| &tab.room) }
+        let previous = || self.tabs.iter().find(|tab| Some(&tab.name) == self.previous.as_ref());
+        match self.focused {
+            _ if matches!(self.page, Some(Page::Mentions)) => Some(&self.mentions),
+            ChatPane::Mentions => Some(&self.mentions),
+            ChatPane::Last if previous().is_some() => previous().map(|tab| &tab.room),
+            _ if self.shares_chat() => Some(&self.everyone),
+            _ => self.tabs.get(self.current).map(|tab| &tab.room),
+        }
+    }
+
+    /// The chats on screen, from left to right and top to bottom.
+    pub(super) fn chat_panes(&self) -> Vec<ChatPane> {
+        fn collect(places: &[crate::layout::Place], found: &mut Vec<ChatPane>) {
+            for place in places {
+                match &place.pane {
+                    Pane::Row(inner) | Pane::Column(inner) | Pane::Layers(inner) => collect(inner, found),
+                    Pane::Chat(Chatters::Last) => found.push(ChatPane::Last),
+                    Pane::Chat(_) => found.push(ChatPane::Current),
+                    Pane::Mentions => found.push(ChatPane::Mentions),
+                    _ => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        if let Some(layout) = self.layout() {
+            collect(layout.panes(self.is_tall()), &mut found);
+        }
+        found
+    }
+
+    fn focus_next_chat(&mut self, cx: &mut Context<Self>) {
+        let panes = self.chat_panes();
+        let place = panes.iter().position(|pane| *pane == self.focused).map_or(0, |place| place + 1);
+        match panes.get(place).or(panes.first()) {
+            Some(_) if panes.len() < 2 => self.say("There is one chat only", cx),
+            Some(pane) => self.focused = *pane,
+            None => {}
+        }
+    }
+
+    /// Puts the current channel on a list, or takes it from there.
+    fn toggle_channel(&mut self, setting: &'static Setting, does: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.tabs[self.current].name.clone();
+        let mut names = self.setup.settings.words(setting);
+        let was_there = names.contains(&name);
+        if was_there {
+            names.retain(|other| *other != name)
+        } else {
+            names.push(name.clone())
+        }
+        self.choose(setting, Some(Value::Words(names)), window, cx);
+        self.say(if was_there { format!("{name} no longer {does}") } else { format!("{name} {does}") }, cx);
     }
 
     /// Goes to the channel of the message with the cursor. Returns who wrote it and when.
@@ -328,21 +522,39 @@ impl App {
         self.say(note, cx);
     }
 
-    pub(super) fn change_layout(&mut self, name: &SharedString, cx: &mut Context<Self>) {
+    /// Uses a layout for windows of this shape.
+    pub(super) fn change_layout(&mut self, name: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
         if self.setup.layouts.iter().any(|(known, _)| known == name) {
-            self.layout = Some(name.clone());
+            if self.layout.is_some() {
+                self.layout = Some(name.clone());
+            } else {
+                self.choose(self.layout_setting(), Some(Value::Text(name.clone())), window, cx);
+            }
             self.brief_until = Some(Instant::now() + BRIEF);
+            self.ask_for_channel(window, cx);
             cx.notify();
         } else {
             self.say(format!("There is no layout {name}"), cx);
         }
     }
 
+    /// Asks for a channel if none is open.
+    pub(super) fn ask_for_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() && self.layout().is_some() {
+            self.enter(Mode::Picking, window, cx);
+        }
+    }
+
     pub(super) fn change_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let looks = &self.setup.looks;
-        let place = looks.iter().position(|(name, _)| *name == self.look).map_or(0, |place| place + 1);
-        if let Some(name) = looks.get(place % looks.len().max(1)).map(|(name, _)| name.clone()) {
-            self.wear(&name, window, cx);
+        let now = self.look.clone().unwrap_or_else(|| self.setup.settings.text(&LOOK));
+        let place = looks.iter().position(|(name, _)| *name == now).map_or(0, |place| place + 1);
+        let name = looks[place % looks.len()].0.clone();
+        if self.look.is_some() {
+            self.look = Some(name);
+            self.wear(window, cx);
+        } else {
+            self.choose(&LOOK, Some(Value::Text(name)), window, cx);
         }
     }
 
@@ -363,16 +575,8 @@ impl App {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_draft(cx);
         let place = self.current;
-        let tab = self.tabs.remove(place);
-        self.chat.leave(&tab.name);
-        for shown in [&mut self.pinned, &mut self.second] {
-            shown.take_if(|name| *name == tab.name);
-        }
-        let note = match tab.recording {
-            Some(_) => format!("{} is closed, and its recording is saved. u opens it again", tab.name),
-            None => format!("{} is closed. u opens it again", tab.name),
-        };
-        self.closed.push((place, tab.name));
+        let note = format!("{} is closed", self.tabs[place].name);
+        self.forget_tab(place);
         self.current = place.min(self.tabs.len().saturating_sub(1));
         if self.tabs.is_empty() {
             self.last = None;
@@ -381,6 +585,17 @@ impl App {
             self.arrive(self.pinned.is_some());
         }
         self.say(note, cx);
+    }
+
+    /// Closes the channel at `place`.
+    fn forget_tab(&mut self, place: usize) {
+        let tab = self.tabs.remove(place);
+        self.chat.leave(&tab.name);
+        for shown in [&mut self.pinned, &mut self.second] {
+            shown.take_if(|name| *name == tab.name);
+        }
+        self.closed.push((place, tab.name));
+        self.choose_warm();
     }
 
     fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -405,11 +620,11 @@ impl App {
     }
 
     fn reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((name, _)) = self.go_to_picked_message(window, cx) else { return };
-        let draft = &mut self.tabs[self.current].draft;
-        if !draft.starts_with(&format!("@{name} ")) {
-            *draft = format!("@{name} {draft}").into();
+        let line = self.room().and_then(|room| room.read(cx).picked().cloned());
+        if self.go_to_picked_message(window, cx).is_none() {
+            return;
         }
+        self.tabs[self.current].answers = line.map(|line| line.as_target());
         self.enter(Mode::Writing, window, cx);
     }
 
@@ -447,6 +662,10 @@ impl App {
         };
         let mut text = None;
         self.in_room(cx, |room| text = room.text(steps));
+        self.copy_text(text, cx);
+    }
+
+    fn copy_text(&mut self, text: Option<String>, cx: &mut Context<Self>) {
         let Some(text) = text else { return self.say("There is nothing to copy", cx) };
         let lines = text.lines().count();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -484,24 +703,40 @@ impl App {
         self.say(format!("A clip of {length:.0} seconds is saved"), cx);
     }
 
-    /// The names of channels that fit what was typed. The last one may not be open yet.
+    /// The names of channels that fit what was typed: open ones, then followed ones that are live, then any name.
     pub(super) fn matching_channels(&self, cx: &gpui::App) -> Vec<SharedString> {
         let wanted = self.input.read(cx).value().trim().to_lowercase();
-        let mut names: Vec<SharedString> =
-            self.tabs.iter().map(|tab| tab.name.clone()).filter(|name| name.contains(&wanted)).collect();
-        let is_name =
-            |text: &str| text.len() <= 25 && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
-        if !wanted.is_empty() && is_name(&wanted) && !names.iter().any(|name| *name == wanted) {
+        let mut open: Vec<&super::Tab> = self.tabs.iter().collect();
+        // The channel to go to is the last one more often than the one the viewer is on.
+        let current = self.tabs.get(self.current).map(|tab| &tab.name);
+        open.sort_by_key(|tab| (Some(&tab.name) == current, std::cmp::Reverse(tab.visited)));
+        let followed = self.followed.iter().map(|(name, _)| SharedString::from(name.clone()));
+        let mut names: Vec<SharedString> = open.into_iter().map(|tab| tab.name.clone()).collect();
+        names.extend(followed.filter(|name| !self.tabs.iter().any(|tab| tab.name == *name)));
+        let mut found: Vec<(usize, SharedString)> =
+            names.into_iter().filter_map(|name| Some((rank(&name, &wanted)?, name))).collect();
+        found.sort_by_key(|(rank, _)| *rank);
+        let mut names: Vec<SharedString> = found.into_iter().map(|(_, name)| name).collect();
+        if is_channel(&wanted) && !names.iter().any(|name| *name == wanted) {
             names.push(wanted.into());
         }
         names
     }
 
-    pub(super) fn go_to_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn picked_channel(&self, cx: &gpui::App) -> Option<SharedString> {
         let names = self.matching_channels(cx);
-        let Some(name) = names.get(self.picked.min(names.len().saturating_sub(1))) else { return };
+        names.get(self.picked.min(names.len().saturating_sub(1))).cloned()
+    }
+
+    pub(super) fn go_to_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.picked_channel(cx) else { return };
         self.enter(Mode::Normal, window, cx);
-        let place = self.tabs.iter().position(|tab| tab.name == *name).unwrap_or_else(|| {
+        self.go_to(&name, window, cx);
+    }
+
+    /// Watches a channel, and opens it first if it is not open yet.
+    pub fn go_to(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.tabs.iter().position(|tab| tab.name == name).unwrap_or_else(|| {
             self.open_channel(name, cx);
             self.tabs.len() - 1
         });
@@ -509,5 +744,59 @@ impl App {
             self.arrive(false);
         }
         self.watch(place, window, cx);
+    }
+
+    /// Shows the picked channel small over the picture.
+    fn show_picked_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.picked_channel(cx) else { return };
+        self.enter(Mode::Normal, window, cx);
+        if !self.tabs.iter().any(|tab| tab.name == name) {
+            self.open_channel(&name, cx);
+        }
+        let is_watched = self.tabs.get(self.watched()).is_some_and(|tab| tab.name == name);
+        self.second = (!is_watched).then_some(name);
+        self.choose_warm();
+    }
+
+    /// Opens the picked channel, and stays on this one.
+    fn open_picked_behind(&mut self, cx: &mut Context<Self>) {
+        if let Some(name) = self.picked_channel(cx).filter(|name| !self.tabs.iter().any(|tab| tab.name == *name)) {
+            self.open_channel(&name, cx);
+        }
+    }
+
+    /// Closes the picked channel, unless it is the current one.
+    fn close_picked(&mut self, cx: &mut Context<Self>) {
+        let place = self.picked_channel(cx).and_then(|name| self.tabs.iter().position(|tab| tab.name == name));
+        if let Some(place) = place.filter(|place| *place != self.current) {
+            let current = self.tabs[self.current].name.clone();
+            self.forget_tab(place);
+            self.current = self.tabs.iter().position(|tab| tab.name == current).unwrap_or(0);
+        }
+    }
+}
+
+/// How well a name fits what was typed, from best to worst. Nothing if its letters are not there in order.
+fn rank(name: &str, wanted: &str) -> Option<usize> {
+    if name.starts_with(wanted) {
+        return Some(0);
+    }
+    if name.contains(wanted) {
+        return Some(1);
+    }
+    let mut letters = name.chars();
+    wanted.chars().all(|wanted| letters.any(|letter| letter == wanted)).then_some(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_found_by_its_letters() {
+        assert_eq!(rank("nightferry", "nig"), Some(0));
+        assert_eq!(rank("nightferry", "ferry"), Some(1));
+        assert_eq!(rank("nightferry", "nfy"), Some(2));
+        assert_eq!(rank("nightferry", "yn"), None);
     }
 }

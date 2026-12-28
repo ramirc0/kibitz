@@ -1,0 +1,14 @@
+about "Picture and chat with nothing beside them. For a small tile."
+
+panes {
+    layers {
+        picture
+        names side="left" width=240 brief=#true
+        status brief=#true
+    }
+}
+tall {
+    picture
+    chat
+    status
+}

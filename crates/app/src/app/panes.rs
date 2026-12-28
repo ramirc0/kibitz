@@ -7,15 +7,21 @@ use gpui::{
 };
 use gpui_component::input::Input;
 
-use super::{App, Mode};
-use crate::info::{duration, short};
+use super::command_line::matching_commands;
+use super::labels::{Target, clickable};
+use super::{App, Mode, Page};
+use crate::info::{Info, duration, short};
 use crate::keys::Command;
 use crate::layout::{Chatters, Length, Pane, Place, Side};
 use crate::look::Look;
 use crate::picture::Picture;
+use crate::settings::{self, CHAT_WIDTH};
 
 /// Width divided by height of most streams.
 const ASPECT: f32 = 16.0 / 9.0;
+
+/// How many rows a list to choose from has.
+const MOST: usize = 10;
 
 /// Seconds behind live that nobody has to know about. Segments arrive a little early or late.
 const NEARLY_LIVE: f64 = 2.5;
@@ -83,7 +89,7 @@ impl App {
                 pane => *pane == Pane::Chat(Chatters::All),
             })
         }
-        self.layout().is_some_and(|layout| contains(layout.panes(self.is_tall)))
+        self.layout().is_some_and(|layout| contains(layout.panes(self.is_tall())))
     }
 
     fn panes(&self, places: &[Place], around: Around, is_over: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -115,7 +121,13 @@ impl App {
                 let area = div().absolute().left(relative(origin.x)).top(relative(origin.y));
                 area.w(relative(size.width)).h(relative(size.height))
             }
-            None => sized(div(), place, around, is_first),
+            None => match self.setup.settings.chosen_amount(&CHAT_WIDTH) {
+                Some(width) if matches!(place.pane, Pane::Chat(_)) && place.width.is_some() => {
+                    let width = Some(Length::Pixels(width as f32));
+                    sized(div(), &Place { width, ..place.clone() }, around, is_first)
+                }
+                _ => sized(div(), place, around, is_first),
+            },
         };
         let area = area.overflow_hidden();
         let (behind, text) = if is_over { (look.over, look.over_text) } else { (look.panel, look.text) };
@@ -224,6 +236,7 @@ impl App {
             .bg(look.void)
             .child(screen(tab.picture.clone()).size_full())
             .child(label)
+            .child(clickable(&self.areas.clickable, Target::Channel(index)))
             .on_click(cx.listener(move |app, _, window, cx| app.watch(index, window, cx)))
     }
 
@@ -268,6 +281,8 @@ impl App {
             let is_current = index == self.current;
             let mut name = div()
                 .id(("tab", index))
+                .relative()
+                .child(clickable(&self.areas.clickable, Target::Channel(index)))
                 .h_full()
                 .px(look.padding)
                 .gap_1()
@@ -317,6 +332,8 @@ impl App {
                 .children(viewers.map(|viewers| div().text_color(look.dim).font(look.font.clone()).child(viewers)));
             let mut row = div()
                 .id(("channel", index))
+                .relative()
+                .child(clickable(&self.areas.clickable, Target::Channel(index)))
                 .w_full()
                 .px(look.padding)
                 .py(look.gap)
@@ -396,22 +413,32 @@ impl App {
             .border_t_1()
             .border_color(look.line);
         match self.mode {
-            Mode::Writing => line.child(self.text()),
+            Mode::Writing => div().flex_none().children(self.above_the_line(look, cx)).child(line.child(self.text())),
             Mode::Searching => {
                 let (place, count) = self.room().map_or((0, 0), |room| room.read(cx).matching());
                 line.child("/")
                     .child(self.text())
                     .child(div().text_color(look.dim).child(format!("{place} of {count}")))
             }
-            Mode::Normal | Mode::Picking => {
+            Mode::Normal | Mode::Picking | Mode::Commanding | Mode::Asking => {
                 let draft = self.tabs.get(self.current).map(|tab| tab.draft.clone()).filter(|draft| !draft.is_empty());
-                let text = draft.unwrap_or_else(|| "i to write".into());
+                let limits = self.tabs.get(self.current).and_then(|tab| tab.limits.clone());
+                let text = draft.unwrap_or_else(|| match (&self.account, limits) {
+                    (None, _) => format!("{} to sign in and write", self.key_of(&Command::SignIn)).into(),
+                    (Some(_), Some(limits)) => format!("{} to write, {limits}", self.key_of(&Command::Write)).into(),
+                    (Some(_), None) => format!("{} to write", self.key_of(&Command::Write)).into(),
+                });
                 line.text_color(look.faint).child(div().truncate().child(text)).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|app, _, window, cx| app.enter(Mode::Writing, window, cx)),
                 )
             }
         }
+    }
+
+    /// The keys for a command, or its name if it has none.
+    pub(super) fn key_of(&self, command: &Command) -> String {
+        self.setup.keys.key_for(command).unwrap_or_else(|| format!(":{}", command.name()))
     }
 
     fn text(&self) -> Div {
@@ -425,6 +452,8 @@ impl App {
             Mode::Writing => "WRITING",
             Mode::Searching => "SEARCH",
             Mode::Picking => "CHANNEL",
+            Mode::Commanding => "COMMAND",
+            Mode::Asking => "ANSWER",
         };
         let mut line = div()
             .size_full()
@@ -499,7 +528,7 @@ impl App {
     }
 
     /// A page over everything, in the middle.
-    fn page(&self, look: &Look) -> Div {
+    pub(super) fn page(&self, look: &Look) -> Div {
         div()
             .max_h_full()
             .p_4()
@@ -518,11 +547,68 @@ impl App {
         let picked = self.picked.min(names.len().saturating_sub(1));
         let rows = names.into_iter().enumerate().map(|(place, name)| {
             let is_open = self.tabs.iter().any(|tab| tab.name == name);
-            let row = div().px_2().py_1().flex().gap_2().child(name);
-            let row = if is_open { row } else { row.child(div().text_color(look.dim).child("open")) };
+            let info = self.info_of(&name).filter(|info| info.since.is_some());
+            let about = match info {
+                Some(info) => format!("{}, {}", info.category, info.title),
+                None if is_open => String::new(),
+                None => "open".to_owned(),
+            };
+            let row = div()
+                .px_2()
+                .py_1()
+                .flex()
+                .gap_2()
+                .child(div().flex_none().font(look.name_font.clone()).child(name))
+                .child(div().flex_1().min_w_0().truncate().text_color(look.dim).child(about))
+                .child(div().flex_none().text_color(look.dim).children(info.map(|info| short(info.viewers))));
             if place == picked { row.bg(look.picked) } else { row }
         });
-        self.page(look).w(px(420.0)).child(self.text()).children(rows.collect::<Vec<_>>())
+        let keys = "Enter goes there. Ctrl-s shows it beside, Ctrl-t opens it behind, Ctrl-x closes it.";
+        let hint = match self.tabs.is_empty() {
+            true => "Type the name of a channel, as in its address on Twitch.",
+            false => keys,
+        };
+        let first = picked.saturating_sub(MOST - 1);
+        self.page(look)
+            .w(px(560.0))
+            .child(self.text())
+            .children(rows.skip(first).take(MOST).collect::<Vec<_>>())
+            .child(div().pt_2().text_color(look.faint).child(hint))
+    }
+
+    /// What Twitch says about a channel, if it is open or the viewer follows it.
+    pub(super) fn info_of(&self, name: &str) -> Option<&Info> {
+        let open = self.tabs.iter().find(|tab| tab.name == name).and_then(|tab| tab.info.as_ref());
+        open.or_else(|| self.followed.iter().find(|(login, _)| login == name).map(|(_, info)| info))
+    }
+
+    /// The commands that fit what was typed.
+    fn command_list(&self, look: &Look, cx: &mut Context<Self>) -> Div {
+        let names = matching_commands(&self.input.read(cx).value());
+        let picked = self.picked.min(names.len().saturating_sub(1));
+        let first = picked.saturating_sub(MOST - 1);
+        let rows = names.into_iter().enumerate().skip(first).take(MOST).map(|(place, name)| {
+            let about = settings::all().find(|setting| name == setting.path).map(|setting| setting.name);
+            let key = Command::named(&name).and_then(|command| self.setup.keys.key_for(&command));
+            let row = div()
+                .px_2()
+                .flex()
+                .gap_2()
+                .child(name)
+                .child(div().flex_1().text_color(look.dim).truncate().children(about))
+                .child(div().text_color(look.dim).children(key));
+            if place == picked { row.bg(look.picked) } else { row }
+        });
+        let line = div().flex().items_center().child(":").child(self.text());
+        self.page(look).w(px(560.0)).child(line).children(rows.collect::<Vec<_>>())
+    }
+
+    /// The messages that mention the viewer, over everything.
+    fn mentions_page(&self, look: &Look) -> Div {
+        let room = self.mentions.clone().cached(StyleRefinement::default().size_full());
+        let title = self.title("Mentions. Enter plays the stream from there".into(), look);
+        let body = div().flex_1().min_h_0().child(room);
+        self.page(look).p_0().w(px(620.0)).h(px(560.0)).child(title).child(body)
     }
 
     /// The keys that can follow the ones that were typed.
@@ -545,57 +631,35 @@ impl App {
         });
         self.page(look).flex_wrap().h(px(480.0)).children(rows.collect::<Vec<_>>())
     }
-
-    /// Asks for a layout and a look, for as long as nobody chose a layout.
-    fn question(&self, look: &Look, cx: &mut Context<Self>) -> Div {
-        let mut page =
-            self.page(look).max_w(px(640.0)).child("Which layout? Press a key or click. Both can change at any time.");
-        let key = |name: &str| {
-            let command = format!("layout {name}");
-            self.setup.keys.all().find(|(_, does)| *does == command).map(|(key, _)| key)
-        };
-        let mut layouts: Vec<_> = self.setup.layouts.iter().map(|(name, layout)| (key(name), name, layout)).collect();
-        layouts.sort_by(|one, other| one.0.cmp(&other.0));
-        for (index, (key, name, layout)) in layouts.into_iter().enumerate() {
-            let chosen = name.clone();
-            let row = div()
-                .id(("layout", index))
-                .p_2()
-                .flex()
-                .gap_3()
-                .hover(|row| row.bg(look.picked))
-                .child(div().w(px(32.0)).flex_none().text_color(look.dim).children(key))
-                .child(div().w(px(64.0)).flex_none().font(look.name_font.clone()).child(name.clone()))
-                .child(div().flex_1().min_w_0().child(layout.about.clone()))
-                .on_click(cx.listener(move |app, _, _, cx| app.change_layout(&chosen, cx)));
-            page = page.child(row);
-        }
-        let next = div().id("look").p_2().flex().gap_3().hover(|row| row.bg(look.picked));
-        page.child(
-            next.child(div().w(px(32.0)).text_color(look.dim).child("F8"))
-                .child(format!("Look: {}. The next one", self.look))
-                .on_click(cx.listener(|app, _, window, cx| app.change_look(window, cx))),
-        )
-    }
 }
 
 impl Render for App {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.collect_pictures();
+        self.areas.clickable.borrow_mut().clear();
         let look = cx.global::<Look>().clone();
-        let panes = match self.layout().map(|layout| layout.panes(self.is_tall).to_vec()) {
+        let panes = match self.layout().map(|layout| layout.panes(self.is_tall()).to_vec()) {
             Some(places) => self.panes(&places, Around::Column, false, cx),
             None => vec![],
         };
         let page = match self.mode {
             Mode::Picking => Some(self.picker(&look, cx)),
-            _ if self.shows_help => Some(self.help(&look)),
-            _ if self.layout().is_none() => Some(self.question(&look, cx)),
-            _ => None,
+            Mode::Commanding => Some(self.command_list(&look, cx)),
+            Mode::Asking => Some(self.page(&look).w(px(560.0)).child(self.text())),
+            _ => match &self.page {
+                Some(Page::Help) => Some(self.help(&look)),
+                Some(Page::Options(options)) => Some(self.options(options, &look, cx)),
+                Some(Page::Card(card)) => Some(self.card(card, &look, cx)),
+                Some(Page::SignIn(state)) => Some(self.sign_in_page(state, &look, cx)),
+                Some(Page::Mentions) => Some(self.mentions_page(&look)),
+                None if self.layout().is_none() => Some(self.first_page(&look, cx)),
+                None => None,
+            },
         };
         let menu = self.key_menu(&look).map(|menu| {
             div().absolute().left_0().right_0().bottom(look.status_height * 2.0).flex().justify_center().child(menu)
         });
+        let labels = self.labels(&look);
         let page = page.map(|page| div().absolute().inset_0().p_4().flex().items_center().justify_center().child(page));
         div()
             .track_focus(&self.focus)
@@ -614,6 +678,7 @@ impl Render for App {
             .children(panes)
             .children(menu)
             .children(page)
+            .children(labels)
     }
 }
 

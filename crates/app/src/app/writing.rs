@@ -1,0 +1,171 @@
+//! Writing messages: completing emotes and names, answering somebody, and sending.
+
+use gpui::{Context, Div, ParentElement, SharedString, Styled, Window, div, img, px};
+
+use super::{App, Mode};
+use crate::look::Look;
+use crate::room::Images;
+
+/// Completions that show at once.
+const MOST: usize = 9;
+
+/// Something that the last word can become.
+pub struct Completion {
+    /// What is written.
+    pub text: SharedString,
+    /// The image that stands for it.
+    url: Option<SharedString>,
+    /// Where it comes from.
+    from: SharedString,
+}
+
+/// The sign at the start of the last word, and what follows it. `:` asks for emotes and `@` for names.
+fn asked_for(text: &str) -> Option<(char, &str)> {
+    let word = text.rsplit(char::is_whitespace).next()?;
+    let sign = word.chars().next().filter(|sign| matches!(sign, ':' | '@'))?;
+    let rest = &word[1..];
+    (!rest.is_empty()).then_some((sign, rest))
+}
+
+/// Orders names by where `wanted` stands in them, and leaves out those without it.
+fn fitting<'a>(names: impl Iterator<Item = &'a str>, wanted: &str) -> Vec<&'a str> {
+    let wanted = wanted.to_lowercase();
+    let mut found: Vec<(usize, usize, &str)> =
+        names.filter_map(|name| Some((name.to_lowercase().find(&wanted)?, name.len(), name))).collect();
+    found.sort_by_key(|(place, length, _)| (*place, *length));
+    found.dedup_by_key(|(_, _, name)| *name);
+    found.into_iter().map(|(_, _, name)| name).take(MOST).collect()
+}
+
+impl App {
+    /// What the last word of the message can become.
+    pub(super) fn completions(&self, cx: &gpui::App) -> Vec<Completion> {
+        let text = self.input.read(cx).value();
+        let Some(tab) = self.tabs.get(self.current).filter(|_| self.mode == Mode::Writing) else { return Vec::new() };
+        match asked_for(&text) {
+            Some((':', wanted)) => {
+                let sources = [Some(tab.name.clone()), None];
+                let emotes: Vec<_> = sources.iter().filter_map(|key| self.emotes.get(key)).flatten().collect();
+                let names = fitting(emotes.iter().map(|emote| emote.name.as_str()), wanted);
+                let found = names.iter().filter_map(|name| emotes.iter().find(|emote| emote.name == *name));
+                let completions = found.map(|emote| Completion {
+                    text: emote.name.clone().into(),
+                    url: Some(emote.url.clone().into()),
+                    from: emote.provider.label().into(),
+                });
+                completions.collect()
+            }
+            Some((_, wanted)) => {
+                let chatters = tab.room.read(cx).chatters();
+                let names = fitting(chatters.iter().map(AsRef::as_ref), wanted);
+                let completions = names.into_iter().map(|name| Completion {
+                    text: format!("@{name}").into(),
+                    url: None,
+                    from: "in chat".into(),
+                });
+                completions.collect()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Puts the picked completion in place of the last word. Returns whether there was one.
+    pub(super) fn complete(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let completions = self.completions(cx);
+        let Some(completion) = completions.get(self.picked.min(completions.len().saturating_sub(1))) else {
+            return false;
+        };
+        let text = self.input.read(cx).value();
+        let start = text.rfind(char::is_whitespace).map_or(0, |place| place + 1);
+        let text = format!("{}{} ", &text[..start], completion.text);
+        self.picked = 0;
+        self.input.update(cx, |input, cx| input.set_value(text, window, cx));
+        true
+    }
+
+    /// Fetches the images of the completions, which may be in no message yet.
+    pub(super) fn fetch_completions(&self, cx: &gpui::App) {
+        for url in self.completions(cx).iter().filter_map(|completion| completion.url.as_ref()) {
+            self.chat.fetch(url);
+        }
+    }
+
+    /// Sends what was written.
+    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().trim().to_owned();
+        let Some(tab) = self.tabs.get_mut(self.current).filter(|_| !text.is_empty()) else { return };
+        if self.account.is_none() {
+            return self.say("Sign in to write. The draft stays", cx);
+        }
+        match self.chat.send(&tab.name, &text, tab.answers.clone()) {
+            Ok(()) => {
+                tab.answers = None;
+                tab.draft = SharedString::default();
+                self.input.update(cx, |input, cx| input.set_value("", window, cx));
+                self.in_room(cx, crate::room::Room::follow);
+            }
+            Err(seconds) => {
+                self.say(format!("Not sent yet. Twitch would ignore you for an hour. Try again in {seconds} s"), cx)
+            }
+        }
+    }
+
+    /// The completions and the message that is answered, above the line for text.
+    pub(super) fn above_the_line(&self, look: &Look, cx: &gpui::App) -> Vec<Div> {
+        let mut parts = Vec::new();
+        let answers = self.tabs.get(self.current).and_then(|tab| tab.answers.as_ref());
+        if let Some(target) = answers.filter(|_| self.mode == Mode::Writing) {
+            let text = format!("Reply to {}: {}", target.name, target.body);
+            parts.push(div().px(look.padding).pt_1().text_color(look.dim).truncate().child(SharedString::from(text)));
+        }
+        let completions = self.completions(cx);
+        if completions.is_empty() {
+            return parts;
+        }
+        let images = cx.global::<Images>();
+        let picked = self.picked.min(completions.len() - 1);
+        let rows = completions.into_iter().enumerate().map(|(place, completion)| {
+            let image = completion.url.and_then(|url| images.0.get(&url).cloned());
+            let row = div()
+                .px(look.padding)
+                .flex()
+                .items_center()
+                .gap_2()
+                .children(image.map(|image| img(image).h(look.emote * 0.8)))
+                .child(completion.text)
+                .child(div().flex_1())
+                .child(div().text_color(look.dim).child(completion.from));
+            if place == picked { row.bg(look.picked) } else { row }
+        });
+        let list = div()
+            .py_1()
+            .border_t_1()
+            .border_color(look.line)
+            .bg(look.panel)
+            .text_color(look.text)
+            .children(rows.collect::<Vec<_>>())
+            .child(div().px(look.padding).pt(px(4.0)).text_color(look.faint).child("Tab takes it, Ctrl-n is the next"));
+        parts.push(list);
+        parts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_at_the_last_word_asks_for_completions() {
+        assert_eq!(asked_for("hello :pog"), Some((':', "pog")));
+        assert_eq!(asked_for("@night"), Some(('@', "night")));
+        for text in ["", "hello", "a:b", ":", "@night hello", "at 10:30"] {
+            assert_eq!(asked_for(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn what_starts_with_the_letters_comes_first() {
+        let names = ["widePog", "PogChamp", "Pog", "Kappa", "Pog"];
+        assert_eq!(fitting(names.into_iter(), "pog"), ["Pog", "PogChamp", "widePog"]);
+    }
+}

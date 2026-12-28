@@ -1,11 +1,12 @@
 //! Live channels on Twitch: which qualities they offer, and following one of them.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use player::access;
+use player::access::{self, PlaybackAuth};
 use player::adblock::{AdBlocker, AdStatus};
 use player::hls::{self, MediaPlaylist, Variant};
 use reqwest::blocking::Client;
@@ -26,6 +27,38 @@ const OVERLAP: f64 = 0.25;
 /// Seconds of a stream to start with. The picture is about this far behind the newest segment.
 const HEAD_START: f64 = 14.0;
 
+/// How long a session waits for the keyring, which the viewer may have to unlock first.
+const KEYRING_PATIENCE: Duration = Duration::from_secs(5);
+
+/// The token of the website, with which Twitch offers more than 1080p.
+#[derive(Default)]
+struct WebsiteToken {
+    token: Option<String>,
+    /// Whether the keyring still has to answer.
+    is_expected: bool,
+}
+
+static WEBSITE_TOKEN: Mutex<WebsiteToken> = Mutex::new(WebsiteToken { token: None, is_expected: false });
+static WEBSITE_TOKEN_ARRIVED: Condvar = Condvar::new();
+
+/// Lets new sessions wait a moment for the token of the website.
+pub fn expect_website_token() {
+    WEBSITE_TOKEN.lock().unwrap_or_else(PoisonError::into_inner).is_expected = true;
+}
+
+/// Lets new sessions use this token of the website, or none.
+pub fn use_website_token(token: Option<String>) {
+    *WEBSITE_TOKEN.lock().unwrap_or_else(PoisonError::into_inner) = WebsiteToken { token, is_expected: false };
+    WEBSITE_TOKEN_ARRIVED.notify_all();
+}
+
+fn website_token() -> Option<PlaybackAuth> {
+    let known = WEBSITE_TOKEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let waited = WEBSITE_TOKEN_ARRIVED.wait_timeout_while(known, KEYRING_PATIENCE, |known| known.is_expected);
+    let token = waited.unwrap_or_else(PoisonError::into_inner).0.token.clone()?;
+    Some(PlaybackAuth { client_id: access::WEB_CLIENT_ID.to_owned(), token })
+}
+
 /// A session that Twitch opened for one channel.
 pub struct Session {
     channel: String,
@@ -42,9 +75,10 @@ impl Session {
         let client = access::http_client();
         let parameters = access::usher_params();
         let device = access::random_device_id();
-        // As an embedded player, a clean copy is often there at once. PLAYER_TYPE=site asks as the website does.
-        let player = std::env::var("PLAYER_TYPE").unwrap_or_else(|_| "embed".to_owned());
-        let token = access::live_access_token(&client, &device, channel, &player, &[])?;
+        let account = website_token();
+        // As an embedded player, a clean copy is often there at once. Only the website gets more than 1080p.
+        let player = if account.is_some() { "site" } else { "embed" };
+        let token = access::live_access_token(&client, &device, channel, player, account.as_slice())?;
         let url = access::live_master_url(channel, &parameters, &token);
         let answer = client.get(&url).send()?;
         if !answer.status().is_success() {

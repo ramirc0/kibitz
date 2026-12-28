@@ -1,0 +1,134 @@
+//! Commands by their names, after `:`, and the answers to what pages ask for.
+
+use gpui::{Context, SharedString, Window};
+
+use super::{App, Ask, Mode};
+use crate::keys::Command;
+use crate::settings::{self, CLIENT, Settings, Value};
+
+/// Words of the command line that are no command of a key.
+const WORDS: [&str; 4] = ["open", "quit", "reload", "website-token"];
+
+/// Whether this can be the name of a channel on Twitch.
+pub fn is_channel(name: &str) -> bool {
+    let is_letter = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    (1..=25).contains(&name.len()) && name.bytes().all(is_letter)
+}
+
+/// The names of commands and options that contain what was typed. Those that start with it come first.
+pub fn matching_commands(typed: &str) -> Vec<SharedString> {
+    let typed = typed.trim_start().to_lowercase();
+    let names = Command::names().chain(WORDS).chain(settings::all().map(|setting| setting.path));
+    let mut found: Vec<&str> = names.filter(|name| name.contains(&typed) && *name != "nothing").collect();
+    found.sort_by_key(|name| (!name.starts_with(&typed), *name));
+    found.into_iter().map(Into::into).collect()
+}
+
+impl App {
+    /// Does what the command line says.
+    pub(super) fn obey(&mut self, line: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let line = line.trim().trim_start_matches(':').to_owned();
+        self.enter(Mode::Normal, window, cx);
+        let (first, rest) = line.split_once(' ').map_or((line.as_str(), ""), |(first, rest)| (first, rest.trim()));
+        match first {
+            "" => {}
+            "q" | "quit" => cx.quit(),
+            "reload" => {
+                self.setup.reload();
+                self.follow_settings(window, cx);
+            }
+            "open" | "o" | "e" if is_channel(rest) => self.go_to(&rest.to_lowercase(), window, cx),
+            "highlight" | "hide" | "mention" => self.add_filter(&line, cx),
+            "website-token" => self.use_website_token(rest, cx),
+            _ => match Settings::read(&line) {
+                Ok(chosen) => {
+                    if let Some(setting) = settings::all().find(|setting| setting.path == first) {
+                        self.choose(setting, chosen.chosen(setting).cloned(), window, cx);
+                    }
+                }
+                Err(mistake) if settings::all().any(|setting| setting.path == first) => self.say(mistake.problem, cx),
+                Err(_) => match Command::named(&line) {
+                    Some(command) => self.do_now(command, window, cx),
+                    None if matching_commands(first).first().is_some_and(|name| name.starts_with(first)) => {
+                        let name = matching_commands(first)[0].clone();
+                        match Command::named(&name) {
+                            Some(command) => self.do_now(command, window, cx),
+                            None => self.say(format!("{name} needs a value"), cx),
+                        }
+                    }
+                    None => self.say(format!("There is no command {first}"), cx),
+                },
+            },
+        }
+    }
+
+    /// Asks for a text on behalf of a page. `text` is what is there to change.
+    pub(super) fn ask(&mut self, ask: Ask, text: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = match &ask {
+            Ask::Setting(setting) => setting.name,
+            Ask::Filter => "highlight, mention or hide, then what it is about",
+            Ask::Note(_) => "What do you want to remember?",
+            Ask::Client => "Client ID",
+        };
+        let text = text.into();
+        self.enter(Mode::Asking, window, cx);
+        self.ask = Some(ask);
+        self.input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx);
+            input.set_value(text, window, cx);
+        });
+    }
+
+    /// Takes the answer to what a page asked for.
+    pub(super) fn answer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.trim();
+        let ask = self.ask.take();
+        self.enter(Mode::Normal, window, cx);
+        match ask {
+            Some(Ask::Setting(setting)) => {
+                let value = match setting.kind {
+                    _ if text.is_empty() => None,
+                    settings::Kind::Words(_) => Some(Value::Words(
+                        text.to_lowercase().split_whitespace().map(|word| word.to_owned().into()).collect(),
+                    )),
+                    _ => Some(Value::Text(text.to_owned().into())),
+                };
+                self.choose(setting, value, window, cx);
+            }
+            Some(Ask::Filter) if !text.is_empty() => self.add_filter(text, cx),
+            Some(Ask::Note(chatter)) => {
+                let notes = &mut self.memory.now.notes;
+                if text.is_empty() {
+                    notes.remove(&chatter)
+                } else {
+                    notes.insert(chatter, text.to_owned())
+                };
+            }
+            Some(Ask::Client) if !text.is_empty() => {
+                self.choose(&CLIENT, Some(Value::Text(text.to_owned().into())), window, cx);
+                self.start_to_sign_in(window, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_are_found_by_their_start_first() {
+        let found = matching_commands("rec");
+        assert_eq!(found[0], "record");
+        assert!(found.iter().any(|name| name == "always-record"));
+        assert!(matching_commands("video.d").iter().any(|name| name == "video.delay"));
+    }
+
+    #[test]
+    fn a_channel_has_few_kinds_of_letters() {
+        assert!(is_channel("night_ferry42"));
+        assert!(!is_channel("") && !is_channel("a b") && !is_channel("ä") && !is_channel(&"a".repeat(26)));
+    }
+}

@@ -10,6 +10,7 @@ use gpui::{
     Styled, Window, canvas, div, point, px, relative,
 };
 
+use super::labels::{Clickable, Target, clickable};
 use super::panes::screen;
 use super::{App, Tab};
 use crate::icons::icon;
@@ -33,6 +34,8 @@ pub type Area = Rc<Cell<Bounds<Pixels>>>;
 /// Where the parts were drawn that the mouse can grab.
 #[derive(Default)]
 pub struct Areas {
+    /// What can be clicked, for the labels.
+    pub clickable: Clickable,
     pub picture: Area,
     timeline: Area,
     volume: Area,
@@ -152,6 +155,8 @@ impl App {
             .p_1()
             .cursor_pointer()
             .hover(|button| button.bg(look.over_text.opacity(0.15)))
+            .relative()
+            .child(clickable(&self.areas.clickable, Target::Command(does.clone())))
             .child(icon(name).text_color(color))
             .children(hint)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

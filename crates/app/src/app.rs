@@ -1,8 +1,15 @@
 //! The window: which channels are open, which one is watched, and what is going on in them.
 
+mod card;
+mod command_line;
 mod commands;
+mod first_page;
+pub mod labels;
+mod options;
 mod panes;
 mod player;
+mod sign_in;
+mod writing;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -12,36 +19,53 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
-use gpui::{AppContext, Context, Entity, FocusHandle, Pixels, SharedString, Window};
+use gpui::{AppContext, Context, Entity, FocusHandle, Pixels, SharedString, Size, Window, WindowAppearance, px};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::theme::Theme;
-use recorder::{Library, Rules};
+use recorder::{Library, Rules, WhenFull};
+use twitch::chat::ReplyTarget;
+use twitch::emotes::Emote;
 
-use crate::channel::{Channel, DELAY, EndOnDrop, PastFolder, Screen, Stream, is_outdated};
+use crate::channel::{Channel, EndOnDrop, PastFolder, SHORT_DELAY, Screen, Stream, is_outdated};
 use crate::chat::{Chat, Event, Line};
+use crate::filter::Verdict;
 use crate::info::Info;
 use crate::layout::Layout;
+use crate::look::Look;
 use crate::measure::Measurements;
+use crate::memory::Memory;
 use crate::moment::Moment;
 use crate::picture::Picture;
 use crate::record::record;
-use crate::room::{Images, Room};
+use crate::room::{Click, Images, Room, kept_messages};
 use crate::script::warm_up;
-use crate::setup::{Setup, cache_folder};
+use crate::settings::{
+    self, DELAY, FLOOR, HISTORY, LIMIT, LOOK, NIGHT_LOOK, NONE, PALETTE, REMEMBER_TABS, REWIND, SHARED_LIMIT,
+    SHARPEN_AFTER, SMALL_LAYOUT, Setting, TALL_LAYOUT, VERY_WIDE_LAYOUT, VOLUME, WARM, WHEN_FULL, WIDE_LAYOUT,
+};
+use crate::setup::{Setup, cache_folder, expanded};
 use crate::sound::Sound;
+use card::Card;
+use labels::Labels;
+use options::Options;
 use player::{Areas, Floating, Held};
-
-/// Seconds on a channel after which its best quality is worth the download.
-const STAY: f64 = 0.3;
+use sign_in::{Account, SignIn};
 
 /// Time between two looks at chat. Busy channels bring several messages in it, and they are drawn together.
 const CHAT_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Messages per second that a channel may add to the chat of all channels.
-const SHARE: u32 = 2;
-
 /// How often emotes without a message are dropped.
 const TIDY_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Time between two looks at whether something is to be written down.
+const REMEMBER_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The width in pixels below which a window counts as small.
+const SMALL: f32 = 800.0;
+
+/// From this many times as wide as tall on, a window counts as very wide.
+const VERY_WIDE: f32 = 2.4;
+
 /// How long a note stays, and how long names show after changing channels.
 const BRIEF: Duration = Duration::from_millis(2500);
 
@@ -52,16 +76,16 @@ type Change = Box<dyn FnOnce(&mut Room)>;
 pub struct Start {
     /// Channels to open.
     pub channels: Vec<String>,
-    /// The name of a layout. Without one, a page asks.
+    /// The name of a layout. Without one, the settings decide.
     pub layout: Option<SharedString>,
-    /// The name of a look. Without one, the page that asks uses the first one.
+    /// The name of a look. Without one, the settings decide.
     pub look: Option<SharedString>,
-    /// Words that mark a message as a mention.
-    pub highlights: Vec<String>,
     /// The folder for recordings.
     pub recordings: Option<PathBuf>,
     /// Whether it starts without sound.
     pub is_muted: bool,
+    /// What it remembers from last time.
+    pub memory: Memory,
 }
 
 /// What keys do at the moment.
@@ -75,6 +99,48 @@ enum Mode {
     Searching,
     /// They write the name of a channel.
     Picking,
+    /// They write a command.
+    Commanding,
+    /// They write what a page asked for.
+    Asking,
+}
+
+/// What a page asked for.
+#[derive(Clone)]
+enum Ask {
+    /// The value of an option.
+    Setting(&'static Setting),
+    /// A rule for messages.
+    Filter,
+    /// A note about the account with this number.
+    Note(String),
+    /// The number under which Twitch knows this app.
+    Client,
+}
+
+/// What lies over everything.
+enum Page {
+    /// All keys.
+    Help,
+    /// All options.
+    Options(Options),
+    /// A chatter.
+    Card(Box<Card>),
+    /// The messages that mention the viewer.
+    Mentions,
+    /// Signing in.
+    SignIn(SignIn),
+}
+
+/// A chat on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChatPane {
+    /// That of the current channel, or of all channels where they share one.
+    Current,
+    /// That of the channel before.
+    Last,
+    /// The messages that mention the viewer.
+    Mentions,
 }
 
 /// An open channel, and its screen while it is visible.
@@ -85,9 +151,15 @@ struct Tab {
     screen: Option<Screen>,
     /// The last picture that was shown.
     picture: Option<Picture>,
+    /// When the viewer was here last.
+    visited: Instant,
+    /// Who may write here, in words. Nothing if everybody may.
+    limits: Option<SharedString>,
     room: Entity<Room>,
     /// The stream that is recorded. A recording goes on when a channel comes back.
     recording: Option<(Arc<Stream>, EndOnDrop)>,
+    /// The message that the draft answers.
+    answers: Option<ReplyTarget>,
     /// What was typed and not sent.
     draft: SharedString,
     /// Mentions since the viewer was here.
@@ -101,8 +173,10 @@ struct Tab {
 /// Everything in the window.
 pub struct App {
     setup: Setup,
+    /// The layout that the command line named. It wins over the settings.
     layout: Option<SharedString>,
-    look: SharedString,
+    /// The look that the command line named.
+    look: Option<SharedString>,
     tabs: Vec<Tab>,
     current: usize,
     previous: Option<SharedString>,
@@ -118,7 +192,6 @@ pub struct App {
     everyone: Entity<Room>,
     /// Messages that mention the viewer.
     mentions: Entity<Room>,
-    highlights: Vec<String>,
     mode: Mode,
     typed: Vec<String>,
     /// When the last key was typed.
@@ -131,12 +204,24 @@ pub struct App {
     brief_until: Option<Instant>,
     shows_chat: bool,
     shows_stats: bool,
-    shows_help: bool,
+    page: Option<Page>,
+    ask: Option<Ask>,
+    /// The labels on what can be clicked, while they show.
+    labels: Option<Labels>,
+    /// Where the stretch of video begins that the viewer picks.
+    picked_from: Option<Moment>,
+    /// The chat that keys act on, where several show.
+    focused: ChatPane,
+    account: Option<Account>,
+    /// The channels that the viewer follows and that are live.
+    followed: Vec<(String, Info)>,
+    own_emotes: Vec<Emote>,
+    memory: Memory,
     shows_list: bool,
-    is_tall: bool,
+    size: Size<Pixels>,
     is_fullscreen: bool,
-    /// Seconds between the newest segment and the picture.
-    delay: f64,
+    /// Whether the picture is only a few seconds behind for now.
+    has_short_delay: bool,
     past: Arc<PastFolder>,
     /// The channel that shows small over the picture.
     second: Option<SharedString>,
@@ -150,6 +235,8 @@ pub struct App {
     refresh: Refresh,
     focus: FocusHandle,
     chat: Chat,
+    /// The emotes of each channel, and those that work everywhere.
+    emotes: HashMap<Option<SharedString>, Vec<Emote>>,
     library: Option<Arc<Library>>,
     sound: Option<Sound>,
     volume: f32,
@@ -180,27 +267,32 @@ impl Refresh {
 impl App {
     /// Opens the channels and watches the first one.
     pub fn open(setup: Setup, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Result<Self> {
-        let look = start.look.or_else(|| setup.looks.first().map(|(name, _)| name.clone())).context("no looks")?;
-        if let Some(name) = &start.layout {
-            setup.layouts.iter().find(|(known, _)| known == name).with_context(|| format!("no layout {name}"))?;
-        }
+        let has_name = |name: &Option<SharedString>, known: Vec<&SharedString>| match name {
+            Some(name) => known.contains(&name).then_some(()).with_context(|| format!("no {name}")),
+            None => Ok(()),
+        };
+        has_name(&start.layout, setup.layouts.iter().map(|(name, _)| name).collect()).context("layouts")?;
+        has_name(&start.look, setup.looks.iter().map(|(name, _)| name).collect()).context("looks")?;
+        cx.set_global(setup.settings.clone());
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(&input, window, Self::hear_input).detach();
-        let (chat, events) = Chat::open()?;
+        let (chat, events) = Chat::open(setup.settings.is_on(&HISTORY))?;
         Self::follow_chat(events, cx);
         Self::follow_files(setup.changes()?, window, cx);
         Self::tidy_emotes(window, cx);
-        let past = Arc::new(PastFolder::open(&cache_folder(), Rules::default().floor)?);
-        let library = start.recordings.map(|folder| Library::open(&folder, Rules::default())).transpose()?;
-        let volume = 0.5;
+        let rules = rules(&setup.settings);
+        let past = PastFolder::open(&cache_folder(), rules.floor, setup.settings.amount(&REWIND) * 60.0)?;
+        let past = Arc::new(past);
+        let library = start.recordings.map(|folder| Library::open(&folder, rules)).transpose()?;
+        let volume = setup.settings.amount(&VOLUME) as f32 / 100.0;
         let sound = Sound::open(if start.is_muted { 0.0 } else { volume });
         let now = Instant::now();
         let mut app = Self {
             setup,
             layout: start.layout,
-            look: look.clone(),
+            look: start.look,
             tabs: Vec::new(),
             current: 0,
             previous: None,
@@ -208,9 +300,8 @@ impl App {
             closed: Vec::new(),
             since: now,
             last: None,
-            everyone: cx.new(|_| Room::new()),
-            mentions: cx.new(|_| Room::new()),
-            highlights: start.highlights.iter().map(|word| word.to_lowercase()).collect(),
+            everyone: Self::new_room(cx),
+            mentions: Self::new_room(cx),
             mode: Mode::Normal,
             typed: Vec::new(),
             typed_at: now,
@@ -220,11 +311,19 @@ impl App {
             brief_until: Some(now + BRIEF),
             shows_chat: true,
             shows_stats: false,
-            shows_help: false,
+            page: None,
+            ask: None,
+            labels: None,
+            picked_from: None,
+            focused: ChatPane::Current,
+            account: None,
+            followed: Vec::new(),
+            own_emotes: Vec::new(),
+            memory: start.memory,
             shows_list: true,
-            is_tall: false,
+            size: window.viewport_size(),
             is_fullscreen: false,
-            delay: DELAY,
+            has_short_delay: false,
             past,
             second: None,
             floating: Floating::default(),
@@ -236,17 +335,70 @@ impl App {
             refresh: Refresh { last: now, seconds: 1.0 / 60.0 },
             focus,
             chat,
+            emotes: HashMap::new(),
             library,
             sound: sound.inspect_err(|error| log::warn!("no sound: {error:#}")).ok(),
             volume,
             is_muted: start.is_muted,
             measurements: Measurements::default(),
         };
-        app.wear(&look, window, cx).context("no such look")?;
-        for name in &start.channels {
-            app.open_channel(name, cx);
-        }
+        cx.observe_window_appearance(window, |app, window, cx| app.wear(window, cx)).detach();
+        app.wear(window, cx);
+        app.open_first_channels(&start.channels, cx);
+        app.use_keyring(cx);
+        app.ask_for_channel(window, cx);
+        Self::remember_tabs(cx);
         Ok(app)
+    }
+
+    /// Opens the channels that the command line names, or else those of last time.
+    fn open_first_channels(&mut self, channels: &[String], cx: &mut Context<Self>) {
+        let last = self.memory.now.clone();
+        let comes_back = channels.is_empty() && self.setup.settings.is_on(&REMEMBER_TABS);
+        for name in if comes_back { &last.tabs } else { channels } {
+            self.open_channel(name, cx);
+        }
+        let watched = self.tabs.iter().position(|tab| comes_back && Some(&*tab.name) == last.current.as_deref());
+        self.current = watched.unwrap_or(0);
+        self.choose_warm();
+    }
+
+    /// Writes down which channels are open, again and again.
+    fn remember_tabs(cx: &mut Context<Self>) {
+        cx.spawn(async move |app, cx| {
+            let mut has_failed = false;
+            loop {
+                cx.background_executor().timer(REMEMBER_INTERVAL).await;
+                let saved = app.update(cx, |app, _| {
+                    let now = &mut app.memory.now;
+                    now.tabs = app.tabs.iter().map(|tab| tab.name.to_string()).collect();
+                    now.current = app.tabs.get(app.current).map(|tab| tab.name.to_string());
+                    app.memory.save()
+                });
+                match saved {
+                    Ok(Err(error)) if !has_failed => {
+                        has_failed = true;
+                        log::warn!("the open channels are not written down: {error}");
+                    }
+                    Ok(_) => {}
+                    Err(_) => return,
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// An empty room. A click on a name in it opens the card of that chatter.
+    fn new_room(cx: &mut Context<Self>) -> Entity<Room> {
+        let room = cx.new(|_| Room::new());
+        cx.subscribe(&room, |app, room, event: &Click, cx| match event {
+            Click::Chatter => {
+                let line = room.read(cx).picked().cloned();
+                app.show_card(line, cx);
+            }
+        })
+        .detach();
+        room
     }
 
     /// Opens one more channel at the end.
@@ -262,14 +414,35 @@ impl App {
             info: None,
             screen: None,
             picture: None,
-            room: cx.new(|_| Room::new()),
+            visited: Instant::now(),
+            limits: None,
+            room: Self::new_room(cx),
             recording: None,
+            answers: None,
             draft: SharedString::default(),
             mentions: 0,
             shared: (Instant::now(), 0),
             marks: BTreeMap::new(),
         };
         self.tabs.insert(place.min(self.tabs.len()), tab);
+        self.choose_warm();
+    }
+
+    /// Keeps the channels warm that show or are recorded, and as many of the last ones as the viewer wants.
+    fn choose_warm(&mut self) {
+        let watched = self.watched();
+        let most = self.setup.settings.amount(&WARM) as usize;
+        let mut others: Vec<usize> = (0..self.tabs.len())
+            .filter(|place| {
+                let tab = &self.tabs[*place];
+                *place != watched && Some(&tab.name) != self.second.as_ref() && tab.recording.is_none()
+            })
+            .collect();
+        others.sort_by_key(|place| std::cmp::Reverse(self.tabs[*place].visited));
+        let cold: Vec<usize> = others.into_iter().skip(most).collect();
+        for (place, tab) in self.tabs.iter().enumerate() {
+            tab.channel.stay_warm(!cold.contains(&place));
+        }
     }
 
     /// Starts or stops the recording of a channel. Returns whether it records now.
@@ -279,34 +452,140 @@ impl App {
             (None, Some(stream), Some(library)) => Some((stream.clone(), record(stream, name, library))),
             _ => None,
         };
-        tab.recording.is_some()
+        let is_recording = tab.recording.is_some();
+        self.choose_warm();
+        is_recording
     }
 
-    /// Changes to a look. Returns nothing if there is none with this name.
-    fn wear(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<()> {
-        let look = self.setup.looks.iter().find(|(known, _)| known == name).map(|(_, look)| look.clone())?;
+    /// The look that the settings name, for this time of day.
+    fn chosen_look(&self, window: &Window) -> Look {
+        let settings = &self.setup.settings;
+        let is_dark = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
+        let name = self.look.clone().unwrap_or_else(|| match settings.text(&NIGHT_LOOK) {
+            night if is_dark && night != "the same" => night,
+            _ => settings.text(&LOOK),
+        });
+        let looks = &self.setup.looks;
+        let look = looks.iter().find(|(known, _)| *known == name).unwrap_or(&looks[0]).1.clone();
+        let palette = settings.text(&PALETTE);
+        if palette == NONE {
+            return look.changed_by(settings);
+        }
+        let painted = std::fs::read_to_string(expanded(&palette)).map_err(|error| error.to_string());
+        match painted.and_then(|scheme| look.clone().painted(&scheme).map_err(str::to_owned)) {
+            Ok(painted) => painted.changed_by(settings),
+            Err(problem) => {
+                log::warn!("{palette}: {problem}");
+                look.changed_by(settings)
+            }
+        }
+    }
+
+    /// Draws everything as the settings say.
+    fn wear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let look = self.chosen_look(window);
         warm_up([&look.font, &look.name_font], look.size, window);
         let theme = Theme::global_mut(cx);
         theme.colors.foreground = look.text;
         theme.colors.muted_foreground = look.faint;
         theme.colors.caret = look.current;
         theme.colors.selection = look.current.opacity(0.3);
+        theme.colors.popover = look.panel;
+        theme.colors.popover_foreground = look.text;
+        theme.colors.border = look.line;
         theme.font_family = look.font.family.clone();
-        self.look = name.to_owned().into();
         cx.set_global(look);
-        for room in self.tabs.iter().map(|tab| &tab.room).chain([&self.everyone, &self.mentions]) {
+        for room in self.rooms() {
             room.update(cx, |room, cx| room.measure_again(cx));
         }
         cx.notify();
-        Some(())
     }
 
+    fn rooms(&self) -> impl Iterator<Item = &Entity<Room>> {
+        self.tabs.iter().map(|tab| &tab.room).chain([&self.everyone, &self.mentions])
+    }
+
+    /// Changes an option, writes it down and lets it count at once.
+    fn choose(
+        &mut self,
+        setting: &Setting,
+        value: Option<settings::Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(line) = self.setup.choose(setting, value) {
+            self.say(format!("Until the app ends. The file cannot be written, its line is {line}"), cx);
+        }
+        self.follow_settings(window, cx);
+    }
+
+    /// Lets the settings count that the files hold now.
+    fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.set_global(self.setup.settings.clone());
+        self.chat.want_past(self.setup.settings.is_on(&HISTORY));
+        self.choose_warm();
+        let delay = self.delay();
+        self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.stay_behind(delay));
+        self.judge_again(cx);
+        self.wear(window, cx);
+    }
+
+    /// Asks the rules again about every message.
+    fn judge_again(&self, cx: &mut Context<Self>) {
+        let filters = &self.setup.filters;
+        for room in self.rooms() {
+            let tab = self.tabs.iter().find(|tab| tab.room == *room);
+            room.update(cx, |room, _| {
+                room.judge(|line| {
+                    let channel = line.origin.as_ref().or(tab.map(|tab| &tab.name));
+                    filters.verdict(line, channel.map_or("", |name| name), self.own_name())
+                });
+            });
+        }
+    }
+
+    /// The name of the viewer on Twitch, in small letters.
+    fn own_name(&self) -> Option<&str> {
+        self.account.as_ref().map(|account| account.login.as_str())
+    }
+
+    /// Seconds between the newest segment and the picture.
+    fn delay(&self) -> f64 {
+        if self.has_short_delay { SHORT_DELAY } else { self.setup.settings.amount(&DELAY) }
+    }
+
+    fn is_tall(&self) -> bool {
+        self.size.height > self.size.width
+    }
+
+    /// The option that names the layout for a window of this shape.
+    fn layout_setting(&self) -> &'static Setting {
+        let settings = &self.setup.settings;
+        let is_set = |setting| settings.text(setting) != "the same";
+        if self.size.width < px(SMALL) && is_set(&SMALL_LAYOUT) {
+            &SMALL_LAYOUT
+        } else if self.is_tall() && is_set(&TALL_LAYOUT) {
+            &TALL_LAYOUT
+        } else if self.size.width / self.size.height.max(px(1.0)) >= VERY_WIDE && is_set(&VERY_WIDE_LAYOUT) {
+            &VERY_WIDE_LAYOUT
+        } else {
+            &WIDE_LAYOUT
+        }
+    }
+
+    /// The layout that counts now. Nothing while the viewer has not chosen any.
     fn layout(&self) -> Option<&Layout> {
-        let name = self.layout.as_ref()?;
+        let settings = &self.setup.settings;
+        let name = match &self.layout {
+            Some(name) => name.clone(),
+            None if settings.text(&WIDE_LAYOUT) == NONE => return None,
+            None => settings.text(self.layout_setting()),
+        };
         if self.is_fullscreen {
             return Some(&self.setup.fullscreen);
         }
-        self.setup.layouts.iter().find(|(known, _)| known == name).map(|(_, layout)| layout)
+        let layouts = &self.setup.layouts;
+        layouts.iter().find(|(known, _)| *known == name).or(layouts.first()).map(|(_, layout)| layout)
     }
 
     /// The place of the channel whose picture shows.
@@ -356,8 +635,7 @@ impl App {
 
     fn drop_unused_emotes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut images = std::mem::take(cx.global_mut::<Images>());
-        let rooms = self.tabs.iter().map(|tab| &tab.room).chain([&self.everyone, &self.mentions]);
-        let unused = images.take_unused(rooms.map(|room| room.read(cx)));
+        let unused = images.take_unused(self.rooms().map(|room| room.read(cx)));
         cx.set_global(images);
         for (url, image) in unused {
             self.chat.forget(&url);
@@ -378,9 +656,7 @@ impl App {
                 let result = app.update_in(cx, |app, window, cx| {
                     app.setup.reload();
                     log::debug!("read the files again, mistakes: {:?}", app.setup.mistakes);
-                    let look = app.look.clone();
-                    app.wear(&look, window, cx);
-                    cx.notify();
+                    app.follow_settings(window, cx);
                 });
                 if result.is_err() {
                     return;
@@ -393,11 +669,59 @@ impl App {
     /// Hands what happened in chat to its rooms.
     pub fn hear(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
         let mut changes: HashMap<String, Vec<Change>> = HashMap::new();
+        let kept = kept_messages(cx);
         for event in events {
             let (channel, change): (_, Change) = match event {
-                Event::Message(channel, line) => {
-                    self.pass_on(&channel, &line, cx);
-                    (channel, Box::new(|room| room.add(line)))
+                Event::Message(channel, mut line) => {
+                    line.verdict = self.setup.filters.verdict(&line, &channel, self.own_name());
+                    if line.verdict != Verdict::Hide {
+                        self.pass_on(&channel, &line, cx);
+                    }
+                    (channel, Box::new(move |room| room.add(line, kept)))
+                }
+                Event::Past(channel, mut past) => {
+                    for line in &mut past {
+                        line.verdict = self.setup.filters.verdict(line, &channel, self.own_name());
+                    }
+                    (channel, Box::new(move |room| room.add_past(past)))
+                }
+                Event::Limits(channel, limits) => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.name == channel) {
+                        tab.limits = limits;
+                    }
+                    continue;
+                }
+                Event::Emotes(channel, emotes) => {
+                    self.emotes.insert(channel.map(Into::into), emotes);
+                    continue;
+                }
+                Event::Person(login, person) => {
+                    self.hear_about(&login, person, cx);
+                    continue;
+                }
+                Event::Code(code) => {
+                    self.hear_code(code, cx);
+                    continue;
+                }
+                Event::SignedIn(token) => {
+                    self.hear_signed_in(token, cx);
+                    continue;
+                }
+                Event::NotSignedIn(problem) => {
+                    self.hear_not_signed_in(problem, cx);
+                    continue;
+                }
+                Event::OwnEmotes(emotes) => {
+                    self.own_emotes = emotes;
+                    continue;
+                }
+                Event::Followed(live) => {
+                    self.followed = live;
+                    continue;
+                }
+                Event::Note(note) => {
+                    self.say(note, cx);
+                    continue;
                 }
                 Event::Removed(channel, id) => (channel, Box::new(move |room| room.remove(|line| line.id == id))),
                 Event::Cleared(channel, chatter) => (
@@ -413,7 +737,7 @@ impl App {
                     }
                     continue;
                 }
-                Event::Emote(url, image) => {
+                Event::Image(url, image) => {
                     cx.global_mut::<Images>().0.insert(url, image);
                     let rooms = [&self.everyone, &self.mentions];
                     for room in rooms.into_iter().chain(self.tabs.get(self.current).map(|tab| &tab.room)) {
@@ -439,33 +763,33 @@ impl App {
         let milliseconds = |moment: Moment| moment.0 / 1000;
         for tab in &self.tabs {
             let shown = tab.screen.as_ref().map(Screen::moment);
-            let until = shown.or_else(|| tab.channel.stream()?.live(self.delay)).map(milliseconds);
+            let until = shown.or_else(|| tab.channel.stream()?.live(self.delay())).map(milliseconds);
             show_until(&tab.room, until, cx);
         }
         let watched = self.tabs.get(self.watched());
         let is_live = watched.and_then(|tab| tab.channel.stream()).is_some();
-        let until = is_live.then(|| chrono::Utc::now().timestamp_millis() - (self.delay * 1e3) as i64);
+        let until = is_live.then(|| chrono::Utc::now().timestamp_millis() - (self.delay() * 1e3) as i64);
         show_until(&self.everyone, until, cx);
     }
 
     /// Adds a message to the rooms that several channels share.
     fn pass_on(&mut self, channel: &str, line: &Line, cx: &mut Context<Self>) {
         let Some(place) = self.tabs.iter().position(|tab| tab.name == channel) else { return };
-        let text = line.text.to_lowercase();
-        let is_mention = self.highlights.iter().any(|word| text.contains(word));
+        let is_mention = line.verdict == Verdict::Mention;
+        let (kept, share) = (kept_messages(cx), self.setup.settings.amount(&SHARED_LIMIT) as u32);
         let (is_current, now) = (place == self.current, Instant::now());
         let tab = &mut self.tabs[place];
         if now - tab.shared.0 >= Duration::from_secs(1) {
             tab.shared = (now, 0);
         }
         tab.shared.1 += 1;
-        let has_room = tab.shared.1 <= SHARE;
+        let has_room = tab.shared.1 <= share;
         tab.mentions += usize::from(is_mention && !is_current);
         let origin = Some(tab.name.clone());
         for (room, _) in [(&self.everyone, has_room), (&self.mentions, is_mention)].into_iter().filter(|(_, is)| *is) {
             let line = Line { origin: origin.clone(), ..line.clone() };
             room.update(cx, |room, cx| {
-                room.add(line);
+                room.add(line, kept);
                 cx.notify();
             });
         }
@@ -477,8 +801,7 @@ impl App {
             let now = Instant::now();
             app.update(cx, |app, cx| {
                 app.refresh.tick(now);
-                let size = window.viewport_size();
-                app.is_tall = size.height > size.width;
+                app.size = window.viewport_size();
                 app.is_fullscreen = window.is_fullscreen();
                 app.open_screens(now);
                 let is_over = app.note.take_if(|(_, end)| *end < now).is_some()
@@ -496,7 +819,8 @@ impl App {
 
     /// Opens the screens of visible channels, closes the others, and sharpens the one that is watched.
     fn open_screens(&mut self, now: Instant) {
-        let shows_all = self.layout().is_some_and(|layout| layout.shows_all_pictures(self.is_tall));
+        let shows_all = self.layout().is_some_and(|layout| layout.shows_all_pictures(self.is_tall()));
+        let delay = self.delay();
         let watched = self.watched();
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             if let (Some((used, _)), Some(library)) = (&tab.recording, &self.library)
@@ -512,7 +836,7 @@ impl App {
             } else {
                 let live = tab.channel.stream();
                 if is_outdated(tab.screen.as_ref().map(Screen::stream), live.as_ref())
-                    && let Some(screen) = live.and_then(|stream| Screen::open(stream, self.delay))
+                    && let Some(screen) = live.and_then(|stream| Screen::open(stream, delay))
                 {
                     tab.screen = Some(screen);
                 }
@@ -522,7 +846,7 @@ impl App {
         if let Some(sound) = &self.sound {
             sound.follow(screen.as_ref().map(|screen| screen.sound()));
         }
-        if (now - self.since).as_secs_f64() > STAY
+        if (now - self.since).as_secs_f64() * 1e3 > self.setup.settings.amount(&SHARPEN_AFTER)
             && let Some(screen) = screen
         {
             screen.sharpen();
@@ -577,8 +901,13 @@ impl App {
         match (event, self.mode) {
             // The viewer clicked on the line for messages.
             (InputEvent::Focus, Mode::Normal) => self.enter(Mode::Writing, window, cx),
-            (InputEvent::PressEnter { .. }, Mode::Writing) => {
-                self.say("Not sent. This prototype cannot sign in, so the draft stays.", cx);
+            (InputEvent::PressEnter { .. }, Mode::Writing) => self.send(window, cx),
+            (InputEvent::PressEnter { .. }, Mode::Commanding) => self.obey(&text, window, cx),
+            (InputEvent::PressEnter { .. }, Mode::Asking) => self.answer(&text, window, cx),
+            (InputEvent::Change, Mode::Writing | Mode::Commanding) => {
+                self.picked = 0;
+                self.fetch_completions(cx);
+                cx.notify();
             }
             (InputEvent::PressEnter { .. }, Mode::Searching) => self.enter(Mode::Normal, window, cx),
             (InputEvent::PressEnter { .. }, Mode::Picking) => self.go_to_picked(window, cx),
@@ -601,4 +930,14 @@ fn show_until(room: &Entity<Room>, until: Option<i64>, cx: &mut Context<App>) {
             cx.notify();
         }
     });
+}
+
+/// How much room recordings may take, as the settings say.
+fn rules(settings: &settings::Settings) -> Rules {
+    let gigabytes = |setting| (settings.amount(setting) * 1e9) as u64;
+    let when_full = match settings.text(&WHEN_FULL).as_ref() {
+        "delete the oldest" => WhenFull::DeleteOldest,
+        _ => WhenFull::Stop,
+    };
+    Rules { limit: gigabytes(&LIMIT), floor: gigabytes(&FLOOR), when_full, ..Rules::default() }
 }

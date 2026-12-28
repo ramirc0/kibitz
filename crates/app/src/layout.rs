@@ -178,7 +178,7 @@ mod tests {
     fn every_layout_that_ships_can_be_read() {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/files/layouts");
         let files: Vec<_> = std::fs::read_dir(folder).expect("a folder").flatten().collect();
-        assert_eq!(files.len(), 7);
+        assert_eq!(files.len(), 8);
         for file in files {
             let text = std::fs::read_to_string(file.path()).expect("a file");
             let layout = Layout::read(&text).unwrap_or_else(|mistake| panic!("{:?}, {mistake}", file.path()));

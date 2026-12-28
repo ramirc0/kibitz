@@ -1,21 +1,64 @@
 //! The folder with the files that shape the app. A saved file counts at once.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::{env, fs, thread};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{FontFallbacks, SharedString};
 use notify::{RecursiveMode, Watcher};
 
 use crate::file::Mistake;
+use crate::filter::{self, Filters, USUAL};
 use crate::keys::Keys;
 use crate::layout::Layout;
 use crate::look::Look;
+use crate::settings::{self, KEY_SET, Setting, Settings, Value};
+
+/// The layouts that ship, by name.
+const LAYOUTS: [(&str, &str); 8] = [
+    ("cinema", include_str!("../files/layouts/cinema.kdl")),
+    ("desk", include_str!("../files/layouts/desk.kdl")),
+    ("film", include_str!("../files/layouts/film.kdl")),
+    ("rail", include_str!("../files/layouts/rail.kdl")),
+    ("stack", include_str!("../files/layouts/stack.kdl")),
+    ("strip", include_str!("../files/layouts/strip.kdl")),
+    ("tile", include_str!("../files/layouts/tile.kdl")),
+    ("wall", include_str!("../files/layouts/wall.kdl")),
+];
+
+/// The looks that ship, by name.
+const LOOKS: [(&str, &str); 4] = [
+    ("paper", include_str!("../files/looks/paper.kdl")),
+    ("quiet", include_str!("../files/looks/quiet.kdl")),
+    ("roomy", include_str!("../files/looks/roomy.kdl")),
+    ("terminal", include_str!("../files/looks/terminal.kdl")),
+];
+
+/// The layout of a window that fills the screen.
+const FULLSCREEN: &str = include_str!("../files/fullscreen.kdl");
+
+/// The name of the file with the choices of the viewer.
+const SETTINGS: &str = "settings.kdl";
+
+/// The name of the file with the rules for messages.
+const FILTERS: &str = "filters.kdl";
 
 /// The folder for files that can be deleted at any time.
 pub fn cache_folder() -> PathBuf {
     system_folder("XDG_CACHE_HOME", if cfg!(target_os = "macos") { "Library/Caches" } else { ".cache" })
+}
+
+/// The folder for what the app remembers by itself, such as the tabs of last time.
+pub fn state_folder() -> PathBuf {
+    let usual = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/state" };
+    system_folder("XDG_STATE_HOME", usual)
+}
+
+/// The folder for the files of the viewer.
+pub fn config_folder() -> PathBuf {
+    system_folder("XDG_CONFIG_HOME", ".config")
 }
 
 /// The folder of this app inside the one that `variable` names, or else inside `usual` in the home folder.
@@ -24,10 +67,19 @@ fn system_folder(variable: &str, usual: &str) -> PathBuf {
     set.unwrap_or_else(|| env::home_dir().unwrap_or_default().join(usual)).join(env!("CARGO_PKG_NAME"))
 }
 
-/// The layouts, looks and keys.
+/// The path that `~/` begins in the home folder.
+pub fn expanded(path: &str) -> PathBuf {
+    match path.strip_prefix("~/") {
+        Some(rest) => env::home_dir().unwrap_or_default().join(rest),
+        None => path.into(),
+    }
+}
+
+/// The layouts, looks, keys and choices. What ships is part of the program, and the files of the viewer win over it.
 #[derive(Clone)]
 pub struct Setup {
-    folder: PathBuf,
+    /// Where the files of the viewer are.
+    pub folder: PathBuf,
     fallbacks: FontFallbacks,
     /// Layouts by the name of their file.
     pub layouts: Vec<(SharedString, Layout)>,
@@ -37,6 +89,12 @@ pub struct Setup {
     pub fullscreen: Layout,
     /// The keys.
     pub keys: Keys,
+    /// Keys that the viewer changed.
+    own_keys: Keys,
+    /// What the viewer chose.
+    pub settings: Settings,
+    /// The rules for messages.
+    pub filters: Filters,
     /// What is wrong with files. What they said before still counts.
     pub mistakes: Vec<SharedString>,
 }
@@ -44,11 +102,20 @@ pub struct Setup {
 impl Setup {
     /// Reads the files in `folder`. Characters that a font lacks come from `fallbacks`.
     pub fn open(folder: &Path, fallbacks: FontFallbacks) -> Result<Self> {
-        let folder = folder.canonicalize().with_context(|| folder.display().to_string())?;
-        let keys = Keys::read(&fs::read_to_string(folder.join("keys.kdl"))?).context("keys.kdl")?;
-        let fullscreen = Layout::read(&fs::read_to_string(folder.join("fullscreen.kdl"))?).context("fullscreen.kdl")?;
-        let (layouts, looks, mistakes) = Default::default();
-        let mut setup = Self { folder, fallbacks, layouts, looks, fullscreen, keys, mistakes };
+        let layouts = LAYOUTS.iter().map(|(name, text)| Ok(((*name).into(), Layout::read(text).context(*name)?)));
+        let looks = LOOKS.iter().map(|(name, text)| Ok(((*name).into(), Look::read(text, &fallbacks).context(*name)?)));
+        let mut setup = Self {
+            folder: folder.to_owned(),
+            layouts: layouts.collect::<Result<_>>()?,
+            looks: looks.collect::<Result<_>>()?,
+            fullscreen: Layout::read(FULLSCREEN).context("fullscreen")?,
+            keys: Keys::default(),
+            own_keys: Keys::default(),
+            settings: Settings::default(),
+            filters: Filters::read(USUAL)?,
+            mistakes: Vec::new(),
+            fallbacks,
+        };
         setup.reload();
         Ok(setup)
     }
@@ -57,15 +124,83 @@ impl Setup {
     pub fn reload(&mut self) {
         let mut mistakes = Vec::new();
         let fallbacks = &self.fallbacks;
-        self.layouts = reread(&self.folder.join("layouts"), &self.layouts, Layout::read, &mut mistakes);
-        self.looks = reread(&self.folder.join("looks"), &self.looks, |text| Look::read(text, fallbacks), &mut mistakes);
-        reread_one(&self.folder, "keys.kdl", &mut self.keys, Keys::read, &mut mistakes);
+        reread(&self.folder.join("layouts"), &mut self.layouts, Layout::read, &mut mistakes);
+        reread(&self.folder.join("looks"), &mut self.looks, |text| Look::read(text, fallbacks), &mut mistakes);
         reread_one(&self.folder, "fullscreen.kdl", &mut self.fullscreen, Layout::read, &mut mistakes);
+        reread_one(&self.folder, "keys.kdl", &mut self.own_keys, Keys::read, &mut mistakes);
+        reread_one(&self.folder, SETTINGS, &mut self.settings, Settings::read, &mut mistakes);
+        reread_one(&self.folder, FILTERS, &mut self.filters, Filters::read, &mut mistakes);
         self.mistakes = mistakes;
+        self.follow_settings();
+    }
+
+    /// Uses the set of keys that the settings name.
+    fn follow_settings(&mut self) {
+        let set = match self.settings.text(&KEY_SET).as_ref() {
+            "familiar" => include_str!("../files/keys/familiar.kdl"),
+            _ => include_str!("../files/keys/vim.kdl"),
+        };
+        match Keys::read(set) {
+            Ok(set) => self.keys = set.changed_by(&self.own_keys),
+            Err(mistake) => log::error!("the keys that ship: {mistake}"),
+        }
+    }
+
+    /// Changes an option and writes it down. Without a value, it is as usual again.
+    ///
+    /// If the file cannot be written, the change lasts until the app ends, and the line for the file comes back.
+    pub fn choose(&mut self, setting: &Setting, value: Option<Value>) -> Result<(), String> {
+        self.settings.choose(setting, value.clone());
+        self.follow_settings();
+        settings::write(&self.folder.join(SETTINGS), setting, value.as_ref()).map_err(|error| {
+            log::warn!("{}: {error:#}", self.folder.join(SETTINGS).display());
+            value.map_or_else(|| format!("remove {}", setting.path), |value| setting.line(&value))
+        })
+    }
+
+    /// Adds a rule for messages and writes it down.
+    pub fn add_filter(&mut self, line: &str) -> Result<()> {
+        Filters::read(line).map_err(|mistake| anyhow!(mistake.problem))?;
+        let mut text = self.filters_text();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        self.write_filters(&format!("{text}{}\n", line.trim()))
+    }
+
+    /// Removes the rule at `place` and writes it down.
+    pub fn remove_filter(&mut self, place: usize) -> Result<()> {
+        let text = filter::without(&self.filters_text(), place)?;
+        self.write_filters(&text)
+    }
+
+    fn filters_text(&self) -> String {
+        fs::read_to_string(self.folder.join(FILTERS)).unwrap_or_else(|_| USUAL.to_owned())
+    }
+
+    fn write_filters(&mut self, text: &str) -> Result<()> {
+        self.filters = Filters::read(text)?;
+        settings::replace(&self.folder.join(FILTERS), text).context(FILTERS)
+    }
+
+    /// Writes the layouts, looks and keys that ship into the folder of the viewer, except those that are there.
+    pub fn write_examples(&self) -> Result<()> {
+        let named = |folder: &'static str, files: &'static [(&str, &str)]| {
+            files.iter().map(move |(name, text)| (format!("{folder}/{name}.kdl"), *text))
+        };
+        let single = [("fullscreen.kdl".to_owned(), FULLSCREEN), (FILTERS.to_owned(), USUAL)];
+        for (name, text) in named("layouts", &LAYOUTS).chain(named("looks", &LOOKS)).chain(single) {
+            let file = self.folder.join(name);
+            if !file.exists() {
+                settings::replace(&file, text).with_context(|| file.display().to_string())?;
+            }
+        }
+        Ok(())
     }
 
     /// Sends a message whenever a file has changed.
     pub fn changes(&self) -> Result<UnboundedReceiver<()>> {
+        fs::create_dir_all(&self.folder).with_context(|| self.folder.display().to_string())?;
         let (sender, receiver) = unbounded();
         let (events, arriving) = std::sync::mpsc::channel();
         let mut watcher = notify::recommended_watcher(events)?;
@@ -83,7 +218,7 @@ impl Setup {
     }
 }
 
-/// Reads a single file. With a mistake in it, `value` stays as it is.
+/// Reads a single file, if there is one. With a mistake in it, `value` stays as it is.
 fn reread_one<T>(
     folder: &Path,
     name: &str,
@@ -94,65 +229,80 @@ fn reread_one<T>(
     match fs::read_to_string(folder.join(name)).map(|text| read(&text)) {
         Ok(Ok(one)) => *value = one,
         Ok(Err(mistake)) => mistakes.push(format!("{name}, {mistake}").into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => mistakes.push(format!("{name}: {error}").into()),
     }
 }
 
-/// Reads all files of one kind in a folder, in the order of their names.
-fn reread<T: Clone>(
+/// Reads all files of one kind in a folder. Each one replaces what has its name in `all`, or is added.
+fn reread<T>(
     folder: &Path,
-    before: &[(SharedString, T)],
+    all: &mut Vec<(SharedString, T)>,
     read: impl Fn(&str) -> Result<T, Mistake>,
     mistakes: &mut Vec<SharedString>,
-) -> Vec<(SharedString, T)> {
+) {
     let mut files: Vec<PathBuf> =
         fs::read_dir(folder).map(|entries| entries.flatten().map(|entry| entry.path()).collect()).unwrap_or_default();
     files.retain(|file| file.extension().is_some_and(|extension| extension == "kdl"));
     files.sort();
-    let mut all = Vec::new();
     for file in files {
         let name = SharedString::from(file.file_stem().unwrap_or_default().to_string_lossy().into_owned());
         let problem = match fs::read_to_string(&file).map(|text| read(&text)) {
             Ok(Ok(one)) => {
-                all.push((name, one));
+                match all.iter_mut().find(|(known, _)| *known == name) {
+                    Some((_, before)) => *before = one,
+                    None => all.push((name, one)),
+                }
                 continue;
             }
             Ok(Err(mistake)) => mistake.to_string(),
             Err(error) => error.to_string(),
         };
         mistakes.push(format!("{name}.kdl, {problem}").into());
-        all.extend(before.iter().find(|(known, _)| *known == name).cloned());
     }
-    all
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn setup_in(folder: &Path) -> Setup {
+        Setup::open(folder, FontFallbacks::from_fonts(Vec::new())).expect("a setup")
+    }
+
     #[test]
     fn a_file_with_a_mistake_keeps_what_it_said_before() {
         let folder = std::env::temp_dir().join(format!("setup-{}", std::process::id()));
-        for name in ["layouts", "looks"] {
-            fs::create_dir_all(folder.join(name)).expect("a folder");
-        }
-        fs::write(folder.join("keys.kdl"), "\"q\" \"record\"").expect("a file");
-        fs::write(folder.join("fullscreen.kdl"), "about \"\"\npanes {\n  picture\n}").expect("a file");
-        let layout = folder.join("layouts/mine.kdl");
-        fs::write(&layout, "about \"\"\npanes {\n  tabs\n}").expect("a file");
-        let mut setup = Setup::open(&folder, FontFallbacks::from_fonts(Vec::new())).expect("a setup");
+        let mut setup = setup_in(&folder);
+        assert_eq!((setup.layouts.len(), setup.looks.len(), setup.mistakes.len()), (8, 4, 0));
+
+        let layout = folder.join("layouts/rail.kdl");
+        settings::replace(&layout, "about \"\"\npanes {\n  tabs\n}").expect("a file");
+        setup.reload();
         let before = setup.layouts.clone();
-        assert_eq!((before.len(), setup.mistakes.len()), (1, 0));
+        assert_eq!((before.len(), setup.mistakes.len()), (8, 0));
 
         fs::write(&layout, "about \"\"\npanes {\n  tabz\n}").expect("a file");
         setup.reload();
         assert_eq!(setup.layouts, before);
-        assert_eq!(setup.mistakes, ["mine.kdl, line 3: there is no pane tabz"]);
+        assert_eq!(setup.mistakes, ["rail.kdl, line 3: there is no pane tabz"]);
+        fs::remove_dir_all(folder).expect("cleaned up");
+    }
 
-        fs::write(&layout, "about \"\"\npanes {\n  chat\n}").expect("a file");
-        setup.reload();
-        assert_ne!(setup.layouts, before);
-        assert!(setup.mistakes.is_empty());
+    #[test]
+    fn choices_are_written_down() {
+        let folder = std::env::temp_dir().join(format!("choices-{}", std::process::id()));
+        let mut setup = setup_in(&folder);
+        assert!(setup.keys.key_for(&crate::keys::Command::Chatter).is_some());
+        setup.choose(&KEY_SET, Some(Value::Text("familiar".into()))).expect("a file");
+        assert!(setup.keys.key_for(&crate::keys::Command::Chatter).is_none());
+        setup.add_filter("hide chatter bot").expect("a rule");
+        assert!(setup.add_filter("hide nothing").is_err());
+
+        let mut again = setup_in(&folder);
+        assert_eq!((again.settings.clone(), again.filters.0.len()), (setup.settings, 2));
+        again.remove_filter(1).expect("one rule less");
+        assert_eq!(setup_in(&folder).filters.0.len(), 1);
         fs::remove_dir_all(folder).expect("cleaned up");
     }
 }

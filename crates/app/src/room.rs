@@ -4,15 +4,27 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Context, Global, Image, InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton,
-    ParentElement, Render, SharedString, Styled, Window, div, img, list, px,
+    AnyElement, App, Context, Entity, EventEmitter, FontWeight, Global, Image, InteractiveElement, IntoElement,
+    ListAlignment, ListState, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, img, list, px,
 };
+use gpui_component::tooltip::Tooltip;
+use twitch::emotes::Provider;
 
-use crate::chat::{Line, Piece};
+use crate::app::labels::{Clickable, Target, clickable};
+use crate::badges::is_shown;
+use crate::chat::{Line, Piece, address};
+use crate::filter::{Filter, Verdict};
 use crate::look::Look;
+use crate::settings::{DELETED, EMOTES_FROM, KEPT_MESSAGES, LAST_READ, Settings};
 
-/// Messages that a room keeps.
-const KEPT: usize = 5000;
+/// What the viewer did with a message.
+pub enum Click {
+    /// They clicked on the name of its author.
+    Chatter,
+}
+
+impl EventEmitter<Click> for Room {}
 
 /// The images of the emotes in all messages on hand, by their address.
 #[derive(Default)]
@@ -23,8 +35,8 @@ impl Global for Images {}
 impl Images {
     /// Takes out the images that none of `rooms` has a message for.
     pub fn take_unused<'a>(&mut self, rooms: impl IntoIterator<Item = &'a Room>) -> Vec<(SharedString, Arc<Image>)> {
-        let used: HashSet<&SharedString> = rooms.into_iter().flat_map(Room::emotes).collect();
-        self.0.extract_if(|url, _| !used.contains(url)).collect()
+        let used: HashSet<&str> = rooms.into_iter().flat_map(Room::images).collect();
+        self.0.extract_if(|url, _| !used.contains(url.as_ref())).collect()
     }
 }
 
@@ -42,10 +54,16 @@ pub struct Room {
     cursor: Option<usize>,
     /// How many messages there were when chat began to stand still.
     read: usize,
+    /// The number of the message at the other end, while the viewer picks several.
+    anchor: Option<usize>,
+    /// The number after the last message that showed when the viewer went away.
+    left_at: Option<usize>,
     /// The text that is searched, in small letters.
     wanted: String,
     /// Whether it lies over a picture.
     is_over: bool,
+    /// Where the messages are that show.
+    pub clickable: Clickable,
 }
 
 impl Room {
@@ -59,24 +77,55 @@ impl Room {
             count: 0,
             cursor: None,
             read: 0,
+            anchor: None,
+            left_at: None,
             wanted: String::new(),
             is_over: false,
+            clickable: Clickable::default(),
         }
     }
 
-    /// Adds a message at the end.
-    pub fn add(&mut self, line: Line) {
+    /// Adds a message at the end. Beyond `kept` of them, the oldest one goes.
+    pub fn add(&mut self, line: Line, kept: usize) {
         self.lines.push_back(line);
         self.count += 1;
-        if self.lines.len() > KEPT {
+        while self.lines.len() > kept {
             self.lines.pop_front();
             if self.shown > 0 {
                 self.shown -= 1;
                 self.list.splice(0..1, 0);
             }
-            self.cursor = self.cursor.map(|cursor| cursor.max(self.first()));
+            for number in [&mut self.cursor, &mut self.anchor].into_iter().flatten() {
+                *number = (*number).max(self.count - self.lines.len());
+            }
         }
         self.show_until(self.until);
+    }
+
+    /// Adds messages from before the first one. They come in order, and some may be here already.
+    pub fn add_past(&mut self, past: Vec<Line>) {
+        let first = self.lines.front().map_or(i64::MAX, |line| line.sent);
+        let known: HashSet<&str> = self.lines.iter().map(|line| line.id.as_str()).collect();
+        let is_new = |line: &Line| line.sent <= first && !known.contains(line.id.as_str());
+        let past: Vec<Line> = past.into_iter().filter(is_new).collect();
+        let added = past.len();
+        past.into_iter().rev().for_each(|line| self.lines.push_front(line));
+        self.count += added;
+        self.read += added;
+        for number in [&mut self.cursor, &mut self.anchor, &mut self.left_at].into_iter().flatten() {
+            *number += added;
+        }
+        if self.shown > 0 {
+            self.shown += added;
+            self.list.splice(0..0, added);
+        }
+        self.show_until(self.until);
+    }
+
+    /// Asks again what the rules say about every message.
+    pub fn judge(&mut self, verdict: impl Fn(&Line) -> Verdict) {
+        self.lines.iter_mut().for_each(|line| line.verdict = verdict(line));
+        self.list.remeasure();
     }
 
     /// Shows only messages that were sent up to `until`, in milliseconds since 1970. Returns whether that changed any.
@@ -93,6 +142,7 @@ impl Room {
         if self.shown < before {
             self.list.splice(self.shown..before, 0);
             self.cursor = self.cursor.filter(|cursor| *cursor < self.end());
+            self.anchor = self.anchor.filter(|anchor| *anchor < self.end());
             self.read = self.read.min(self.end());
         } else if self.shown > before {
             self.list.splice(before..before, self.shown - before);
@@ -105,12 +155,70 @@ impl Room {
         self.first() + self.shown
     }
 
-    /// The addresses of the emotes in its messages.
-    fn emotes(&self) -> impl Iterator<Item = &SharedString> {
-        self.lines.iter().flat_map(|line| &line.pieces).filter_map(|piece| match piece {
-            Piece::Emote { url, .. } => Some(url),
-            Piece::Word(_) => None,
+    /// The addresses of the images in its messages.
+    fn images(&self) -> impl Iterator<Item = &str> {
+        let emotes = self.lines.iter().flat_map(|line| &line.pieces).filter_map(|piece| match piece {
+            Piece::Emote { url, .. } => Some(url.as_ref()),
+            _ => None,
+        });
+        emotes.chain(self.lines.iter().flat_map(|line| &line.badges).map(|badge| badge.url.as_str()))
+    }
+
+    /// The names of those who wrote lately, the last one first.
+    pub fn chatters(&self) -> Vec<SharedString> {
+        let mut known = HashSet::new();
+        let names = self.lines.iter().rev().map(|line| &line.name).filter(|name| !name.is_empty());
+        names.filter(|name| known.insert(*name)).cloned().collect()
+    }
+
+    /// The messages of the account with this number, the oldest first.
+    pub fn messages_of(&self, chatter: &str) -> Vec<&Line> {
+        self.lines.iter().take(self.shown).filter(|line| line.chatter == chatter).collect()
+    }
+
+    /// The first address in the message at `index`.
+    fn link(&self, index: usize) -> Option<String> {
+        self.lines.get(index)?.pieces.iter().find_map(|piece| match piece {
+            Piece::Link(link) => address(link),
+            _ => None,
         })
+    }
+
+    /// The address in the message with the cursor, or else the last one that shows.
+    pub fn nearest_link(&self) -> Option<String> {
+        let from = self.cursor.map_or(self.shown, |cursor| cursor + 1 - self.first());
+        (0..from).rev().find_map(|index| self.link(index))
+    }
+
+    /// How many of its messages a rule is about.
+    pub fn count_of(&self, rule: &Filter, channel: &str, own_name: Option<&str>) -> usize {
+        self.lines.iter().filter(|line| rule.fits(line, channel, own_name)).count()
+    }
+
+    /// Notes that the viewer goes away. A line shows where new messages begin when they are back.
+    pub fn leave(&mut self) {
+        self.left_at = Some(self.end());
+    }
+
+    /// Starts to pick messages at the cursor, or stops.
+    pub fn pick_several(&mut self) {
+        if self.anchor.take().is_none() {
+            if self.cursor.is_none() {
+                self.move_by(-1);
+            }
+            self.anchor = self.cursor;
+        }
+    }
+
+    /// Whether the viewer picks several messages.
+    pub fn is_picking(&self) -> bool {
+        self.anchor.is_some()
+    }
+
+    /// The text of the messages that were picked, the oldest first. Then the picking is over.
+    pub fn take_picked(&mut self) -> Option<String> {
+        let (anchor, cursor) = (self.anchor.take()?, self.cursor?);
+        self.text(isize::try_from(anchor).ok()? - isize::try_from(cursor).ok()?)
     }
 
     /// All messages so far, also those that are gone.
@@ -148,7 +256,8 @@ impl Room {
         self.cursor.map_or(0, |_| self.end() - self.read)
     }
 
-    fn pick(&mut self, number: usize) {
+    /// Puts the cursor on the message with this number.
+    pub fn pick(&mut self, number: usize) {
         if self.shown == 0 {
             return;
         }
@@ -165,7 +274,15 @@ impl Room {
     /// Moves the cursor down by `steps`, or up if they are negative. The first step puts it on the newest message.
     pub fn move_by(&mut self, steps: isize) {
         let from = self.cursor.unwrap_or(self.end());
-        self.pick(from.saturating_add_signed(steps));
+        let to = from.saturating_add_signed(steps).clamp(self.first(), self.end().max(1) - 1);
+        // Hidden messages are not there for the cursor.
+        let is_hidden = |number: &usize| self.lines[number - self.first()].verdict == Verdict::Hide;
+        let next = if steps < 0 {
+            (self.first()..=to).rev().find(|number| !is_hidden(number))
+        } else {
+            (to..self.end()).find(|number| !is_hidden(number))
+        };
+        next.into_iter().for_each(|number| self.pick(number));
     }
 
     /// Goes to the oldest message.
@@ -176,6 +293,7 @@ impl Room {
     /// Goes back to the newest message and follows chat again.
     pub fn follow(&mut self) {
         self.cursor = None;
+        self.anchor = None;
         self.wanted.clear();
         self.list.scroll_to_end();
     }
@@ -219,6 +337,7 @@ impl Room {
     fn matches(&self, number: usize) -> bool {
         let Some(line) = self.lines.get(number - self.first()) else { return false };
         !self.wanted.is_empty()
+            && line.verdict != Verdict::Hide
             && (line.text.to_lowercase().contains(&self.wanted) || line.name.to_lowercase() == self.wanted)
     }
 
@@ -238,9 +357,24 @@ impl Room {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    fn row(&self, index: usize, cx: &App) -> AnyElement {
-        let look = cx.global::<Look>();
-        let Some(line) = self.lines.get(index) else { return div().into_any_element() };
+    /// Whether the message at `index` does not show.
+    fn is_hidden(&self, line: &Line, settings: &Settings) -> bool {
+        line.verdict == Verdict::Hide || (line.is_deleted && settings.text(&DELETED) == "hidden")
+    }
+
+    /// Whether the message with this number is among those that the viewer picks.
+    fn is_picked(&self, number: usize) -> bool {
+        match (self.anchor, self.cursor) {
+            (Some(anchor), Some(cursor)) => (anchor.min(cursor)..=anchor.max(cursor)).contains(&number),
+            _ => self.cursor == Some(number),
+        }
+    }
+
+    fn row(&self, index: usize, room: &Entity<Self>, cx: &App) -> AnyElement {
+        let (look, settings) = (cx.global::<Look>(), cx.global::<Settings>());
+        let Some(line) = self.lines.get(index).filter(|line| !self.is_hidden(line, settings)) else {
+            return div().into_any_element();
+        };
         let number = self.first() + index;
         let faint = if self.is_over { look.over_dim } else { look.faint };
         let mut row =
@@ -248,47 +382,97 @@ impl Room {
         if number % 2 == 1 && !self.is_over {
             row = row.bg(look.stripe);
         }
-        if self.cursor == Some(number) {
-            row = row.bg(look.picked).border_l_2().border_color(look.current);
+        if line.verdict >= Verdict::Highlight || line.is_first {
+            row = row.bg(look.alert_fill);
         }
-        if look.timestamps {
-            row = row.child(div().text_color(faint).child(time_of_day(line.sent)));
+        if self.is_over && line.verdict >= Verdict::Highlight {
+            row = row.border_l_2().border_color(look.alert).bg(look.over);
+        }
+        if self.is_picked(number) {
+            row = row.bg(look.picked).text_color(look.text).border_l_2().border_color(look.current);
+        }
+        if self.left_at == Some(number) && index > 0 && settings.is_on(&LAST_READ) {
+            row = row.border_t_1().border_color(look.alert);
+        }
+        if let Some((name, text)) = &line.answers {
+            let answered = SharedString::from(format!("↳ {name}: {text}"));
+            row = row.child(div().w_full().truncate().text_size(look.size * 0.88).text_color(faint).child(answered));
+        }
+        if !look.time_format.is_empty() {
+            row = row.child(div().text_color(faint).child(time_of_day(line.sent, &look.time_format)));
         }
         if let Some(origin) = &line.origin {
             row = row.child(div().text_color(faint).child(origin.clone()));
         }
         if let Some(notice) = &line.notice {
-            row = row.bg(look.alert_fill).child(div().w_full().text_color(look.alert).child(notice.clone()));
+            row = row.child(div().w_full().text_color(look.alert).child(notice.clone()));
+        }
+        if line.is_first {
+            row = row.child(div().w_full().text_color(look.alert).child("First message here"));
         }
         if line.pieces.is_empty() {
             return row.into_any_element();
         }
-        let color = line.color.map_or(look.dim, |color| look.readable(color));
-        let name = div().font(look.name_font.clone()).text_color(color);
-        row = row.child(name.child(SharedString::from(format!("{}:", line.name))));
-        if line.is_deleted {
-            return row.child(div().text_color(faint).child("removed")).into_any_element();
+        row = row.children(self.badges(line, look, settings, cx));
+        let color = look.name_color(line.color);
+        let text = if line.is_action { line.name.clone() } else { format!("{}:", line.name).into() };
+        let name = div()
+            .id(("name", number))
+            .font(look.name_font.clone())
+            .text_color(color)
+            .cursor_pointer()
+            .child(text)
+            .on_click({
+                let room = room.clone();
+                move |_, _, cx| room.update(cx, |_, cx| cx.emit(Click::Chatter))
+            });
+        row = row.child(name);
+        if line.is_action {
+            row = row.text_color(color);
         }
-        row.children(self.words(line, look, cx)).into_any_element()
+        if line.is_deleted && settings.text(&DELETED) != "unchanged" {
+            row = row.line_through().text_color(faint);
+        }
+        row.children(self.words(line, look, settings, cx)).into_any_element()
     }
 
-    fn words(&self, line: &Line, look: &Look, cx: &App) -> Vec<AnyElement> {
+    fn badges(&self, line: &Line, look: &Look, settings: &Settings, cx: &App) -> Vec<AnyElement> {
         let images = cx.global::<Images>();
+        let badges = line.badges.iter().enumerate().filter(|(_, badge)| is_shown(badge, settings));
+        let drawn = badges.filter_map(|(place, badge)| {
+            let image = images.0.get(badge.url.as_str())?;
+            let behind = badge.background.as_deref().and_then(|color| gpui::Rgba::try_from(color).ok());
+            let title = SharedString::from(badge.title.clone());
+            let mut frame = div()
+                .id(SharedString::from(format!("{}-badge-{place}", line.id)))
+                .flex_none()
+                .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                .child(img(image.clone()).size(look.badge));
+            if let Some(behind) = behind {
+                frame = frame.bg(behind);
+            }
+            Some(frame.into_any_element())
+        });
+        drawn.collect()
+    }
+
+    fn words(&self, line: &Line, look: &Look, settings: &Settings, cx: &App) -> Vec<AnyElement> {
+        let images = cx.global::<Images>();
+        let services = settings.words(&EMOTES_FROM);
+        let is_wanted =
+            |from: &Provider| *from == Provider::Twitch || services.iter().any(|service| service == from.label());
         let mut words: Vec<AnyElement> = Vec::new();
         for (place, piece) in line.pieces.iter().enumerate() {
+            let id = || SharedString::from(format!("{}-{place}", line.id));
             match piece {
-                Piece::Word(word) => {
-                    let is_found = !self.wanted.is_empty() && word.to_lowercase().contains(&self.wanted);
-                    let mut text = div().min_w_0().child(word.clone());
-                    if is_found {
-                        text = text.bg(look.alert).text_color(look.panel);
-                    }
-                    words.push(text.into_any_element());
-                }
-                Piece::Emote { name, url, is_stacked } => {
-                    let id = SharedString::from(format!("{}-{place}", line.id));
+                Piece::Emote { name, url, from, is_stacked } if is_wanted(from) => {
+                    let title = SharedString::from(format!("{name}, {}", from.label()));
                     let emote = match images.0.get(url) {
-                        Some(image) => img(image.clone()).id(id).h(look.emote).into_any_element(),
+                        Some(image) => img(image.clone())
+                            .id(id())
+                            .h(look.emote)
+                            .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                            .into_any_element(),
                         None => div().child(name.clone()).into_any_element(),
                     };
                     match words.pop_if(|_| *is_stacked) {
@@ -299,6 +483,25 @@ impl Room {
                         None => words.push(emote),
                     }
                 }
+                Piece::Word(word) | Piece::Name(word) | Piece::Link(word) | Piece::Emote { name: word, .. } => {
+                    let is_found = !self.wanted.is_empty() && word.to_lowercase().contains(&self.wanted);
+                    let mut text = div().min_w_0().child(word.clone());
+                    if is_found {
+                        text = text.bg(look.alert).text_color(look.panel);
+                    }
+                    words.push(match piece {
+                        Piece::Name(_) => text.font_weight(FontWeight::SEMIBOLD).into_any_element(),
+                        Piece::Link(link) => {
+                            let address = address(link).unwrap_or_default();
+                            text.id(id())
+                                .underline()
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| cx.open_url(&address))
+                                .into_any_element()
+                        }
+                        _ => text.into_any_element(),
+                    });
+                }
             }
         }
         words
@@ -307,6 +510,7 @@ impl Room {
 
 impl Render for Room {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.clickable.borrow_mut().clear();
         let look = cx.global::<Look>();
         let room = cx.entity();
         let rows = list(self.list.clone(), move |index, _, cx| {
@@ -320,7 +524,11 @@ impl Render for Room {
                     });
                 }
             };
-            div().w_full().on_mouse_down(MouseButton::Left, pick).child(room.read(cx).row(index, cx)).into_any_element()
+            let shown = room.read(cx);
+            let target = shown.link(index).map_or(Target::Message(number), Target::Link);
+            let area = clickable(&shown.clickable, target);
+            let row = shown.row(index, &room, cx);
+            div().relative().w_full().child(area).on_mouse_down(MouseButton::Left, pick).child(row).into_any_element()
         });
         div()
             .size_full()
@@ -332,10 +540,15 @@ impl Render for Room {
     }
 }
 
-/// Hours and minutes in the time zone of the computer.
-fn time_of_day(milliseconds: i64) -> SharedString {
+/// How many messages a room keeps.
+pub fn kept_messages(cx: &App) -> usize {
+    cx.global::<Settings>().amount(&KEPT_MESSAGES) as usize
+}
+
+/// The time of day in the time zone of the computer.
+pub fn time_of_day(milliseconds: i64, format: &str) -> SharedString {
     chrono::DateTime::from_timestamp_millis(milliseconds)
-        .map(|time| time.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .map(|time| time.with_timezone(&chrono::Local).format(format).to_string())
         .unwrap_or_default()
         .into()
 }
@@ -344,36 +557,66 @@ fn time_of_day(milliseconds: i64) -> SharedString {
 mod tests {
     use super::*;
 
+    const KEPT: usize = 5000;
+
     fn room(texts: impl IntoIterator<Item = String>) -> Room {
         let mut room = Room::new();
-        texts.into_iter().for_each(|text| room.add(line(text)));
+        texts.into_iter().for_each(|text| room.add(line(text), KEPT));
         room
     }
 
     fn line(text: String) -> Line {
-        Line {
-            origin: None,
-            id: text.clone(),
-            chatter: "1".to_owned(),
-            name: "nightferry".into(),
-            color: None,
-            notice: None,
-            pieces: Vec::new(),
-            text,
-            sent: 0,
-            is_deleted: false,
-        }
+        Line { id: text.clone(), chatter: "1".to_owned(), name: "nightferry".into(), text, ..Line::default() }
+    }
+
+    #[test]
+    fn messages_from_before_go_first() {
+        let sent = |sent: i64| Line { sent, ..line(sent.to_string()) };
+        let mut room = Room::new();
+        [5, 6, 7].into_iter().for_each(|time| room.add(sent(time), KEPT));
+        room.move_by(-2);
+        room.leave();
+        room.add_past([3, 4, 5].map(sent).to_vec());
+        assert_eq!((room.lines.len(), room.shown, room.list.item_count()), (5, 5, 5));
+        assert_eq!(picked(&room), "6");
+        room.add(sent(8), KEPT);
+        assert_eq!((room.left_at, room.newer()), (Some(5), 1));
+        room.show_until(Some(3));
+        assert_eq!(room.text(0).as_deref(), Some("nightferry: 3"));
+    }
+
+    #[test]
+    fn several_messages_are_picked() {
+        let mut room = room(["a", "b", "c", "d"].map(str::to_owned));
+        room.move_by(-2);
+        room.pick_several();
+        room.move_by(-2);
+        assert!(room.is_picking() && room.is_picked(1) && !room.is_picked(3));
+        assert_eq!(room.take_picked().as_deref(), Some("nightferry: a\nnightferry: b\nnightferry: c"));
+        assert!(!room.is_picking());
+    }
+
+    #[test]
+    fn the_cursor_skips_hidden_messages() {
+        let mut room = room(["a", "bot", "c"].map(str::to_owned));
+        room.judge(|line| if line.text == "bot" { Verdict::Hide } else { Verdict::Plain });
+        room.move_by(-2);
+        assert_eq!(picked(&room), "a");
+        room.move_by(1);
+        assert_eq!(picked(&room), "c");
+        room.search("bot");
+        assert_eq!(room.matching().1, 0);
     }
 
     #[test]
     fn chat_goes_back_with_the_picture() {
         let mut room = Room::new();
         for sent in 0..5 {
-            room.add(Line { sent, ..line(sent.to_string()) });
+            room.add(Line { sent, ..line(sent.to_string()) }, KEPT);
         }
         room.show_until(Some(2));
         assert_eq!(room.text(0).as_deref(), Some("nightferry: 2"));
-        room.add(Line { sent: 5, ..line("5".to_owned()) });
+        room.add(Line { sent: 5, ..line("5".to_owned()) }, KEPT);
         assert_eq!(room.text(0).as_deref(), Some("nightferry: 2"));
         assert_eq!(room.list.item_count(), 3);
         room.show_until(Some(4));
@@ -384,16 +627,21 @@ mod tests {
 
     #[test]
     fn an_emote_goes_with_the_last_message_that_has_it() {
-        let emote = |url: &'static str| Piece::Emote { name: "wave".into(), url: url.into(), is_stacked: false };
+        let emote = |url: &'static str| Piece::Emote {
+            name: "wave".into(),
+            url: url.into(),
+            from: Provider::Bttv,
+            is_stacked: false,
+        };
         let with = |url| Line { pieces: vec![emote(url)], ..line(String::new()) };
         let image = || Arc::new(Image::from_bytes(gpui::ImageFormat::Png, Vec::new()));
         let mut images = Images(["old", "new"].map(|url| (url.into(), image())).into());
         let (mut first, mut second) = (Room::new(), Room::new());
-        first.add(with("old"));
-        second.add(with("new"));
+        first.add(with("old"), KEPT);
+        second.add(with("new"), KEPT);
         assert!(images.take_unused([&first, &second]).is_empty());
 
-        (0..KEPT).for_each(|_| first.add(line(String::new())));
+        (0..KEPT).for_each(|_| first.add(line(String::new()), KEPT));
         let unused = images.take_unused([&first, &second]);
         assert_eq!(unused.iter().map(|(url, _)| url.as_ref()).collect::<Vec<_>>(), ["old"]);
         assert!(images.0.contains_key("new"));
@@ -411,7 +659,7 @@ mod tests {
         assert_eq!(picked(&room), "4");
         room.move_by(-2);
         assert_eq!(picked(&room), "2");
-        room.add(line("5".to_owned()));
+        room.add(line("5".to_owned()), KEPT);
         assert_eq!((picked(&room), room.newer()), ("2", 1));
         room.move_by(99);
         assert_eq!(picked(&room), "5");
@@ -424,7 +672,7 @@ mod tests {
         let mut room = room((0..KEPT).map(|number| number.to_string()));
         room.go_to_oldest();
         assert_eq!(picked(&room), "0");
-        room.add(line("new".to_owned()));
+        room.add(line("new".to_owned()), KEPT);
         assert_eq!(picked(&room), "1");
         assert_eq!(room.lines.len(), KEPT);
     }

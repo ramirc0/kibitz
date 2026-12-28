@@ -1,0 +1,64 @@
+// The keys of Twitch's own player, and those of Chatterino for tabs.
+
+"Ctrl-Tab" "next-channel"
+"Ctrl-Shift-Tab" "previous-channel"
+"Backspace" "last-channel"
+"Ctrl-1" "channel" 1
+"Ctrl-2" "channel" 2
+"Ctrl-3" "channel" 3
+"Ctrl-4" "channel" 4
+"Ctrl-5" "channel" 5
+"Ctrl-6" "channel" 6
+"Ctrl-7" "channel" 7
+"Ctrl-8" "channel" 8
+"Ctrl-9" "channel" 9
+"Ctrl-k" "pick-channel"
+"Ctrl-t" "pick-channel"
+"Ctrl-w" "close-channel"
+"Ctrl-T" "reopen-channel"
+"P" "pin-picture"
+"Ctrl-b" "channel-list"
+
+"Enter" "write"
+"Ctrl-f" "search"
+"F3" "next-match"
+"Shift-F3" "previous-match"
+"PageUp" "messages-up"
+"PageDown" "messages-down"
+"Home" "oldest-message"
+"Ctrl-c" "copy-message"
+"Ctrl-r" "reply"
+"Alt-Enter" "play-from-message"
+"Escape" "normal"
+
+"Space" "pause"
+"k" "pause"
+"Left" "back"
+"Right" "ahead"
+"Shift-Left" "back-a-minute"
+"Shift-Right" "ahead-a-minute"
+"End" "live"
+"Up" "louder"
+"Down" "quieter"
+"m" "mute"
+"f" "fullscreen"
+"Alt-t" "layout" "cinema"
+"Alt-x" "clip"
+"r" "record"
+"i" "second-picture"
+"Alt-s" "stats"
+"Alt-c" "chat"
+
+"Ctrl-," "settings"
+"Ctrl-m" "mentions"
+"Ctrl-l" "recordings"
+"Ctrl-n" "latest-alert"
+"?" "help"
+"F1" "layout" "strip"
+"F2" "layout" "rail"
+"F4" "layout" "cinema"
+"F5" "layout" "stack"
+"F6" "layout" "desk"
+"F7" "layout" "wall"
+"F9" "layout" "film"
+"F8" "next-look"

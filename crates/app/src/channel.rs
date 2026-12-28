@@ -29,9 +29,6 @@ const NEARLY_LIVE: f64 = 2.5;
 /// Seconds of a stream that stay in memory.
 const KEPT: f64 = 30.0;
 
-/// Seconds of a stream that stay on disk.
-const REWIND: f64 = 1800.0;
-
 /// Seconds of the first segment in full quality that must still be ahead, so that the second one arrives in time.
 const HEAD_START: f64 = 0.75;
 
@@ -43,12 +40,16 @@ pub struct PastFolder {
     folder: PathBuf,
     /// Bytes that stay free on the disk.
     floor: u64,
+    /// Seconds of each stream that stay on disk.
+    seconds: f64,
     count: AtomicU32,
 }
 
 impl PastFolder {
-    /// A folder of its own for this run, inside `cache`. What runs that crashed have left there goes away.
-    pub fn open(cache: &Path, floor: u64) -> Result<Self> {
+    /// A folder of its own for this run, inside `cache`. It keeps the last `seconds` of each stream.
+    ///
+    /// What runs that crashed have left there goes away.
+    pub fn open(cache: &Path, floor: u64, seconds: f64) -> Result<Self> {
         let parent = cache.join("rewind");
         fs::create_dir_all(&parent)?;
         for left in fs::read_dir(&parent)?.flatten() {
@@ -59,12 +60,12 @@ impl PastFolder {
         }
         let folder = parent.join(std::process::id().to_string());
         fs::create_dir(&folder)?;
-        Ok(Self { folder, floor, count: AtomicU32::new(0) })
+        Ok(Self { folder, floor, seconds, count: AtomicU32::new(0) })
     }
 
     fn rewind(&self) -> Option<Rewind<Moment>> {
         let number = self.count.fetch_add(1, Ordering::Relaxed);
-        Rewind::open(&self.folder.join(number.to_string()), self.floor, REWIND)
+        Rewind::open(&self.folder.join(number.to_string()), self.floor, self.seconds)
             .inspect_err(|error| log::warn!("going back is short: {error}"))
             .ok()
     }
@@ -111,34 +112,61 @@ impl Stream {
     }
 }
 
-/// A channel that is open in the app. It stays warm until it is dropped.
+/// A channel that is open in the app. While it is warm, its stream loads in the background.
 pub struct Channel {
     /// The name in its address on Twitch, or the files of a recording.
     pub name: String,
     stream: Arc<Mutex<Option<Arc<Stream>>>>,
-    _end: EndOnDrop,
+    /// Whether its stream should not load now.
+    is_cold: Arc<AtomicBool>,
+    is_closed: Arc<AtomicBool>,
+    loader: thread::Thread,
 }
 
 impl Channel {
-    /// Opens a channel in the background and keeps it warm.
+    /// Opens a channel. It is cold until [`Channel::stay_warm`] says otherwise.
     pub fn open(name: &str, past: &Arc<PastFolder>) -> Self {
-        let past = past.clone();
-        let channel = Self { name: name.to_owned(), stream: Arc::default(), _end: EndOnDrop::default() };
-        let (name, stream, ended) = (channel.name.clone(), channel.stream.clone(), channel._end.0.clone());
-        thread::spawn(move || {
-            while !ended.load(Ordering::Relaxed) {
-                if let Err(error) = keep_warm(&name, &past, &stream, &ended) {
-                    log::warn!("{name}: {error:#}");
+        let stream = Arc::default();
+        let (is_cold, is_closed) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+        let loader = thread::spawn({
+            let (name, past, stream) = (name.to_owned(), past.clone(), Arc::clone(&stream));
+            let (is_cold, is_closed) = (is_cold.clone(), is_closed.clone());
+            move || {
+                while !is_closed.load(Ordering::Relaxed) {
+                    if is_cold.load(Ordering::Relaxed) {
+                        thread::park();
+                        continue;
+                    }
+                    if let Err(error) = keep_warm(&name, &past, &stream, &is_cold) {
+                        log::warn!("{name}: {error:#}");
+                    }
+                    if !is_cold.load(Ordering::Relaxed) {
+                        thread::park_timeout(RETRY);
+                    }
                 }
-                thread::sleep(RETRY);
             }
         });
-        channel
+        Self { name: name.to_owned(), stream, is_cold, is_closed, loader: loader.thread().clone() }
+    }
+
+    /// Loads its stream in the background, or stops that.
+    pub fn stay_warm(&self, is_warm: bool) {
+        if self.is_cold.swap(!is_warm, Ordering::Relaxed) == is_warm {
+            self.loader.unpark();
+        }
     }
 
     /// The stream, if the channel is live.
     pub fn stream(&self) -> Option<Arc<Stream>> {
         self.stream.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+impl Drop for Channel {
+    fn drop(&mut self) {
+        self.is_closed.store(true, Ordering::Relaxed);
+        self.is_cold.store(true, Ordering::Relaxed);
+        self.loader.unpark();
     }
 }
 
@@ -331,6 +359,23 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_channel_loads_only_while_it_is_warm() {
+        let cache = std::env::temp_dir().join(format!("channel-{}", std::process::id()));
+        let past = Arc::new(PastFolder::open(&cache, 0, 60.0).expect("a folder"));
+        // There are no such files, so it would log a mistake and try again later.
+        let channel = Channel::open("a:b", &past);
+        assert!(channel.is_cold.load(Ordering::Relaxed) && channel.stream().is_none());
+        channel.stay_warm(true);
+        assert!(!channel.is_cold.load(Ordering::Relaxed));
+        let is_closed = channel.is_closed.clone();
+        drop(channel);
+        while Arc::strong_count(&is_closed) > 1 {
+            thread::sleep(Duration::from_millis(5));
+        }
+        fs::remove_dir_all(cache).expect("cleaned up");
+    }
 
     #[test]
     fn a_stream_that_comes_back_replaces_the_old_one() {
