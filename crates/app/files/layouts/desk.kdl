@@ -1,16 +1,26 @@
-about "A list on the left. For a very wide monitor, with two chats."
+// A list on the left. For a very wide monitor, with two chats.
 
 panes {
     row {
-        channels width=232
-        column {
-            picture
-            caption
-        }
-        chat width="20%"
-        column width="20%" {
-            chat of="last"
-            mentions height="40%"
+        channels
+        picture
+        chat
+        chat of="last"
+        mentions
+    }
+    status
+}
+two {
+    row {
+        channels
+        picture
+        chat
+        column width="29%" {
+            second
+            row {
+                chat of="last"
+                mentions
+            }
         }
     }
     status
@@ -18,12 +28,12 @@ panes {
 tall {
     picture
     row {
-        channels width=200
+        channels
         chat
     }
     row height="25%" {
         chat of="last"
-        mentions width="50%"
+        mentions
     }
     status
 }

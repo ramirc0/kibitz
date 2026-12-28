@@ -1,0 +1,238 @@
+//! A chat on screen: whose it is, its messages, and the line below them.
+
+use gpui::{
+    AnyElement, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    StyleRefinement, Styled, div, px, relative,
+};
+
+use super::elements::quiet_key;
+use super::labels::{Target, clickable};
+use super::panes::button;
+use super::{App, ChatPane, Mode, Page, Tab};
+use crate::info::{duration, short};
+use crate::keys::Command;
+use crate::layout::Chatters;
+use crate::look::Look;
+use crate::room::Room;
+
+/// The head of a chat: whose it is, and a note about it.
+struct Head {
+    title: SharedString,
+    note: Option<SharedString>,
+    /// Whether the note says that the messages are not those of now.
+    is_away: bool,
+}
+
+impl App {
+    /// A chat and the line below it.
+    pub(super) fn chat(
+        &self,
+        area: Div,
+        chatters: Chatters,
+        is_over: bool,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let shows_mentions = matches!(self.page, Some(Page::Mentions)) && chatters != Chatters::Last;
+        if shows_mentions {
+            return self.mentions_pane(area, look, cx);
+        }
+        let previous = || self.tabs.iter().find(|tab| Some(&tab.name) == self.previous.as_ref());
+        let (head, room) = match chatters {
+            Chatters::Current => {
+                let tab = self.tabs.get(self.current);
+                (self.head(tab), tab.map(|tab| tab.room.clone()))
+            }
+            Chatters::Last => match previous() {
+                Some(tab) => {
+                    let viewers = tab.info.as_ref().filter(|info| info.since.is_some());
+                    let note = viewers.map(|info| short(info.viewers));
+                    (Head { title: tab.title(), note, is_away: false }, Some(tab.room.clone()))
+                }
+                None => (Head { title: "The channel before".into(), note: None, is_away: false }, None),
+            },
+            Chatters::All => {
+                let note = Some(format!("{} chats", self.tabs.len()).into());
+                (Head { title: "All open channels".into(), note, is_away: false }, Some(self.everyone.clone()))
+            }
+        };
+        let is_focused = match chatters {
+            Chatters::Last => self.focused == ChatPane::Last,
+            _ => self.focused == ChatPane::Current,
+        };
+        let newer = room.as_ref().map_or(0, |room| room.read(cx).newer());
+        let messages = room.map(|room| self.messages(room, is_over, cx));
+        let footer = (chatters != Chatters::Last).then(|| self.line_for_text(chatters, look, cx));
+        let handle = (is_over && self.shows_controls()).then(|| self.handle(look, cx));
+        let id = if chatters == Chatters::Last { "last-chat" } else { "chat" };
+        let body = Self::framed(area, head, is_over, is_focused, look, |body| {
+            let messages = div().relative().flex_1().min_h_0().children(messages);
+            body.child(messages.children((newer > 0).then(|| self.newer_note(newer, look, cx)))).children(footer)
+        });
+        body.children(handle).id(id).occlude()
+    }
+
+    /// Draws the head of a chat, and `fill` puts the rest below it.
+    fn framed(
+        area: Div,
+        head: Head,
+        is_over: bool,
+        is_focused: bool,
+        look: &Look,
+        fill: impl FnOnce(Div) -> Div,
+    ) -> Div {
+        let (text, dim) = if is_over { (look.over_text, look.over_dim) } else { (look.text, look.dim) };
+        let note_color = if head.is_away { look.alert } else { dim };
+        let title_size = look.size + look.name_growth;
+        let title = div().min_w_0().truncate().font(look.name_font.clone()).text_size(title_size).child(head.title);
+        let note = head.note.map(|note| div().flex_none().text_color(note_color).child(note));
+        let area = area.text_size(look.size).line_height(look.line_height);
+        if look.is_framed && !is_over {
+            let color = if is_focused { look.current } else { look.line };
+            let title = title.text_color(if is_focused { look.current } else { look.text });
+            let on_frame = |part: Div| part.px(px(6.0)).bg(look.panel);
+            let head = div().absolute().left(px(7.0)).right(px(7.0)).top_0().h(px(18.0)).flex().items_center();
+            let head = head.child(on_frame(title)).child(div().flex_1()).children(note.map(on_frame));
+            let body = div().size_full().pt(px(9.0)).border_1().border_color(color).flex().flex_col();
+            return area.bg(look.panel).pt(px(9.0)).child(fill(body)).child(head);
+        }
+        let head = div()
+            .flex_none()
+            .h(look.bar_height)
+            .px(look.padding)
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(title.text_color(text))
+            .child(div().flex_1())
+            .children(note);
+        let body = div().size_full().flex().flex_col();
+        if is_over {
+            return area.bg(look.over).text_color(text).child(fill(body.child(head)));
+        }
+        let head = head.border_b_1().border_color(look.line);
+        area.bg(look.panel).border_l_1().border_color(look.line).child(fill(body.child(head)))
+    }
+
+    fn head(&self, tab: Option<&Tab>) -> Head {
+        let Some(tab) = tab else { return Head { title: "Chat".into(), note: None, is_away: false } };
+        let is_shown = self.tabs.get(self.watched()).is_some_and(|watched| watched.name == tab.name);
+        let screen = tab.screen.as_ref().filter(|_| is_shown);
+        let info = tab.info.as_ref();
+        let (note, is_away) = match screen {
+            Some(screen) if screen.is_saved() => {
+                let start = screen.range().map_or(screen.moment(), |(start, _)| start);
+                (Some(format!("at {}", duration(screen.moment() - start)).into()), true)
+            }
+            Some(screen) if !screen.is_live() => (Some(format!("{} ago", duration(screen.behind())).into()), true),
+            _ => {
+                let is_live = info.is_some_and(|info| info.since.is_some());
+                (info.map(|info| if is_live { short(info.viewers) } else { "offline".into() }), false)
+            }
+        };
+        Head { title: tab.title(), note, is_away }
+    }
+
+    fn messages(&self, room: Entity<Room>, is_over: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let channels = self.tabs.iter().map(|tab| tab.name.clone()).collect();
+        room.update(cx, |room, cx| {
+            room.lie_over(is_over, cx);
+            room.know_channels(channels, cx);
+        });
+        room.cached(StyleRefinement::default().size_full())
+    }
+
+    /// How many messages came since the cursor made chat stand still. A click goes to them.
+    fn newer_note(&self, newer: usize, look: &Look, cx: &mut Context<Self>) -> Div {
+        let note = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .py(px(2.0))
+            .rounded(look.radius)
+            .bg(look.current)
+            .text_color(look.on_current)
+            .child(div().font(look.code_font.clone()).text_size(px(11.5)).child(self.key_of(&Command::NewestMessage)))
+            .child(format!("{newer} newer"));
+        let note = button("newer", note, Command::NewestMessage, cx);
+        div().absolute().left_0().right_0().bottom(px(8.0)).flex().justify_center().child(note)
+    }
+
+    /// The messages of all channels that mention the viewer.
+    pub(super) fn mentions_pane(&self, area: Div, look: &Look, cx: &mut Context<Self>) -> Stateful<Div> {
+        let head = Head { title: "Mentions".into(), note: Some("all channels".into()), is_away: false };
+        let is_focused = self.focused == ChatPane::Mentions || matches!(self.page, Some(Page::Mentions));
+        let messages = self.messages(self.mentions.clone(), false, cx);
+        let is_empty = self.mentions.read(cx).count() == 0;
+        let hint = is_empty
+            .then(|| div().absolute().bottom_0().px(look.padding).py(px(6.0)).text_color(look.faint).child("None yet"));
+        Self::framed(area, head, false, is_focused, look, |body| {
+            body.child(div().relative().flex_1().min_h_0().child(messages).children(hint))
+        })
+        .id("mentions")
+        .occlude()
+    }
+
+    fn footer(look: &Look) -> Div {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .h(look.bar_height + px(4.0))
+            .px(look.padding)
+            .border_t_1()
+            .border_color(look.line)
+            .text_color(look.faint)
+            .overflow_hidden()
+    }
+
+    /// The line below chat, in which the viewer writes.
+    fn line_for_text(&self, chatters: Chatters, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        if self.mode == Mode::Writing {
+            return self.writing_box(look, cx).into_any_element();
+        }
+        let tab = self.tabs.get(self.current);
+        let line = Self::footer(look);
+        if let Some(replay) = tab.and_then(|tab| tab.replay.as_ref()) {
+            return line.child(replay.started.clone()).into_any_element();
+        }
+        let does = if self.account.is_some() { Command::Write } else { Command::SignIn };
+        let draft = tab.map(|tab| tab.draft.clone()).filter(|draft| !draft.is_empty());
+        let limits = tab.and_then(|tab| tab.limits.clone());
+        let text: SharedString = match (&self.account, draft, limits) {
+            (_, Some(draft), _) => draft,
+            (None, ..) => "sign in to write".into(),
+            (_, _, Some(limits)) => format!("write, {limits}").into(),
+            _ if chatters == Chatters::All => format!("write in {}", tab.map(Tab::title).unwrap_or_default()).into(),
+            _ => "write".into(),
+        };
+        let line = line
+            .relative()
+            .child(clickable(&self.areas.clickable, Target::Command(does.clone())))
+            .child(quiet_key(self.key_of(&does), look))
+            .child(div().min_w_0().truncate().child(text));
+        button("write", line, does, cx).hover(|line| line.text_color(look.text)).into_any_element()
+    }
+
+    /// The box in which the viewer writes, with what it answers and what the last word can become.
+    fn writing_box(&self, look: &Look, cx: &mut Context<Self>) -> Div {
+        let completions = self.completion_list(look, cx);
+        let list = completions
+            .map(|list| div().absolute().left(px(8.0)).right(px(8.0)).bottom(relative(1.0)).pb(px(8.0)).child(list));
+        div()
+            .relative()
+            .flex_none()
+            .min_h(look.bar_height + px(4.0))
+            .px(look.padding)
+            .py(px(8.0))
+            .bg(look.picked)
+            .text_color(look.text)
+            .border_t_1()
+            .border_color(look.current)
+            .children(self.answered(look))
+            .child(self.text())
+            .children(list)
+    }
+}

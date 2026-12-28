@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FontWeight, Global, Image, InteractiveElement, IntoElement,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FontWeight, Global, Image, InteractiveElement, IntoElement,
     ListAlignment, ListState, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Window, div, img, list, px,
 };
@@ -12,6 +12,7 @@ use gpui_component::tooltip::Tooltip;
 use twitch::emotes::Provider;
 
 use crate::app::labels::{Clickable, Target, clickable};
+use crate::app::player::{Area, remember};
 use crate::badges::is_shown;
 use crate::chat::{Line, Piece, address};
 use crate::filter::{Filter, Verdict};
@@ -25,6 +26,17 @@ pub enum Click {
 }
 
 impl EventEmitter<Click> for Room {}
+
+/// Whose messages a room has, and how each one says where it is from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Those of one channel.
+    Single,
+    /// Those of all channels, with the number of the channel.
+    Shared,
+    /// Mentions, with the channel and the time above each.
+    Mentions,
+}
 
 /// The images of the emotes in all messages on hand, by their address.
 #[derive(Default)]
@@ -61,13 +73,18 @@ pub struct Room {
     wanted: String,
     /// Whether it lies over a picture.
     is_over: bool,
+    kind: Kind,
+    /// The names of the open channels in their order.
+    channels: Vec<SharedString>,
+    /// Where the message with the cursor is on screen.
+    pub cursor_area: Area,
     /// Where the messages are that show.
     pub clickable: Clickable,
 }
 
 impl Room {
     /// An empty room that shows the newest messages.
-    pub fn new() -> Self {
+    pub fn new(kind: Kind) -> Self {
         Self {
             lines: VecDeque::new(),
             shown: 0,
@@ -80,6 +97,9 @@ impl Room {
             left_at: None,
             wanted: String::new(),
             is_over: false,
+            kind,
+            channels: Vec::new(),
+            cursor_area: Area::default(),
             clickable: Clickable::default(),
         }
     }
@@ -253,6 +273,19 @@ impl Room {
         }
     }
 
+    /// Learns which channels are open, for the numbers in front of messages.
+    pub fn know_channels(&mut self, channels: Vec<SharedString>, cx: &mut Context<Self>) {
+        if self.channels != channels {
+            self.channels = channels;
+            cx.notify();
+        }
+    }
+
+    /// The text that is searched.
+    pub fn searched(&self) -> SharedString {
+        self.wanted.clone().into()
+    }
+
     /// The number of the oldest message that is left.
     fn first(&self) -> usize {
         self.count - self.lines.len()
@@ -388,39 +421,48 @@ impl Room {
             return div().into_any_element();
         };
         let number = self.first() + index;
-        let faint = if self.is_over { look.over_dim } else { look.faint };
-        let mut row =
-            div().w_full().px(look.padding).py(look.gap).flex().flex_wrap().items_center().gap_x(look.size * 0.27);
+        let (dim, faint) = if self.is_over { (look.over_dim, look.over_dim) } else { (look.dim, look.faint) };
+        let edged =
+            |row: Div, width: f32, color| row.pl(look.padding - px(width)).border_l(px(width)).border_color(color);
+        let mut row = div().w_full().px(look.padding).py(look.gap).flex().flex_wrap().items_center();
+        row = row.gap_x(look.size * 0.27);
         if number % 2 == 1 && !self.is_over {
             row = row.bg(look.stripe);
         }
-        if line.verdict >= Verdict::Highlight || line.is_first {
-            row = row.bg(look.alert_fill);
-        }
-        if self.is_over && line.verdict >= Verdict::Highlight {
-            row = row.border_l_2().border_color(look.alert).bg(look.over);
+        if line.verdict >= Verdict::Highlight && self.kind != Kind::Mentions {
+            let fill = if self.is_over { look.alert.opacity(0.2) } else { look.alert_fill };
+            row = edged(row, 2.0, look.alert).bg(fill);
+        } else if line.is_first {
+            row = edged(row, 2.0, dim);
+        } else if line.notice.is_some() {
+            row = edged(row, 2.0, faint);
         }
         if self.is_picked(number) {
-            row = row.bg(look.picked).text_color(look.text).border_l_2().border_color(look.current);
+            let fill = if self.is_over { look.over_text.opacity(0.15) } else { look.picked };
+            row = edged(row, 3.0, look.current).bg(fill);
         }
         if self.left_at == Some(number) && index > 0 && settings.is_on(&LAST_READ) {
             row = row.border_t_1().border_color(look.alert);
         }
-        if let Some((name, text)) = &line.answers {
-            let answered = SharedString::from(format!("↳ {name}: {text}"));
-            row = row.child(div().w_full().truncate().text_size(look.size * 0.88).text_color(faint).child(answered));
+        let small = || div().w_full().truncate().text_size(look.size - px(1.0)).text_color(faint);
+        let origin = line.origin.as_ref();
+        if let Some(origin) = origin.filter(|_| self.kind == Kind::Mentions) {
+            row = row.child(small().child(format!("{origin}, {}", time_of_day(line.sent, "%H:%M"))));
         }
-        if !look.time_format.is_empty() {
+        if let Some((name, text)) = &line.answers {
+            row = row.child(small().child(SharedString::from(format!("to {name}: {text}"))));
+        }
+        if !look.time_format.is_empty() && self.kind != Kind::Mentions {
             row = row.child(div().text_color(faint).child(time_of_day(line.sent, &look.time_format)));
         }
-        if let Some(origin) = &line.origin {
-            row = row.child(div().text_color(faint).child(origin.clone()));
+        let place = origin.and_then(|origin| self.channels.iter().position(|channel| channel == origin));
+        if let Some(place) = place.filter(|_| self.kind == Kind::Shared) {
+            let number = div().flex_none().min_w(px(15.0)).px(px(3.0)).flex().justify_center();
+            let number = number.text_size(px(11.0)).line_height(px(15.0)).font_weight(FontWeight::SEMIBOLD);
+            row = row.child(number.text_color(look.dim).bg(look.picked).child((place + 1).to_string()));
         }
         if let Some(notice) = &line.notice {
-            row = row.child(div().w_full().text_color(look.alert).child(notice.clone()));
-        }
-        if line.is_first {
-            row = row.child(div().w_full().text_color(look.alert).child("First message here"));
+            row = row.child(div().w_full().min_w_0().text_color(dim).child(notice.clone()));
         }
         if line.pieces.is_empty() {
             return row.into_any_element();
@@ -431,8 +473,10 @@ impl Room {
         let name = div()
             .id(("name", number))
             .font(look.name_font.clone())
+            .text_size(look.size + look.name_growth)
             .text_color(color)
             .cursor_pointer()
+            .hover(|name| name.underline())
             .child(text)
             .on_click({
                 let room = room.clone();
@@ -440,7 +484,7 @@ impl Room {
             });
         row = row.child(name);
         if line.is_action {
-            row = row.text_color(color);
+            row = row.italic();
         }
         if line.is_deleted && settings.text(&DELETED) != "unchanged" {
             row = row.line_through().text_color(faint);
@@ -481,7 +525,9 @@ impl Room {
                     let title = SharedString::from(format!("{name}, {}", from.label()));
                     let emote = match images.0.get(url) {
                         Some(image) => {
-                            let image = img(image.clone()).h(look.emote);
+                            // Lines keep their height, so that a large emote reaches over its neighbors.
+                            let beyond = ((look.line_height - look.emote) / 2.0).min(px(0.0));
+                            let image = img(image.clone()).h(look.emote).my(beyond);
                             // Only an image with a name moves.
                             let image = match settings.is_on(&ANIMATE) {
                                 true => image.id("moving").into_any_element(),
@@ -550,7 +596,15 @@ impl Render for Room {
             let target = shown.link(index).map_or(Target::Message(number), Target::Link);
             let area = clickable(&shown.clickable, target);
             let row = shown.row(index, &room, cx);
-            div().relative().w_full().child(area).on_mouse_down(MouseButton::Left, pick).child(row).into_any_element()
+            let cursor = (shown.cursor == Some(number)).then(|| remember(&shown.cursor_area));
+            div()
+                .relative()
+                .children(cursor)
+                .w_full()
+                .child(area)
+                .on_mouse_down(MouseButton::Left, pick)
+                .child(row)
+                .into_any_element()
         });
         div()
             .size_full()
@@ -582,7 +636,7 @@ mod tests {
     const KEPT: usize = 5000;
 
     fn room(texts: impl IntoIterator<Item = String>) -> Room {
-        let mut room = Room::new();
+        let mut room = Room::new(Kind::Single);
         texts.into_iter().for_each(|text| room.add(line(text), KEPT));
         room
     }
@@ -594,7 +648,7 @@ mod tests {
     #[test]
     fn messages_from_before_go_first() {
         let sent = |sent: i64| Line { sent, ..line(sent.to_string()) };
-        let mut room = Room::new();
+        let mut room = Room::new(Kind::Single);
         [5, 6, 7].into_iter().for_each(|time| room.add(sent(time), KEPT));
         room.move_by(-2);
         room.leave();
@@ -632,7 +686,7 @@ mod tests {
 
     #[test]
     fn chat_goes_back_with_the_picture() {
-        let mut room = Room::new();
+        let mut room = Room::new(Kind::Single);
         for sent in 0..5 {
             room.add(Line { sent, ..line(sent.to_string()) }, KEPT);
         }
@@ -658,7 +712,7 @@ mod tests {
         let with = |url| Line { pieces: vec![emote(url)], ..line(String::new()) };
         let image = || Arc::new(Image::from_bytes(gpui::ImageFormat::Png, Vec::new()));
         let mut images = Images(["old", "new"].map(|url| (url.into(), image())).into());
-        let (mut first, mut second) = (Room::new(), Room::new());
+        let (mut first, mut second) = (Room::new(Kind::Single), Room::new(Kind::Single));
         first.add(with("old"), KEPT);
         second.add(with("new"), KEPT);
         assert!(images.take_unused(&first.images().chain(second.images()).collect()).is_empty());

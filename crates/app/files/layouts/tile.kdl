@@ -1,10 +1,10 @@
-about "Picture and chat with nothing beside them. For a small tile."
+// Picture and chat with nothing beside them. For a small tile.
 
 panes {
     layers {
         picture
-        names side="left" width=240 brief=#true
-        status brief=#true
+        names left=0 bottom=0 brief=#true
+        status bottom=0 brief=#true
     }
 }
 tall {

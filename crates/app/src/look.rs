@@ -1,8 +1,11 @@
 //! Looks: the fonts, sizes and colors of the app. Each one is a text file.
 
-use gpui::{Font, FontFallbacks, FontWeight, Global, Hsla, Pixels, Rgba, SharedString, px};
+use std::sync::Arc;
+
+use gpui::{Font, FontFallbacks, FontFeatures, FontWeight, Global, Hsla, Pixels, Rgba, SharedString, px};
 
 use crate::file::{File, Mistake, number};
+use crate::layout::arrangement::Measures;
 use crate::settings::{
     BADGE_SIZE, CHAT_OPACITY, EMOTE_SIZE, FONT, NAME_COLORS, NAMES_FONT, ROW_GAP, Settings, TEXT_SIZE, TIMESTAMPS,
     TINT_ROWS,
@@ -18,8 +21,12 @@ pub struct Look {
     pub font: Font,
     /// The font of names.
     pub name_font: Font,
+    /// The font of keys, codes and files.
+    pub code_font: Font,
     /// The size of text.
     pub size: Pixels,
+    /// How much larger names are than other text.
+    pub name_growth: Pixels,
     /// The height of a line of text.
     pub line_height: Pixels,
     /// The room between two messages.
@@ -32,8 +39,22 @@ pub struct Look {
     pub bar_height: Pixels,
     /// The height of the line at the bottom.
     pub status_height: Pixels,
+    /// The width of the list of channels.
+    pub list_width: Pixels,
     /// The height of a badge.
     pub badge: Pixels,
+    /// How round boxes and buttons are.
+    pub radius: Pixels,
+    /// How the current channel stands out in the tabs.
+    pub current_tab: CurrentTab,
+    /// How the line at the bottom names what the keys do.
+    pub mode: ModeStyle,
+    /// Whether the tabs have the faces of channels.
+    pub has_faces_in_tabs: bool,
+    /// Whether the list of channels has their faces.
+    pub has_faces_in_list: bool,
+    /// Whether chats have a frame with their title on its upper side, and switches are text.
+    pub is_framed: bool,
     /// How messages show when they were sent, in the letters of `strftime`. Empty if they do not.
     pub time_format: SharedString,
     /// How the colors of names are treated.
@@ -58,6 +79,22 @@ pub struct Look {
     pub faint: Hsla,
     /// Marks the pane or message that keys act on.
     pub current: Hsla,
+    /// Text on that color.
+    pub on_current: Hsla,
+    /// Behind boxes that lie over everything.
+    pub raised: Hsla,
+    /// Around those boxes.
+    pub edge: Hsla,
+    /// Behind the names of the settings and the file beside them.
+    pub shelf: Hsla,
+    /// Behind keys and buttons.
+    pub key: Hsla,
+    /// The picture on small drawings of layouts.
+    pub plan_picture: Hsla,
+    /// Chat on those drawings.
+    pub plan_chat: Hsla,
+    /// The channels on those drawings.
+    pub plan_channels: Hsla,
     /// Needs the viewer.
     pub alert: Hsla,
     /// Behind what needs the viewer.
@@ -70,6 +107,28 @@ pub struct Look {
     pub over_text: Hsla,
     /// Text over a picture that matters less.
     pub over_dim: Hsla,
+}
+
+/// How the current channel stands out in the tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurrentTab {
+    /// It is a little lighter.
+    Picked,
+    /// It has the color that marks what is current.
+    Filled,
+    /// It has a line below.
+    Underlined,
+}
+
+/// How the line at the bottom names what the keys do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeStyle {
+    /// In capitals.
+    Plain,
+    /// In capitals on the color that marks what is current.
+    Filled,
+    /// In the slanted font of names.
+    Italic,
 }
 
 /// How the colors that chatters chose are treated.
@@ -94,7 +153,9 @@ impl Look {
         let font = |name| {
             let (node, value) = file.value(name)?;
             let font = value.as_string().ok_or_else(|| file.mistake(node, format!("{name} is the name of a font")))?;
-            let font = Font { fallbacks: Some(fallbacks.clone()), ..gpui::font(font.to_owned()) };
+            // Digits of one width, so that a time does not move the text behind it.
+            let features = FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)]));
+            let font = Font { fallbacks: Some(fallbacks.clone()), features, ..gpui::font(font.to_owned()) };
             Ok(font)
         };
         let size = |name| {
@@ -106,23 +167,43 @@ impl Look {
             let color = value.as_string().and_then(|color| Rgba::try_from(color).ok());
             color.map(Hsla::from).ok_or_else(|| file.mistake(node, format!("{name} is a color such as \"#1b1b1e\"")))
         };
-        let (node, timestamps) = file.value("timestamps")?;
+        let switch = |name| {
+            let (node, value) = file.value(name)?;
+            value.as_bool().ok_or_else(|| file.mistake(node, format!("{name} is #true or #false")))
+        };
+        let (node, current_tab) = file.value("current-tab")?;
+        let (mode_node, mode) = file.value("mode")?;
         Ok(Self {
             font: font("font")?,
             name_font: Font { weight: FontWeight::SEMIBOLD, ..font("name-font")? },
+            code_font: font("code-font")?,
             size: size("size")?,
+            name_growth: size("name-growth")?,
             line_height: size("line-height")?,
             gap: size("gap")?,
             emote: size("emote")?,
             padding: size("padding")?,
             bar_height: size("bar-height")?,
             status_height: size("status-height")?,
-            badge: px(18.0),
-            time_format: match timestamps.as_bool() {
-                Some(true) => HOURS_24.into(),
-                Some(false) => SharedString::default(),
-                None => return Err(file.mistake(node, "timestamps is #true or #false")),
+            list_width: size("list-width")?,
+            badge: size("badge")?,
+            radius: size("radius")?,
+            current_tab: match current_tab.as_string() {
+                Some("picked") => CurrentTab::Picked,
+                Some("filled") => CurrentTab::Filled,
+                Some("underlined") => CurrentTab::Underlined,
+                _ => return Err(file.mistake(node, "current-tab is picked, filled or underlined")),
             },
+            mode: match mode.as_string() {
+                Some("plain") => ModeStyle::Plain,
+                Some("filled") => ModeStyle::Filled,
+                Some("italic") => ModeStyle::Italic,
+                _ => return Err(file.mistake(mode_node, "mode is plain, filled or italic")),
+            },
+            has_faces_in_tabs: switch("faces-in-tabs")?,
+            has_faces_in_list: switch("faces-in-list")?,
+            is_framed: switch("frames")?,
+            time_format: if switch("timestamps")? { HOURS_24.into() } else { SharedString::default() },
             name_colors: NameColors::Readable,
             void: color("void")?,
             panel: color("panel")?,
@@ -134,6 +215,14 @@ impl Look {
             dim: color("dim")?,
             faint: color("faint")?,
             current: color("current")?,
+            on_current: color("on-current")?,
+            raised: color("raised")?,
+            edge: color("edge")?,
+            shelf: color("shelf")?,
+            key: color("key")?,
+            plan_picture: color("plan-picture")?,
+            plan_chat: color("plan-chat")?,
+            plan_channels: color("plan-channels")?,
             alert: color("alert")?,
             alert_fill: color("alert-fill")?,
             recording: color("recording")?,
@@ -210,9 +299,25 @@ impl Look {
         self.dim = colors[4];
         self.faint = colors[3];
         (self.current, self.alert, self.recording) = (blue, red, red);
+        (self.on_current, self.raised, self.edge) = (behind, behind.blend(colors[1].opacity(0.6)), colors[2]);
+        (self.shelf, self.key) = (self.void, colors[2]);
+        (self.plan_picture, self.plan_chat, self.plan_channels) = (colors[4], colors[2], colors[3]);
         self.alert_fill = behind.blend(red.opacity(0.15));
         (self.over, self.over_text, self.over_dim) = (behind.alpha(self.over.a), text, colors[4]);
         Ok(self)
+    }
+
+    /// The lengths that panes have by themselves.
+    pub fn measures(&self) -> Measures {
+        let line = self.size * 1.7;
+        Measures {
+            tabs: self.bar_height.into(),
+            status: self.status_height.into(),
+            channels: self.list_width.into(),
+            line: (line + px(15.0)).into(),
+            label: 41.0,
+            timeline: 128.0,
+        }
     }
 
     /// The color for the name of a chatter who chose `color`.

@@ -1,15 +1,18 @@
 //! The page with all recordings, and playing one.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use anyhow::Context as _;
 use chrono::{DateTime, Local};
 use gpui::{
-    ClipboardItem, Context, Div, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px, relative,
+    AnyElement, ClickEvent, ClipboardItem, Context, Div, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, relative,
 };
 use recorder::{Library, Playing, Room, Saved};
 
+use super::elements::{choice, dot, field, heading, key, name, tip, tips};
 use super::recording::CLIP;
 use super::{App, Ask, Page, rules};
 use crate::channel::Channel;
@@ -17,8 +20,12 @@ use crate::info::duration;
 use crate::look::Look;
 use crate::moment::Moment;
 use crate::mp4;
-use crate::room::kept_messages;
+use crate::room::{Images, kept_messages};
 use crate::saved::{About, Next, SavedChat, mentions, read_about, read_chat};
+use crate::still::still;
+
+/// The width below which rows leave out the length.
+const NARROW: f32 = 560.0;
 
 /// The page with all recordings.
 #[derive(Default)]
@@ -34,6 +41,8 @@ pub struct LibraryPage {
     deleted: Vec<PathBuf>,
     /// Whether the first `d` of two was typed.
     is_deleting: bool,
+    /// Recordings whose stills were made or are on their way.
+    stills: HashSet<PathBuf>,
     scroll: gpui::ScrollHandle,
 }
 
@@ -48,14 +57,38 @@ pub struct Replay {
 }
 
 impl LibraryPage {
+    /// The recordings, and after them the clips.
     fn shown(&self) -> Vec<&(Saved, About)> {
         let is_found = |folder: &PathBuf| self.found.as_ref().is_none_or(|(_, found)| found.contains(folder));
-        self.all.iter().filter(|(saved, _)| !saved.is_discarded && is_found(&saved.folder)).collect()
+        let shown = self.all.iter().filter(|(saved, _)| !saved.is_discarded && is_found(&saved.folder));
+        let (clips, recordings): (Vec<_>, Vec<_>) = shown.partition(|(saved, _)| is_clip(saved));
+        recordings.into_iter().chain(clips).collect()
+    }
+
+    /// The names of the stills among all images.
+    pub fn stills(&self) -> Vec<SharedString> {
+        self.stills.iter().map(|folder| still_name(folder)).collect()
     }
 
     fn picked(&self) -> Option<&(Saved, About)> {
         self.shown().get(self.row).copied()
     }
+}
+
+fn is_clip(saved: &Saved) -> bool {
+    saved.name.ends_with(CLIP)
+}
+
+/// What the still of a recording is called among all images.
+fn still_name(folder: &Path) -> SharedString {
+    folder.display().to_string().into()
+}
+
+/// The day and time of a recording in a sentence of its own.
+fn when(saved: &Saved) -> String {
+    let started = DateTime::<Local>::from(saved.started);
+    let is_today = started.date_naive() == Local::now().date_naive();
+    started.format(if is_today { "today, %H:%M" } else { "%A %-d %B, %H:%M" }).to_string()
 }
 
 /// A day and time as people write it.
@@ -64,7 +97,7 @@ fn day(saved: &Saved) -> String {
 }
 
 /// A size in gigabytes, or in megabytes if it is small.
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     let megabytes = bytes as f64 / 1e6;
     if megabytes < 1000.0 { format!("{megabytes:.0} MB") } else { format!("{:.1} GB", megabytes / 1e3) }
 }
@@ -132,12 +165,43 @@ impl App {
                         (page.all, page.beyond) = (all, beyond);
                         page.row = page.row.min(page.shown().len().saturating_sub(1));
                         app.desk.room = Some(room);
+                        app.make_stills(cx);
                     }
-                    (Err(error), _) => app.say(format!("The recordings cannot be read: {error}"), cx),
+                    (Err(error), _) => app.say(format!("Recordings: {error}"), cx),
                     _ => {}
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Makes the stills that are missing, one after the other.
+    fn make_stills(&mut self, cx: &mut Context<Self>) {
+        let (Ok(library), Some(Page::Recordings(page))) = (self.library(), &mut self.page) else { return };
+        let folders = page.all.iter().map(|(saved, _)| saved.folder.clone());
+        let missing: Vec<PathBuf> = folders.filter(|folder| page.stills.insert(folder.clone())).collect();
+        cx.spawn(async move |app, cx| {
+            for folder in missing {
+                let (library, name) = (library.clone(), still_name(&folder));
+                let make = async move {
+                    let pieces = library.pieces::<Moment>(&folder)?;
+                    still(pieces.get(pieces.len() / 3).context("nothing to play")?)
+                };
+                let made = cx.background_executor().spawn(make).await;
+                let shown = app.update(cx, |app, cx| {
+                    match made {
+                        _ if !matches!(app.page, Some(Page::Recordings(_))) => return false,
+                        Ok(image) => drop(cx.global_mut::<Images>().0.insert(name, Arc::new(image))),
+                        Err(error) => log::info!("no still of {name}: {error:#}"),
+                    }
+                    cx.notify();
+                    true
+                });
+                if !shown.unwrap_or(false) {
+                    return;
+                }
+            }
         })
         .detach();
     }
@@ -149,8 +213,8 @@ impl App {
         let picked = page.picked().map(|(saved, _)| saved.clone());
         let is_deleting = std::mem::take(&mut page.is_deleting);
         match key {
-            "j" | "Down" => page.row = (page.row + 1).min(last),
-            "k" | "Up" => page.row = page.row.saturating_sub(1),
+            "j" | "Down" | "l" | "Right" => page.row = (page.row + 1).min(last),
+            "k" | "Up" | "h" | "Left" => page.row = page.row.saturating_sub(1),
             "Ctrl-d" => page.row = (page.row + 10).min(last),
             "Ctrl-u" => page.row = page.row.saturating_sub(10),
             "g" | "Home" => page.row = 0,
@@ -158,7 +222,7 @@ impl App {
             "/" => return self.ask(Ask::Recordings, SharedString::default(), window, cx),
             "u" => match page.deleted.pop() {
                 Some(folder) => self.change_library(cx, move |library| library.restore(&folder)),
-                None => self.say("Nothing was deleted", cx),
+                None => self.say("Nothing to restore", cx),
             },
             "X" if !page.beyond.is_empty() => self.change_library(cx, Library::trim),
             _ => {
@@ -167,7 +231,9 @@ impl App {
             }
         }
         if let Some(Page::Recordings(page)) = &self.page {
-            page.scroll.scroll_to_item(page.row);
+            // The clips are one row.
+            let recordings = page.shown().iter().filter(|(saved, _)| !is_clip(saved)).count();
+            page.scroll.scroll_to_item(page.row.min(recordings + 1));
         }
     }
 
@@ -186,32 +252,32 @@ impl App {
             "m" => self.change_library(cx, move |library| library.keep(&folder)),
             "s" if saved.is_running => {
                 let note = match self.record(&saved.name, cx) {
-                    Ok(_) => format!("The recording of {} is saved", saved.name),
+                    Ok(_) => "Recording saved".to_owned(),
                     Err(error) => format!("{error:#}"),
                 };
                 self.say(note, cx);
             }
-            "d" if saved.is_running => self.say("It still runs. s stops it", cx),
+            "d" if saved.is_running => self.say("Still recording", cx),
             "d" if !is_deleting => {
                 if let Some(Page::Recordings(page)) = &mut self.page {
                     page.is_deleting = true;
                 }
-                self.say("d again deletes it", cx);
+                self.say("d again", cx);
             }
             "d" => {
                 if let Some(Page::Recordings(page)) = &mut self.page {
                     page.deleted.push(folder.clone());
                 }
-                self.say("Deleted. u brings it back while this page is open", cx);
+                self.say("Deleted", cx);
                 self.change_library(cx, move |library| library.discard(&folder));
             }
             "y" => {
                 let path = mp4::saved_in(&folder).unwrap_or(folder);
                 cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-                self.say("The path is copied", cx);
+                self.say("Path copied", cx);
             }
             "o" => cx.reveal_path(&mp4::saved_in(&folder).unwrap_or(folder)),
-            "e" if saved.is_running => self.say("It still runs. s stops it", cx),
+            "e" if saved.is_running => self.say("Still recording", cx),
             "e" => self.save_mp4(saved, cx),
             _ => {}
         }
@@ -256,7 +322,7 @@ impl App {
         };
         let pieces = library.pieces::<Moment>(&saved.folder).unwrap_or_default();
         if pieces.is_empty() {
-            return self.say("The app cannot play this one. o shows its files", cx);
+            return self.say("Cannot be played", cx);
         }
         let name: SharedString = format!("{}, {}", saved.name, day(saved)).into();
         self.close_page(cx);
@@ -311,131 +377,175 @@ impl App {
         }
     }
 
-    pub(super) fn library_page(&self, page: &LibraryPage, look: &Look, cx: &mut Context<Self>) -> Div {
-        let rows = page.shown().into_iter().enumerate().map(|(place, (saved, about))| {
-            let tag = match saved {
-                Saved { is_running: true, .. } => Some(("recording", look.recording)),
-                Saved { is_kept: true, .. } => Some(("kept", look.current)),
-                _ => None,
-            };
-            let is_clip = saved.name.ends_with(CLIP);
-            let name = saved.name.strip_suffix(CLIP).unwrap_or(&saved.name).to_owned();
-            let kind = if is_clip { "clip" } else { "" };
-            let first = div()
-                .flex()
-                .gap_2()
-                .child(div().font(look.name_font.clone()).child(name))
-                .child(div().text_color(look.dim).child(kind))
-                .child(div().flex_1())
-                .children(tag.map(|(tag, color)| div().text_color(color).child(tag)))
-                .child(div().w(px(110.0)).text_right().child(day(saved)))
-                .child(div().w(px(72.0)).text_right().child(duration(saved.seconds)))
-                .child(div().w(px(72.0)).text_right().child(size(saved.size)));
-            let categories: Vec<&str> = about.categories.iter().map(SharedString::as_ref).collect();
-            let outlook = self.desk.outlook(&saved.name, saved.seconds).filter(|_| saved.is_running);
-            let outlook = outlook.map(|outlook| div().text_color(look.recording).child(outlook));
-            let second = format!("{}  {}", categories.join(", "), about.title);
-            let row = div()
-                .id(("recording", place))
-                .px_3()
-                .py_1()
-                .child(first)
-                .children(outlook)
-                .child(div().truncate().text_color(look.dim).child(second))
-                .on_click(cx.listener(move |app, event: &gpui::ClickEvent, window, cx| {
-                    if let Some(Page::Recordings(page)) = &mut app.page {
-                        page.row = place;
-                    }
-                    if event.click_count() == 2 {
-                        app.press_on_library("Enter", window, cx);
-                    }
-                    cx.notify();
-                }));
-            if place == page.row { row.bg(look.picked) } else { row }
-        });
-        let rows: Vec<_> = rows.collect();
-        let is_empty = rows.is_empty();
-        let list = div()
-            .id("recordings")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&page.scroll)
-            .py_1()
-            .children(rows)
-            .children(is_empty.then(|| {
-                let text = match &page.found {
-                    Some((wanted, _)) => format!("Nothing has {wanted}"),
-                    None => format!(
-                        "Nothing is recorded yet. {} records a channel",
-                        self.key_of(&crate::keys::Command::Record)
-                    ),
-                };
-                div().p_3().text_color(look.dim).child(text)
-            }));
-        let hint = "Enter plays, m keeps, dd deletes, u brings back, s stops, e makes an MP4, y copies the path, o shows the files, / searches, chat included";
-        let hint =
-            div().flex_none().px_3().py_2().border_t_1().border_color(look.line).text_color(look.dim).child(hint);
-        self.page(look)
-            .p_0()
-            .gap_0()
-            .w_full()
-            .h_full()
-            .max_w(px(980.0))
-            .max_h(px(760.0))
-            .children(self.desk.room.map(|room| self.room_for_recordings(page, room, look)))
-            .child(list)
-            .child(hint)
+    fn click_on_library(&mut self, place: usize, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Page::Recordings(page)) = &mut self.page {
+            page.row = place;
+        }
+        if event.click_count() == 2 {
+            self.press_on_library("Enter", window, cx);
+        }
+        cx.notify();
     }
 
-    /// How much room recordings take and have, in words and as a bar.
-    fn room_for_recordings(&self, page: &LibraryPage, room: Room, look: &Look) -> Div {
+    fn still_of(&self, saved: &Saved, width: f32, height: f32, look: &Look, cx: &gpui::App) -> Div {
+        let image = cx.global::<Images>().0.get(&still_name(&saved.folder));
+        let still = div().flex_none().w(px(width)).h(px(height)).bg(look.void).rounded(look.radius).overflow_hidden();
+        still.children(image.map(|image| img(image.clone()).size_full().object_fit(ObjectFit::Cover)))
+    }
+
+    pub(super) fn library_page(&self, page: &LibraryPage, width: f32, look: &Look, cx: &mut Context<Self>) -> Div {
+        let is_narrow = width < NARROW;
+        let shown = page.shown();
+        let recordings = shown.iter().filter(|(saved, _)| !is_clip(saved)).count();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (place, (saved, about)) in shown.iter().take(recordings).enumerate() {
+            let info = self.info_of(&saved.name);
+            let title = info.map_or(saved.name.clone().into(), |info| info.name.clone());
+            let state = match saved {
+                Saved { is_running: true, .. } => {
+                    Some(div().flex().items_center().gap(px(7.0)).child(dot(look)).child("recording"))
+                }
+                Saved { is_kept: true, .. } => Some(div().text_color(look.current).child("kept")),
+                _ => None,
+            };
+            let facts = div()
+                .flex()
+                .items_center()
+                .gap(px(16.0))
+                .text_color(look.dim)
+                .child(name(title, look).text_color(look.text))
+                .child(when(saved))
+                .children((!is_narrow).then(|| duration(saved.seconds)))
+                .children(state);
+            let texts = div().flex_1().min_w_0().child(facts);
+            let texts = texts.child(div().truncate().text_color(look.dim).child(about.title.clone()));
+            let row = div()
+                .id(("recording", place))
+                .flex()
+                .items_center()
+                .gap(px(16.0))
+                .h(px(76.0))
+                .px(px(28.0))
+                .cursor_pointer()
+                .child(self.still_of(saved, 107.0, 60.0, look, cx))
+                .child(texts)
+                .child(div().flex_none().child(size(saved.size)))
+                .on_click(cx.listener(move |app, event, window, cx| app.click_on_library(place, event, window, cx)));
+            let row = if place == page.row { row.bg(look.picked) } else { row.hover(|row| row.bg(look.stripe)) };
+            rows.push(row.into_any_element());
+        }
+        if shown.len() > recordings {
+            let clips = shown.iter().enumerate().skip(recordings).map(|(place, (saved, _))| {
+                let channel = saved.name.strip_suffix(CLIP).unwrap_or(&saved.name).to_owned();
+                let facts = format!("{:.0} s, {}, {}", saved.seconds, size(saved.size), when(saved));
+                let clip = div()
+                    .id(("clip", place))
+                    .w(px(194.0))
+                    .p(px(8.0))
+                    .rounded(look.radius)
+                    .cursor_pointer()
+                    .child(self.still_of(saved, 178.0, 100.0, look, cx))
+                    .child(name(channel, look).mt(px(6.0)))
+                    .child(div().truncate().text_color(look.dim).child(facts))
+                    .on_click(
+                        cx.listener(move |app, event, window, cx| app.click_on_library(place, event, window, cx)),
+                    );
+                if place == page.row { clip.bg(look.picked) } else { clip.hover(|clip| clip.bg(look.stripe)) }
+            });
+            let clips = div().flex().flex_wrap().px(px(20.0)).pb(px(16.0)).children(clips.collect::<Vec<_>>());
+            rows.push(heading("Clips", 18.0, look).px(px(28.0)).pt(px(20.0)).pb(px(8.0)).into_any_element());
+            rows.push(clips.into_any_element());
+        }
+        if shown.is_empty() {
+            let text = if page.found.is_some() { "Nothing found" } else { "No recordings" };
+            rows.push(div().px(px(28.0)).py(px(16.0)).text_color(look.dim).child(text).into_any_element());
+        }
+        let list = div().id("recordings").flex_1().min_h_0().overflow_y_scroll().track_scroll(&page.scroll);
+        let keys = [
+            ("Enter", "play"),
+            ("m", "keep"),
+            ("d", "delete"),
+            ("u", "restore"),
+            ("e", "MP4"),
+            ("y", "copy path"),
+            ("o", "files"),
+            ("/", "search"),
+        ];
+        let keys = keys.map(|(typed, does)| {
+            let entry = tip(typed, does, look).id(typed).cursor_pointer().hover(|entry| entry.text_color(look.text));
+            entry
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    app.press_on_library(typed, window, cx);
+                    cx.notify();
+                }))
+                .into_any_element()
+        });
+        let room = self.desk.room.map(|room| self.room_for_recordings(page, room, look, cx));
+        let page = div().size_full().flex().flex_col().children(room).child(list.children(rows));
+        page.child(tips(keys, look).px(px(28.0)))
+    }
+
+    /// How much room recordings take and have.
+    fn room_for_recordings(&self, page: &LibraryPage, room: Room, look: &Look, cx: &mut Context<Self>) -> Div {
         let rules = rules(&self.setup.settings);
         let gigabytes = |bytes: u64| format!("{:.0} GB", bytes as f64 / 1e9);
         let kept: u64 = page.all.iter().filter(|(saved, _)| saved.is_kept).map(|(saved, _)| saved.size).sum();
+        let others = room.used.saturating_sub(kept);
         let whole = rules.limit.max(room.used).max(1) as f32;
         let part = |bytes: u64, color| div().h_full().w(relative(bytes as f32 / whole)).bg(color);
-        let bar = div()
-            .h(px(6.0))
-            .w_full()
-            .flex()
-            .bg(look.line)
-            .child(part(kept, look.current))
-            .child(part(room.used.saturating_sub(kept), look.dim));
+        let bar = div().h(px(12.0)).w_full().flex().bg(look.picked).rounded(look.radius).overflow_hidden();
+        let bar = bar.child(part(kept, look.current)).child(part(others, look.faint));
         let left = self.seconds_left().unwrap_or(0.0);
-        let hours = format!("{} h {} min", (left / 3600.0) as u64, (left / 60.0) as u64 % 60);
-        let what = if self.desk.count() > 0 { "of what records now" } else { "at 1080p60" };
-        let says = format!(
-            "{} of {}, {} of them kept. Room for {hours} {what}. The disk has {} left, and {} stay free.",
-            size(room.used),
-            gigabytes(rules.limit),
-            size(kept),
-            gigabytes(room.free),
-            gigabytes(rules.floor),
-        );
+        let facts = [
+            format!("{} of {}", size(room.used), gigabytes(rules.limit)),
+            format!("{} h {} min left", (left / 3600.0) as u64, (left / 60.0) as u64 % 60),
+            format!("{} free on disk", gigabytes(room.free)),
+        ];
+        let entry = |color, text: String| {
+            div().flex().items_center().gap(px(7.0)).child(div().size(px(10.0)).bg(color)).child(text)
+        };
+        let legend = div().flex().gap(px(22.0)).text_color(look.dim);
+        let legend = legend.child(entry(look.current, format!("kept, {}", size(kept))));
+        let legend = legend.child(entry(look.faint, format!("not kept, {}", size(others))));
+        let search = match &page.found {
+            _ if matches!(self.ask, Some(Ask::Recordings)) => self.text(),
+            Some((wanted, _)) => div().child(wanted.clone()),
+            None => div().text_color(look.faint).child("search"),
+        };
+        let search = field(look)
+            .id("search-recordings")
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .w(px(220.0))
+            .cursor_pointer()
+            .child(key("/", look))
+            .child(search)
+            .on_click(cx.listener(|app, _, window, cx| app.press_on_library("/", window, cx)));
+        let title = div().flex().items_center().justify_between().gap(px(16.0));
+        let title = title.child(heading("Recordings", 22.0, look)).child(search);
         let beyond = (room.used > rules.limit).then(|| {
-            let names = page.all.iter().filter(|(saved, _)| page.beyond.contains(&saved.folder));
-            let names: Vec<String> = names.map(|(saved, _)| format!("{} of {}", saved.name, day(saved))).collect();
-            let text = match names.is_empty() {
-                true => "That is more than the limit, so nothing is recorded. All of it is kept.".to_owned(),
-                false => format!(
-                    "That is more than the limit, so nothing is recorded. X deletes {}. Nothing goes before that.",
-                    names.join(", ")
-                ),
-            };
-            div().text_color(look.alert).child(text)
+            let count = page.beyond.len();
+            let delete = (count > 0).then(|| {
+                let delete = choice(format!("Delete the oldest {count}"), true, look).id("delete-oldest");
+                delete.on_click(cx.listener(|app, _, window, cx| app.press_on_library("X", window, cx)))
+            });
+            let notice = div().flex().items_center().justify_between().gap(px(16.0)).px(px(14.0)).py(px(9.0));
+            let notice = notice.bg(look.alert_fill).border_l(px(3.0)).border_color(look.alert);
+            notice.child(name("Over the limit, recording is off", look)).children(delete)
         });
         div()
             .flex_none()
-            .p_3()
+            .px(px(28.0))
+            .pt(px(24.0))
+            .pb(px(16.0))
             .flex()
             .flex_col()
-            .gap_2()
-            .border_b_1()
-            .border_color(look.line)
-            .child(div().font(look.name_font.clone()).text_size(look.size * 1.4).child("Recordings"))
+            .gap(px(8.0))
+            .child(title)
+            .child(div().flex().flex_wrap().gap_x(px(22.0)).text_color(look.dim).children(facts))
             .child(bar)
-            .child(says)
+            .child(legend)
             .children(beyond)
     }
 }

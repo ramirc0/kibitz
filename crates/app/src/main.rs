@@ -25,6 +25,7 @@ mod media;
 mod memory;
 mod moment;
 mod mp4;
+mod pace;
 mod picture;
 mod playback;
 mod record;
@@ -37,6 +38,7 @@ mod settings;
 mod setup;
 mod sound;
 mod source;
+mod still;
 mod windowless;
 
 use std::time::Duration;
@@ -64,10 +66,10 @@ use setup::{Setup, config_folder, log_path, state_folder};
 struct Arguments {
     /// Channels to open, or recordings as `WARM:FULL`. Without any, those of last time open.
     channels: Vec<String>,
-    /// The layout. Without one, a page asks.
+    /// The layout.
     #[arg(long)]
     layout: Option<SharedString>,
-    /// The look. Without one, F8 goes through them.
+    /// The look.
     #[arg(long)]
     look: Option<SharedString>,
     /// Start without sound.

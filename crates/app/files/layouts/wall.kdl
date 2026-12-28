@@ -1,14 +1,17 @@
-about "The streams themselves. For many streams with one chat."
+// The streams themselves. For many streams with one chat.
 
 panes {
     row {
-        wall
+        column {
+            wall
+            caption
+        }
         chat of="all" width=340
     }
     status
 }
 tall {
-    wall height="50%"
+    wall
     chat of="all"
     status
 }

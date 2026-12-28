@@ -1,10 +1,11 @@
 //! The card of a chatter: who they are, what they wrote, and what the viewer noted about them.
 
 use gpui::{
-    Context, Div, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    img, px,
+    Anchor, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, Window, anchored, div, img, point, px,
 };
 
+use super::elements::{heading, key, raised, tip, tips};
 use super::{App, Ask, Page};
 use crate::badges::is_shown;
 use crate::chat::{Line, Person};
@@ -15,7 +16,11 @@ use crate::room::{Images, time_of_day};
 use crate::settings::Settings;
 
 /// Messages that the card shows.
-const MESSAGES: usize = 8;
+const MESSAGES: usize = 6;
+
+const WIDTH: f32 = 372.0;
+
+const FACE: Pixels = px(46.0);
 
 /// The card of whoever wrote a message.
 pub struct Card {
@@ -29,7 +34,7 @@ impl App {
     /// Opens the card of who wrote this message.
     pub(super) fn show_card(&mut self, line: Option<Line>, cx: &mut Context<Self>) {
         let Some(line) = line.filter(|line| !line.login.is_empty()) else {
-            return self.say("Choose a message with j and k first", cx);
+            return self.say("No message selected", cx);
         };
         self.chat.ask_about(&line.login);
         self.page = Some(Page::Card(Box::new(Card { line, person: None })));
@@ -44,6 +49,15 @@ impl App {
             person.face.iter().for_each(|face| self.chat.fetch(face));
             card.person = Some(person);
             cx.notify();
+        }
+    }
+
+    /// Whether what a page asks for has a place on that page.
+    pub(super) fn asks_in_place(&self) -> bool {
+        match (&self.ask, &self.page) {
+            (Some(Ask::Note(_)), Some(Page::Card(_))) | (Some(Ask::Recordings), Some(Page::Recordings(_))) => true,
+            (Some(ask), Some(Page::Options(options))) => options.has_place_for(ask),
+            _ => false,
         }
     }
 
@@ -77,59 +91,79 @@ impl App {
     pub(super) fn card(&self, card: &Card, look: &Look, cx: &mut Context<Self>) -> Div {
         let (line, settings) = (&card.line, cx.global::<Settings>());
         let images = cx.global::<Images>();
+        let color = look.name_color(line.color);
         let face = card.person.as_ref().and_then(|person| person.face.as_ref()).and_then(|face| images.0.get(face));
+        let face = match face {
+            Some(face) => img(face.clone()).flex_none().size(FACE).rounded_full().into_any_element(),
+            None => {
+                let letter = line.name.chars().next().unwrap_or(' ').to_uppercase().to_string();
+                let circle = div().flex_none().size(FACE).rounded_full().bg(color).text_color(look.raised);
+                let circle = circle.flex().items_center().justify_center().text_size(px(20.0));
+                circle.font_weight(FontWeight::BOLD).child(letter).into_any_element()
+            }
+        };
         let since = card.person.as_ref().and_then(|person| person.since);
-        let since = since.map(|since| format!("on Twitch since {}", since.format("%B %Y")));
-        let name = div()
-            .font(look.name_font.clone())
-            .text_size(look.size * 1.4)
-            .line_height(look.line_height * 1.4)
-            .text_color(look.name_color(line.color))
-            .child(line.name.clone());
-        let head = div()
-            .flex()
-            .gap_3()
-            .items_center()
-            .children(face.map(|face| img(face.clone()).size(px(48.0))))
-            .child(div().child(name).child(div().text_color(look.dim).child(since.unwrap_or_default())));
+        let since = since.map(|since| format!("since {}", since.format("%B %Y"))).unwrap_or_default();
+        let name = heading(line.name.clone(), 18.0, look).text_color(color).truncate();
+        let titles = div().min_w_0().child(name).child(div().text_color(look.dim).child(since));
+        let head = div().flex().gap(px(12.0)).items_center().child(face).child(titles);
         let badges = line.badges.iter().filter(|badge| is_shown(badge, settings)).map(|badge| {
-            let image = images.0.get(badge.url.as_str()).map(|image| img(image.clone()).size(look.badge));
-            div().flex().gap_2().children(image).child(SharedString::from(badge.title.clone()))
+            let image = images.0.get(badge.url.as_str()).map(|image| img(image.clone()).size(px(18.0)));
+            div().flex().items_center().gap(px(6.0)).children(image).child(SharedString::from(badge.title.clone()))
         });
-        let note = self.memory.now.notes.get(&line.chatter).cloned();
+        let badges = div().flex().flex_wrap().gap_x(px(16.0)).gap_y(px(4.0)).children(badges.collect::<Vec<_>>());
+        let note = match self.memory.now.notes.get(&line.chatter) {
+            _ if matches!(self.ask, Some(Ask::Note(_))) => self.text(),
+            Some(note) => div().min_w_0().child(SharedString::from(note.clone())),
+            None => div().text_color(look.faint).child("note"),
+        };
+        let note = div()
+            .id("note")
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .bg(look.shelf)
+            .rounded(look.radius)
+            .cursor_pointer()
+            .child(key("e", look))
+            .child(note)
+            .on_click(cx.listener(|app, _, window, cx| app.press_on_card("e", window, cx)));
         let origin = line.origin.as_ref().or(self.tabs.get(self.current).map(|tab| &tab.name));
         let room = self.tabs.iter().find(|tab| Some(&tab.name) == origin).map(|tab| tab.room.read(cx));
         let theirs = room.map(|room| room.messages_of(&line.chatter)).unwrap_or_default();
-        let messages = if theirs.len() == 1 { "message" } else { "messages" };
-        let count = format!("{} {messages} while you were here", theirs.len());
+        let count = format!("{} {}", theirs.len(), if theirs.len() == 1 { "message" } else { "messages" });
         let messages = theirs.iter().rev().take(MESSAGES).rev().map(|line| {
             let time = div().flex_none().text_color(look.faint).child(time_of_day(line.sent, "%H:%M"));
-            let text = div().min_w_0().child(SharedString::from(line.text.clone()));
-            div().flex().gap_2().child(time).child(if line.is_deleted { text.line_through() } else { text })
+            let text = div().flex_1().min_w_0().child(SharedString::from(line.text.clone()));
+            div().flex().gap(px(9.0)).child(time).child(if line.is_deleted { text.line_through() } else { text })
         });
-        let messages: Vec<_> = messages.collect();
-        let badges: Vec<_> = badges.collect();
-        let actions =
-            [("r", "reply"), ("*", "step through"), ("h", "highlight"), ("x", "hide"), ("e", "note"), ("g", "Twitch")];
+        let messages = div().flex().flex_col().gap(px(5.0)).children(messages.collect::<Vec<_>>());
+        let actions = [("r", "reply"), ("*", "step through"), ("h", "highlight"), ("x", "hide"), ("g", "Twitch")];
         let actions = actions.map(|(key, does)| {
-            let action = div().id(key).flex().gap_1().cursor_pointer().hover(|action| action.bg(look.picked));
-            action
-                .child(div().font(look.name_font.clone()).child(key))
-                .child(div().text_color(look.dim).child(does))
-                .on_click(cx.listener(move |app, _, window, cx| {
-                    app.press_on_card(key, window, cx);
-                    cx.notify();
-                }))
+            let action = tip(key, does, look).id(key).cursor_pointer().hover(|action| action.text_color(look.text));
+            let action = action.on_click(cx.listener(move |app, _, window, cx| {
+                app.press_on_card(key, window, cx);
+                cx.notify();
+            }));
+            action.into_any_element()
         });
-        self.page(look)
-            .w(px(460.0))
-            .child(head)
-            .children(badges)
-            .children(
-                note.map(|note| div().border_l_2().border_color(look.current).pl_2().child(SharedString::from(note))),
-            )
-            .child(div().pt_2().text_color(look.dim).child(count))
-            .children(messages)
-            .child(div().pt_2().flex().flex_wrap().gap_3().children(actions))
+        let body = div().px(px(18.0)).py(px(16.0)).flex().flex_col().gap(px(11.0)).child(head);
+        let body = body.children((!line.badges.is_empty()).then_some(badges)).child(note);
+        let body = body.child(div().text_color(look.dim).child(count)).child(messages);
+        let card = raised(look).w(px(WIDTH)).max_w(self.size.width).child(body).child(tips(actions, look));
+        let card = card.on_mouse_down_out(cx.listener(|app, _, _, cx| app.close_page(cx)));
+        let beside = self.room().map(|room| room.read(cx).cursor_area.get()).filter(|area| area.size.width > px(0.0));
+        let Some(area) = beside else {
+            return div().absolute().inset_0().flex().items_center().justify_center().child(card);
+        };
+        let (corner, position) = if area.left() > px(WIDTH) {
+            (Anchor::TopRight, point(area.left() - px(8.0), area.top() - px(32.0)))
+        } else {
+            (Anchor::TopLeft, point(area.right() + px(8.0), area.top() - px(32.0)))
+        };
+        let card = anchored().anchor(corner).position(position).snap_to_window_with_margin(px(8.0)).child(card);
+        div().absolute().size_0().child(card)
     }
 }

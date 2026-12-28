@@ -1,16 +1,19 @@
-about "Names show only while you change channels. One large picture with chat on top of it."
+// Names show only while you change channels. One large picture with chat on top of it.
 
 panes {
     layers {
         picture
-        chat side="right" width=340
-        names side="left" width=300 brief=#true
-        status brief=#true
+        second right="2%" top="67%" width="26%"
+        chat right="2%" top="6%" width=380 height="60%"
+        names left=0 bottom=0 brief=#true
+        status bottom=0 brief=#true
     }
 }
 tall {
-    picture
+    layers {
+        picture
+        names left=0 bottom=0 brief=#true
+    }
     chat
-    names height=120 brief=#true
     status brief=#true
 }

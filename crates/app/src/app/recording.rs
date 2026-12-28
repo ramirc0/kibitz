@@ -18,7 +18,7 @@ use crate::chat::Line;
 use crate::info::{Info, duration};
 use crate::moment::Moment;
 use crate::mp4;
-use crate::record::{RATE, Recorder, State};
+use crate::record::{Progress, RATE, Recorder, State};
 use crate::saved::{ABOUT, CHAT, about_line, chat_line};
 use crate::segment::Arrived;
 use crate::settings::{ALWAYS, AUTOSTART, CLIP_MP4, RECORD_CHAT, RECORDINGS, STAY_AWAKE, WARN, WHEN_FULL};
@@ -54,6 +54,18 @@ pub struct Desk {
     awake: Option<Awake>,
     /// Leaves the screen on.
     showing: Option<Awake>,
+}
+
+/// The numbers of a running recording.
+pub struct Figures {
+    /// Bytes per second.
+    pub rate: f64,
+    /// Bytes so far.
+    pub bytes: f64,
+    /// Seconds so far.
+    pub seconds: f64,
+    /// Bytes that it probably has at the end.
+    pub likely: Option<f64>,
 }
 
 struct Running {
@@ -150,15 +162,16 @@ impl Desk {
         }
     }
 
-    /// What a running recording takes that has `seconds` so far.
-    pub fn outlook(&self, name: &str, seconds: f64) -> Option<String> {
+    /// The numbers of a running recording.
+    pub fn figures(&self, name: &str) -> Option<Figures> {
         let running = self.running.get(name)?;
-        let rate = running.recorder.progress().rate;
-        let per_hour = format!("{:.1} GB per hour", rate * 3600.0 / 1e9);
-        Some(match running.likely_rest() {
-            Some(rest) => format!("{per_hour}, likely {:.1} GB in all", (seconds * rate + rest) / 1e9),
-            None => per_hour,
-        })
+        let Progress { rate, bytes, seconds, .. } = running.recorder.progress();
+        Some(Figures { rate, bytes, seconds, likely: running.likely_rest().map(|rest| bytes + rest) })
+    }
+
+    /// The channels that are recorded, and what their recordings have done so far.
+    pub fn running(&self) -> impl Iterator<Item = (&str, Progress)> {
+        self.running.iter().map(|(name, running)| (name.as_str(), running.recorder.progress()))
     }
 
     /// Recordings that have just turned out not to fit: their names, what all of them still take, and what is left.
@@ -312,18 +325,14 @@ impl App {
             let (title, text) = match state {
                 State::Waiting | State::Running if before == State::Waiting => continue,
                 State::Waiting => continue,
-                State::Running => (format!("The recording of {name} goes on"), "There is a gap in it.".to_owned()),
+                State::Running => (format!("The recording of {name} goes on"), "With a gap".to_owned()),
                 State::NoRoom => (format!("The recording of {name} stopped"), self.why_no_room()),
-                State::Refused => {
-                    (format!("The recording of {name} stopped"), "The disk refuses to take more.".to_owned())
-                }
-                State::DiskMissing => {
-                    (format!("The recording of {name} stopped"), "The disk with your recordings is gone.".to_owned())
-                }
+                State::Refused => (format!("The recording of {name} stopped"), "The disk refuses to write".to_owned()),
+                State::DiskMissing => (format!("The recording of {name} stopped"), "The disk is gone".to_owned()),
                 State::Ended => {
                     self.desk.running.remove(&name);
                     self.leave_unused(&name);
-                    (format!("The stream of {name} is over"), "Its recording is saved.".to_owned())
+                    (format!("The stream of {name} is over"), "Recording saved".to_owned())
                 }
             };
             self.tell(Alert { title, text, channel: Some(name.into()) }, cx);
@@ -342,7 +351,7 @@ impl App {
             _ => {}
         }
         let shows_library = matches!(self.page, Some(Page::Recordings(_)));
-        if now - self.desk.looked_at_room >= ROOM_INTERVAL && (shows_library || !self.desk.running.is_empty()) {
+        if now - self.desk.looked_at_room >= ROOM_INTERVAL {
             self.desk.looked_at_room = now;
             self.look_at_room(cx);
             if shows_library {
@@ -372,20 +381,16 @@ impl App {
     fn warn_about_room(&mut self, cx: &mut Context<Self>) {
         let deletes = self.setup.settings.text(&WHEN_FULL) != "stop";
         if let Some((names, rest, left)) = self.desk.newly_too_large().filter(|_| !deletes) {
-            let title = format!("The recording of {names} will probably not fit");
-            let text = format!(
-                "What runs still takes about {:.0} GB, and there is room for {:.0} GB. Delete a recording, or raise the limit.",
-                rest / 1e9,
-                left / 1e9
-            );
+            let title = format!("The recording of {names} will not fit");
+            let text = format!("It needs {:.0} GB, and {:.0} GB are left.", rest / 1e9, left / 1e9);
             self.tell(Alert { title, text, channel: None }, cx);
         }
         let Some(left) = self.seconds_left().filter(|_| !deletes && !self.desk.running.is_empty()) else { return };
         if left > self.setup.settings.amount(&WARN) * 60.0 {
             self.desk.has_warned = false;
         } else if !std::mem::replace(&mut self.desk.has_warned, true) {
-            let text = "Delete a recording, or raise the limit. Otherwise recording stops then.".to_owned();
-            let title = format!("Room for {:.0} more minutes of recording", left / 60.0);
+            let title = format!("Recording stops in {:.0} min", left / 60.0);
+            let text = self.desk.room.map_or_else(String::new, |room| format!("{:.1} GB left", room.left as f64 / 1e9));
             self.tell(Alert { title, text, channel: None }, cx);
         }
     }
@@ -395,14 +400,10 @@ impl App {
         let gigabytes = |bytes: u64| bytes / 1_000_000_000;
         match self.desk.room {
             Some(room) if room.used + rules.floor / 4 >= rules.limit => {
-                format!("Recordings reached their limit of {} GB.", gigabytes(rules.limit))
+                format!("Limit of {} GB reached", gigabytes(rules.limit))
             }
-            Some(room) => format!(
-                "The disk has {} GB left, and {} GB stay free. It goes on by itself when there is room.",
-                gigabytes(room.free),
-                gigabytes(rules.floor)
-            ),
-            None => "There is no room left.".to_owned(),
+            Some(room) => format!("The disk has {} GB left", gigabytes(room.free),),
+            None => "No room left".to_owned(),
         }
     }
 
@@ -422,7 +423,7 @@ impl App {
         let name = format!("{}{CLIP}", tab.channel_name());
         let length: f64 = segments.iter().map(Arrived::duration).sum();
         let wants_mp4 = self.setup.settings.is_on(&CLIP_MP4);
-        self.say(format!("Saving a clip of {length:.0} seconds"), cx);
+        self.say(format!("Saving {length:.0} s"), cx);
         let write = async move {
             let folder = write_clip(&library, &name, segments, &about, &chat)?;
             if wants_mp4 { mp4::save(&library, &folder, &name, SystemTime::now()) } else { Ok(0.0) }
@@ -431,7 +432,7 @@ impl App {
             let written = cx.background_executor().spawn(write).await;
             let note = match written {
                 Ok(missing) if missing > 1.0 => format!("The clip is saved. {}", without(missing)),
-                Ok(_) => format!("A clip of {length:.0} seconds is saved"),
+                Ok(_) => format!("Clip of {length:.0} s saved"),
                 Err(error) => format!("The clip is not complete: {error:#}"),
             };
             let _ = app.update(cx, |app, cx| {
@@ -449,14 +450,14 @@ impl App {
             Err(error) => return self.say(format!("{error:#}"), cx),
         };
         if mp4::saved_in(&saved.folder).is_some() {
-            return self.say("There is an MP4 already. o shows it", cx);
+            return self.say("There is an MP4 already", cx);
         }
         self.say(format!("Saving {} as an MP4", saved.name), cx);
         cx.spawn(async move |app, cx| {
             let save = async move { mp4::save(&library, &saved.folder, &saved.name, saved.started) };
             let note = match cx.background_executor().spawn(save).await {
                 Ok(missing) if missing > 1.0 => without(missing),
-                Ok(_) => "The MP4 is saved. o shows it".to_owned(),
+                Ok(_) => "MP4 saved".to_owned(),
                 Err(error) => format!("{error:#}"),
             };
             let _ = app.update(cx, |app, cx| {
@@ -475,7 +476,7 @@ fn is_playing(tab: &Tab) -> bool {
 
 /// Says what an MP4 lacks.
 fn without(missing: f64) -> String {
-    format!("Its MP4 lacks {}, where the pictures had another size", duration(missing))
+    format!("MP4 saved, {} missing", duration(missing))
 }
 
 fn write_clip(library: &Arc<Library>, name: &str, segments: Vec<Arrived>, about: &str, chat: &str) -> Result<PathBuf> {

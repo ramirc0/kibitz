@@ -4,7 +4,7 @@ use gpui::{Context, SharedString, Window};
 
 use super::{App, Ask, Mode};
 use crate::keys::Command;
-use crate::settings::{self, CLIENT, Settings, Value};
+use crate::settings::{self, Settings, Value};
 
 /// Words of the command line that are no command of a key.
 const WORDS: [&str; 5] = ["close-window", "open", "quit", "reload", "website-token"];
@@ -71,11 +71,11 @@ impl App {
     pub(super) fn ask(&mut self, ask: Ask, text: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
         let placeholder = match &ask {
             Ask::Setting(setting) => setting.name,
-            Ask::Filter => "highlight, mention or hide, then what it is about",
-            Ask::Note(_) => "What do you want to remember?",
-            Ask::Client => "Client ID",
-            Ask::Recordings => "A name, a title, or something from chat",
-            Ask::WebsiteToken => "Paste the token. Nothing here deletes the one in the keyring",
+            Ask::Option => "Search",
+            Ask::Filter => "hide word \"spoiler\"",
+            Ask::Note(_) => "Note",
+            Ask::Recordings => "Search",
+            Ask::WebsiteToken => "Website token",
         };
         let text = text.into();
         let is_secret = matches!(ask, Ask::WebsiteToken);
@@ -114,10 +114,6 @@ impl App {
                 } else {
                     notes.insert(chatter, text.to_owned())
                 };
-            }
-            Some(Ask::Client) if !text.is_empty() => {
-                self.choose(&CLIENT, Some(Value::Text(text.to_owned().into())), window, cx);
-                self.start_to_sign_in(window, cx);
             }
             _ => {}
         }

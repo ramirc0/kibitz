@@ -56,6 +56,10 @@ pub struct Progress {
     pub state: State,
     /// Bytes per second.
     pub rate: f64,
+    /// Bytes so far.
+    pub bytes: f64,
+    /// Seconds so far.
+    pub seconds: f64,
 }
 
 /// Something that belongs beside the video.
@@ -77,7 +81,7 @@ impl Recorder {
     pub fn start(name: &str, library: &Arc<Library>) -> Self {
         let end = EndOnDrop::default();
         let shelf = Arc::new(Shelf::new(KEPT, None, format!("{name}, recorded,")));
-        let progress = Progress { state: State::Waiting, rate: RATE };
+        let progress = Progress { state: State::Waiting, rate: RATE, bytes: 0.0, seconds: 0.0 };
         let progress = Arc::new(Mutex::new(progress));
         let (notes, arriving) = mpsc::channel();
         // The stream can end by itself. The writer then saves what is left.
@@ -172,7 +176,7 @@ impl Writer {
                 next = segment.end();
                 bytes += segment.bytes.len() as f64;
                 seconds += segment.duration;
-                self.report(outcome, bytes / seconds.max(1.0));
+                self.report(outcome, bytes, seconds);
             }
             // The folder appears with the first segment.
             if seconds > 0.0 && (is_last || chat_written.elapsed() >= CHAT_INTERVAL) {
@@ -185,14 +189,15 @@ impl Writer {
         }
     }
 
-    fn report(&self, outcome: Outcome, rate: f64) {
+    fn report(&self, outcome: Outcome, bytes: f64, seconds: f64) {
         let state = match outcome {
             Outcome::Saved => State::Running,
             Outcome::NoRoom => State::NoRoom,
             Outcome::Refused => State::Refused,
             Outcome::DiskMissing => State::DiskMissing,
         };
-        *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = Progress { state, rate };
+        let progress = Progress { state, rate: bytes / seconds.max(1.0), bytes, seconds };
+        *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = progress;
     }
 
     fn write_notes(&mut self) -> Result<()> {

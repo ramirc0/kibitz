@@ -3,24 +3,23 @@
 use std::time::Instant;
 
 use gpui::{
-    Context, Div, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    Context, Div, FontWeight, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, px, relative,
 };
 use twitch::chat::ChatAuth;
 use twitch::helix::Token;
 
-use super::{App, Ask, Page};
+use super::elements::{heading, raised};
+use super::{App, Page};
 use crate::account::Code;
 use crate::info::duration;
 use crate::look::Look;
 use crate::settings::CLIENT;
 
-/// Where the viewer registers an app of their own.
-const REGISTER: &str = "https://dev.twitch.tv/console/apps/create";
-
 /// Where signing in is.
 pub enum SignIn {
-    /// Twitch wants to know which app asks, and nobody has said it.
-    NeedsClient,
+    /// This build has no number under which Twitch knows it.
+    NoClient,
     /// The code is on its way.
     Asking,
     /// Twitch waits for the viewer.
@@ -65,13 +64,13 @@ impl App {
         match token {
             "" => {
                 self.chat.keep_website_token(None);
-                self.say("The website token is gone", cx);
+                self.say("Token deleted", cx);
             }
             _ if is_token => {
                 self.chat.keep_website_token(Some(token.to_owned()));
-                self.say("The keyring holds the token. Channels that open from now on use it", cx);
+                self.say("Token saved", cx);
             }
-            _ => return self.say("This is no token of the website", cx),
+            _ => return self.say("Not a website token", cx),
         }
         self.memory.now.has_website_token = !token.is_empty();
     }
@@ -79,7 +78,7 @@ impl App {
     pub(super) fn start_to_sign_in(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let client = self.setup.settings.text(&CLIENT);
         self.page = Some(Page::SignIn(if client.is_empty() {
-            SignIn::NeedsClient
+            SignIn::NoClient
         } else {
             self.chat.ask_for_code(&client);
             SignIn::Asking
@@ -92,14 +91,7 @@ impl App {
         let Some(Page::SignIn(state)) = &self.page else { return };
         match (key, state) {
             ("Enter", SignIn::Waiting(code)) => cx.open_url(&code.address),
-            ("Enter", SignIn::NeedsClient) => {
-                self.ask(Ask::Client, self.setup.settings.text(&CLIENT), window, cx);
-            }
-            ("o", SignIn::NeedsClient) => cx.open_url(REGISTER),
             ("Enter", SignIn::Failed(_)) => self.start_to_sign_in(window, cx),
-            ("c", SignIn::Failed(_)) => {
-                self.ask(Ask::Client, self.setup.settings.text(&CLIENT), window, cx);
-            }
             _ => {}
         }
     }
@@ -134,57 +126,54 @@ impl App {
         cx.notify();
     }
 
-    pub(super) fn sign_in_page(&self, state: &SignIn, look: &Look, cx: &mut Context<Self>) -> Div {
-        let line = |text: &'static str| div().text_color(look.dim).child(text);
-        let button = |key: &'static str, text: &'static str| {
+    pub(super) fn sign_in_box(&self, state: &SignIn, look: &Look, cx: &mut Context<Self>) -> Div {
+        let button = |text: &'static str| {
             div()
-                .id(key)
-                .px_3()
-                .py_1()
-                .border_1()
-                .border_color(look.line)
+                .id("sign-in-enter")
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .py(px(9.0))
+                .rounded(look.radius)
+                .bg(look.current)
+                .text_color(look.on_current)
+                .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
-                .hover(|button| button.bg(look.picked))
+                .hover(|button| button.opacity(0.85))
                 .child(text)
-                .on_click(cx.listener(move |app, _, window, cx| app.press_on_sign_in(key, window, cx)))
+                .on_click(cx.listener(|app, _, window, cx| app.press_on_sign_in("Enter", window, cx)))
         };
-        let title = div().font(look.name_font.clone()).text_size(look.size * 1.4).pb_2().child("Sign in to Twitch");
-        let page = self.page(look).w(px(560.0)).gap_2().child(title);
+        let code = |letters: SharedString| {
+            div()
+                .py(px(16.0))
+                .flex()
+                .justify_center()
+                .font(look.code_font.clone())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(58.0))
+                .line_height(px(64.0))
+                .bg(look.picked)
+                .rounded(look.radius)
+                .child(letters)
+        };
+        let page = raised(look).w(px(520.0)).max_w(relative(0.92)).px(px(30.0)).py(px(26.0));
+        let page = page.flex().flex_col().gap(px(15.0)).child(heading("Sign in to Twitch", 22.0, look));
         let page = match state {
-            SignIn::NeedsClient => page
-                .child("Twitch wants to know which app asks. This app has no public registration yet, so it needs one of yours.")
-                .child(line("1. Open Twitch's page for developers. Any name will do, and http://localhost as the address."))
-                .child(line("2. Choose the client type Public, then copy the client ID."))
-                .child(line("3. Paste it here. It is no secret."))
-                .child(div().pt_2().flex().gap_2().child(button("o", "o  Open Twitch")).child(button("Enter", "Enter  Paste the client ID"))),
-            SignIn::Asking => page.child("Asking Twitch for a code …"),
-            SignIn::Waiting(code) => {
-                let left = code.until.saturating_duration_since(Instant::now()).as_secs_f64();
-                let letters = div()
-                    .py_3()
-                    .text_size(look.size * 2.6)
-                    .line_height(look.line_height * 2.6)
-                    .font(look.name_font.clone())
-                    .child(code.letters.clone());
-                page.child("Confirm this code on Twitch. On a phone, go to twitch.tv/activate and type it.")
-                    .child(letters)
-                    .child(line("The code opens your account to this app, so never type one that somebody else gave you."))
-                    .child(button("Enter", "Enter  Open Twitch with the code"))
-                    .child(div().text_color(look.dim).child(format!("Waiting for you. The code lasts another {}.", duration(left))))
+            SignIn::NoClient => page.child(div().text_color(look.dim).child("This build has no client ID.")),
+            SignIn::Asking => page.child(code("····  ····".into()).text_color(look.faint)),
+            SignIn::Waiting(shown) => {
+                let left = shown.until.saturating_duration_since(Instant::now()).as_secs_f64();
+                let left = div().text_color(look.dim).child(duration(left));
+                let row =
+                    div().flex().items_center().gap(px(16.0)).child(button("Open twitch.tv/activate")).child(left);
+                page.child(code(shown.letters.clone())).child(row)
             }
             SignIn::Failed(problem) => page
                 .child(div().text_color(look.alert).child(problem.clone()))
-                .child(div().flex().gap_2().child(button("Enter", "Enter  Try again")).child(button("c", "c  Another client ID"))),
+                .child(div().flex().child(button("Try again"))),
         };
-        page.child(div().pt_3().child("The app can then"))
-            .child(line("read chat, write as you, and see who you follow and which emotes you own."))
-            .child(div().pt_1().child("It cannot"))
-            .child(line("see your password or mail address, or follow a channel for you."))
-            .child(
-                div()
-                    .pt_2()
-                    .text_color(look.faint)
-                    .child("Escape stays signed out. Watching, reading, rewinding and recording work without."),
-            )
+        let page = page.on_mouse_down_out(cx.listener(|app, _, _, cx| app.close_page(cx)));
+        div().absolute().inset_0().flex().items_center().justify_center().child(page)
     }
 }

@@ -1,116 +1,143 @@
-//! The page of the first launch: which layout, which look, which keys, and whether chat has a past.
+//! What shows while no channel is open: a line for a name, signing in, and the choice of keys.
 
-use gpui::{
-    Context, Div, InteractiveElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, div, px,
-};
+use gpui::{Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px, relative};
 
-use super::App;
+use super::elements::{face, field, heading, key, name, switch};
+use super::panes::button;
+use super::{App, Mode};
+use crate::info::short;
+use crate::keys::Command;
 use crate::look::Look;
-use crate::settings::{HISTORY, KEY_SET, LOOK, Value};
+use crate::settings::{HISTORY, KEY_SET, Value};
+
+/// Live channels that the page offers.
+const OFFERED: usize = 8;
+
+/// Keys that show how the sets differ: `familiar`, then `vim`.
+const SETS: [(&str, &str, [(&str, &str); 4]); 2] = [
+    (
+        "familiar",
+        "Familiar",
+        [("Ctrl-Tab", "next channel"), ("f", "fullscreen"), ("Enter", "write"), ("Ctrl-f", "search")],
+    ),
+    ("vim", "Vim", [("g t", "next channel"), ("F", "fullscreen"), ("i", "write"), ("/", "search")]),
+];
 
 impl App {
-    /// Reads a key that only the first page has. Returns whether it was one.
-    pub(super) fn press_on_first_page(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let (setting, value) = match key {
-            "v" => (&KEY_SET, Value::Text("vim".into())),
-            "f" => (&KEY_SET, Value::Text("familiar".into())),
-            "r" => (&HISTORY, Value::Switch(!self.setup.settings.is_on(&HISTORY))),
-            _ => return false,
-        };
-        self.choose(setting, Some(value), window, cx);
-        true
-    }
-
-    /// Asks what suits the viewer, for as long as nobody chose a layout.
     pub(super) fn first_page(&self, look: &Look, cx: &mut Context<Self>) -> Div {
-        let heading = |text: &'static str| div().pt_3().pb_1().text_color(look.dim).child(text);
-        let choice = |id: SharedString, key: String, is_chosen: bool| {
-            let row = div().id(id).px_2().py_1().flex().gap_3().cursor_pointer().hover(|row| row.bg(look.picked));
-            let row = if is_chosen { row.bg(look.picked) } else { row };
-            row.child(div().w(px(28.0)).flex_none().text_color(look.dim).child(key))
-        };
-        let name = |name: &str| div().flex_none().w(px(72.0)).font(look.name_font.clone()).child(name.to_owned());
-        let settings = &self.setup.settings;
-
-        let looks = self.setup.looks.iter().map(|(known, shown)| {
-            let chosen = known.clone();
-            let swatch = |color| div().size(px(12.0)).bg(color);
-            let swatches = div().flex().border_1().border_color(look.line);
-            let swatches = swatches.children([shown.panel, shown.text, shown.current].map(swatch));
-            choice(format!("look-{known}").into(), String::new(), settings.text(&LOOK) == *known)
-                .items_center()
-                .child(swatches)
-                .child(known.clone())
+        let address = field(look)
+            .flex()
+            .items_center()
+            .px(px(16.0))
+            .py(px(10.0))
+            .text_size(px(20.0))
+            .line_height(px(28.0))
+            .child(div().flex_none().text_color(look.dim).child("twitch.tv/"));
+        // The picker lies over the page and has the line then.
+        let address = if self.mode == Mode::Picking { address.child(self.text().h(px(28.0))) } else { address };
+        let address =
+            address.id("address").on_click(cx.listener(|app, _, window, cx| app.enter(Mode::Picking, window, cx)));
+        let part = |text: &'static str| heading(text, 13.0, look).mt(px(16.0)).mb(px(8.0)).text_color(look.dim);
+        let chosen = self.setup.settings.text(&KEY_SET);
+        let sets = SETS.map(|(set, title, keys)| {
+            let rows = keys.map(|(typed, does)| {
+                let typed = div().w(px(70.0)).flex_none().flex().justify_end().child(key(typed, look));
+                div().flex().items_center().gap(px(12.0)).h(px(22.0)).child(typed).child(does)
+            });
+            let edge = if chosen == set { look.current } else { look.edge };
+            div()
+                .id(set)
+                .flex_1()
+                .px(px(16.0))
+                .py(px(12.0))
+                .bg(look.shelf)
+                .border_2()
+                .border_color(edge)
+                .rounded(look.radius)
+                .cursor_pointer()
+                .child(name(title, look).mb(px(6.0)))
+                .children(rows)
                 .on_click(cx.listener(move |app, _, window, cx| {
-                    app.choose(&LOOK, Some(Value::Text(chosen.clone())), window, cx);
+                    app.choose(&KEY_SET, Some(Value::Text(set.into())), window, cx);
+                    app.ask_for_channel(window, cx);
                 }))
         });
-        let key_sets = [
-            ("v", "vim", "Modes, counts and motions, as in Vim."),
-            ("f", "familiar", "The keys of Twitch and Chatterino."),
-        ];
-        let key_sets = key_sets.map(|(key, set, about)| {
-            choice(set.into(), key.into(), settings.text(&KEY_SET) == set).child(name(set)).child(about).on_click(
-                cx.listener(move |app, _, window, cx| {
-                    app.press_on_first_page(key, window, cx);
-                }),
-            )
-        });
-        let past = choice("past".into(), "r".into(), settings.is_on(&HISTORY))
-            .child(name(if settings.is_on(&HISTORY) { "yes" } else { "no" }))
-            .child(div().flex_1().min_w_0().child(HISTORY.about))
-            .on_click(cx.listener(|app, _, window, cx| {
-                app.press_on_first_page("r", window, cx);
+        let has_past = self.setup.settings.is_on(&HISTORY);
+        let past = div()
+            .id("past")
+            .mt(px(16.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .child(HISTORY.name)
+            .child(switch(has_past, look))
+            .on_click(cx.listener(move |app, _, window, cx| {
+                app.choose(&HISTORY, Some(Value::Switch(!has_past)), window, cx);
+                app.ask_for_channel(window, cx);
             }));
-
-        let title = div().text_size(look.size * 1.4).font(look.name_font.clone()).child("How do you want to watch?");
-        let page = self
-            .page(look)
-            .id("first-page")
-            .overflow_y_scroll()
-            .max_w(px(720.0))
-            .child(title)
-            .child(div().text_color(look.dim).child("Everything here can change at any time."))
-            .child(heading("Look. F8 goes through them"))
-            .child(div().flex().flex_wrap().children(looks.collect::<Vec<Stateful<Div>>>()))
-            .child(heading("Keys"))
-            .children(key_sets)
-            .child(heading("Messages from before you came"))
-            .child(past)
-            .child(heading("Layout. This one starts the app"))
-            .children(self.layout_choices(look, cx));
-        div().max_h_full().flex().flex_col().child(page)
+        let entry = |id, text: &'static str, does: Command, cx: &mut Context<Self>| {
+            let entry = div().px(px(14.0)).py(px(6.0)).rounded(look.radius).bg(look.key).child(text);
+            button(id, entry, does, cx).hover(|entry| entry.bg(look.edge))
+        };
+        let is_signed_in = self.account.is_some();
+        let sign_in = (!is_signed_in).then(|| {
+            entry("first-sign-in", "Sign in", Command::SignIn, cx).bg(look.current).text_color(look.on_current)
+        });
+        let entries = div()
+            .flex()
+            .gap(px(8.0))
+            .mt(px(10.0))
+            .children(sign_in.map(|sign_in| sign_in.hover(|entry| entry.opacity(0.85))))
+            .child(entry("first-settings", "Settings", Command::Settings, cx))
+            .child(entry("first-recordings", "Recordings", Command::Recordings, cx));
+        let page = div()
+            .w(px(640.0))
+            .max_w(relative(0.94))
+            .flex()
+            .flex_col()
+            .child(heading("Which channel?", 34.0, look).mb(px(10.0)))
+            .child(address)
+            .children(self.offered(look, cx))
+            .child(entries)
+            .child(part("Keys"))
+            .child(div().flex().gap(px(12.0)).children(sets))
+            .child(past);
+        div().absolute().inset_0().bg(look.panel).flex().items_center().justify_center().child(page)
     }
 
-    /// One row for each layout that has a key.
-    fn layout_choices(&self, look: &Look, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        let mut layouts: Vec<_> = self
-            .setup
-            .layouts
-            .iter()
-            .filter_map(|(name, layout)| {
-                let command = format!("layout {name}");
-                let (key, _) = self.setup.keys.all().find(|(_, does)| *does == command)?;
-                Some((key, name, layout))
-            })
-            .collect();
-        layouts.sort_by(|one, other| one.0.cmp(&other.0));
-        let rows = layouts.into_iter().enumerate().map(|(index, (key, name, layout))| {
-            let chosen = name.clone();
-            div()
-                .id(("layout", index))
-                .px_2()
-                .py_1()
+    /// The channels that fit what is typed, or that the viewer follows and that are live.
+    fn offered(&self, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
+        let found = self.matching_channels(cx);
+        if found.is_empty() {
+            return None;
+        }
+        let picked = self.picked.min(found.len() - 1);
+        let rows = found.into_iter().take(OFFERED).enumerate().map(|(place, channel)| {
+            let info = self.info_of(&channel).cloned();
+            let title = info.as_ref().map_or(channel.clone(), |info| info.name.clone());
+            let row = div()
+                .id(("offered", place))
                 .flex()
-                .gap_3()
+                .items_center()
+                .gap(px(10.0))
+                .h(px(36.0))
+                .px(px(12.0))
+                .rounded(look.radius)
                 .cursor_pointer()
                 .hover(|row| row.bg(look.picked))
-                .child(div().w(px(28.0)).flex_none().text_color(look.dim).child(key))
-                .child(div().w(px(72.0)).flex_none().font(look.name_font.clone()).child(name.clone()))
-                .child(div().flex_1().min_w_0().child(layout.about.clone()))
-                .on_click(cx.listener(move |app, _, window, cx| app.change_layout(&chosen, window, cx)))
+                .child(face(info.as_ref(), &channel, px(24.0), look, cx))
+                .child(name(title, look))
+                .child(div().flex_1())
+                .children(info.map(|info| {
+                    div().flex().gap(px(16.0)).text_color(look.dim).child(info.category).child(short(info.viewers))
+                }))
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    app.enter(Mode::Normal, window, cx);
+                    app.go_to(&channel, window, cx);
+                }));
+            if place == picked { row.bg(look.picked) } else { row }
         });
-        rows.collect()
+        Some(div().mt(px(6.0)).children(rows.collect::<Vec<_>>()))
     }
 }

@@ -2,6 +2,7 @@
 
 use gpui::{Context, Div, ParentElement, SharedString, Styled, Window, div, img, px};
 
+use super::elements::raised;
 use super::{App, Mode};
 use crate::look::Look;
 use crate::room::Images;
@@ -95,7 +96,7 @@ impl App {
         let text = self.input().read(cx).value().trim().to_owned();
         let Some(tab) = self.tabs.get_mut(self.current).filter(|_| !text.is_empty()) else { return };
         if self.account.is_none() {
-            return self.say("Sign in to write. The draft stays", cx);
+            return self.say("Sign in to write", cx);
         }
         match self.chat.send(&tab.name, &text, tab.answers.clone()) {
             Ok(()) => {
@@ -104,49 +105,53 @@ impl App {
                 self.input().clone().update(cx, |input, cx| input.set_value("", window, cx));
                 self.in_room(cx, crate::room::Room::follow);
             }
-            Err(seconds) => {
-                self.say(format!("Not sent yet. Twitch would ignore you for an hour. Try again in {seconds} s"), cx)
-            }
+            Err(seconds) => self.say(format!("Too fast, wait {seconds} s"), cx),
         }
     }
 
-    /// The completions and the message that is answered, above the line for text.
-    pub(super) fn above_the_line(&self, look: &Look, cx: &gpui::App) -> Vec<Div> {
-        let mut parts = Vec::new();
-        let answers = self.tabs.get(self.current).and_then(|tab| tab.answers.as_ref());
-        if let Some(target) = answers.filter(|_| self.mode == Mode::Writing) {
-            let text = format!("Reply to {}: {}", target.name, target.body);
-            parts.push(div().px(look.padding).pt_1().text_color(look.dim).truncate().child(SharedString::from(text)));
-        }
+    /// The message that is answered, above the line for text.
+    pub(super) fn answered(&self, look: &Look) -> Option<Div> {
+        let target = self.tabs.get(self.current)?.answers.as_ref()?;
+        let line = div().flex().gap(px(5.0)).mb(px(4.0)).text_color(look.dim);
+        let who = div().flex_none().font(look.name_font.clone()).child(SharedString::from(target.name.clone()));
+        let what = div().min_w_0().truncate().child(SharedString::from(target.body.clone()));
+        Some(line.child("Reply to").child(who).child(what))
+    }
+
+    /// What the last word can become.
+    pub(super) fn completion_list(&self, look: &Look, cx: &gpui::App) -> Option<Div> {
         let completions = self.completions(cx);
         if completions.is_empty() {
-            return parts;
+            return None;
         }
         let images = cx.global::<Images>();
         let picked = self.picked.min(completions.len() - 1);
         let rows = completions.into_iter().enumerate().map(|(place, completion)| {
-            let image = completion.url.and_then(|url| images.0.get(&url).cloned());
+            let image = completion.url.map(|url| {
+                let image = images.0.get(&url).map(|image| img(image.clone()).max_h(look.emote));
+                div()
+                    .flex_none()
+                    .w(look.emote * 1.2)
+                    .h(look.emote)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(image)
+            });
             let row = div()
-                .px(look.padding)
                 .flex()
                 .items_center()
-                .gap_2()
-                .children(image.map(|image| img(image).h(look.emote * 0.8)))
+                .gap(px(10.0))
+                .h(look.emote + px(6.0))
+                .px(px(9.0))
+                .rounded(look.radius)
+                .children(image)
                 .child(completion.text)
                 .child(div().flex_1())
                 .child(div().text_color(look.dim).child(completion.from));
             if place == picked { row.bg(look.picked) } else { row }
         });
-        let list = div()
-            .py_1()
-            .border_t_1()
-            .border_color(look.line)
-            .bg(look.panel)
-            .text_color(look.text)
-            .children(rows.collect::<Vec<_>>())
-            .child(div().px(look.padding).pt(px(4.0)).text_color(look.faint).child("Tab takes it, Ctrl-n is the next"));
-        parts.push(list);
-        parts
+        Some(raised(look).p(px(5.0)).children(rows.collect::<Vec<_>>()))
     }
 }
 

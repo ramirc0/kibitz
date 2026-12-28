@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{Bounds, Context, Div, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div};
+use gpui::{Bounds, Context, Div, FontWeight, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, px};
 
 use super::App;
 use crate::keys::Command;
@@ -86,12 +86,15 @@ impl App {
                 .absolute()
                 .left(bounds.left())
                 .top(bounds.top())
-                .px_1()
-                .bg(look.current)
+                .px(px(4.0))
+                .bg(look.alert)
                 .text_color(look.panel)
-                .text_size(look.size * 0.9)
-                .font(look.name_font.clone())
-                .child(name.to_owned())
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .rounded(look.radius / 2.0)
+                .font(look.code_font.clone())
+                .font_weight(FontWeight::BOLD)
+                .child(name.to_uppercase())
         });
         labels.collect()
     }

@@ -1,0 +1,167 @@
+//! The line at the bottom: what the keys do now, what plays, and what records.
+
+use gpui::{Context, Div, FontWeight, InteractiveElement, ParentElement, SharedString, Styled, div, px};
+
+use super::elements::{dot, quiet_key};
+use super::panes::button;
+use super::{App, Mode, Page};
+use crate::info::duration;
+use crate::keys::Command;
+use crate::look::{Look, ModeStyle};
+
+/// The width below which only what matters most has room.
+const NARROW: f32 = 1100.0;
+
+impl App {
+    /// What the keys do now, in a word.
+    fn mode_name(&self) -> &'static str {
+        match (self.mode, &self.page) {
+            (Mode::Writing, _) => "insert",
+            (Mode::Searching, _) => "search",
+            (Mode::Picking, _) => "go to",
+            (Mode::Commanding, _) => "command",
+            (Mode::Asking, _) => "insert",
+            (Mode::Normal, Some(Page::Options(_))) => "settings",
+            (Mode::Normal, Some(Page::Recordings(_))) => "recordings",
+            (Mode::Normal, Some(Page::Help)) => "help",
+            (Mode::Normal, _) if self.is_picking_anything() => "pick",
+            (Mode::Normal, _) if self.tabs.get(self.watched()).is_some_and(|tab| tab.replay.is_some()) => "playback",
+            (Mode::Normal, _) => "normal",
+        }
+    }
+
+    pub(super) fn status(&self, area: Div, width: f32, look: &Look, cx: &mut Context<Self>) -> Div {
+        let is_narrow = width < NARROW;
+        let mode = div().h_full().flex().flex_none().items_center().px(px(12.0));
+        let mode = match look.mode {
+            ModeStyle::Plain => mode.font_weight(FontWeight::BOLD).text_color(look.current),
+            ModeStyle::Filled => mode.font_weight(FontWeight::BOLD).bg(look.current).text_color(look.on_current),
+            ModeStyle::Italic => {
+                mode.font(look.name_font.clone()).italic().text_size(px(15.0)).text_color(look.current)
+            }
+        };
+        let name = self.mode_name();
+        let name = if look.mode == ModeStyle::Italic { name.to_owned() } else { name.to_uppercase() };
+        let mut line = area
+            .occlude()
+            .flex()
+            .items_center()
+            .gap(px(18.0))
+            .pr(px(12.0))
+            .bg(look.bar)
+            .border_t_1()
+            .border_color(look.line)
+            .text_color(look.dim)
+            .text_size(look.size.min(px(13.0)).max(px(12.0)))
+            .line_height(look.status_height - px(4.0))
+            .child(mode.child(name));
+        line = match self.mode {
+            Mode::Commanding => {
+                let sign = div().flex_none().text_color(look.text).child(":");
+                line.child(div().flex_1().flex().text_color(look.text).child(sign).child(self.text()))
+            }
+            Mode::Searching => line.children(self.search_facts(look, cx)),
+            _ if self.is_searching(cx) => line.children(self.search_facts(look, cx)),
+            _ => line.children(self.playing_facts(is_narrow, look)),
+        };
+        if let Some(mistake) = self.setup.mistakes.first() {
+            line = line.child(div().min_w_0().truncate().text_color(look.alert).child(mistake.clone()));
+        } else if let Some((note, _)) = &self.note {
+            line = line.child(div().min_w_0().truncate().text_color(look.text).child(note.clone()));
+        }
+        let typed = div()
+            .flex_none()
+            .font(look.code_font.clone())
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(look.alert)
+            .child(self.typed.join(" "));
+        line = line.child(div().flex_1()).child(typed).children(self.recording_facts(look));
+        let free = self.desk.room.filter(|_| !is_narrow);
+        line = line.children(free.map(|free| part(format!("{:.0} GB free", free.free as f64 / 1e9))));
+        let entry = |id, text: &'static str, does: Command, cx: &mut Context<Self>| {
+            button(id, div().flex_none().child(text), does, cx).hover(|entry| entry.text_color(look.text))
+        };
+        if self.account.is_none() {
+            line = line.child(entry("status-sign-in", "Sign in", Command::SignIn, cx).text_color(look.current));
+        }
+        line.child(entry("status-recordings", "Recordings", Command::Recordings, cx)).child(entry(
+            "status-settings",
+            "Settings",
+            Command::Settings,
+            cx,
+        ))
+    }
+
+    fn search_facts(&self, look: &Look, cx: &gpui::App) -> Vec<Div> {
+        let (place, count) = self.room().map_or((0, 0), |room| room.read(cx).matching());
+        let searched = self.room().map_or(SharedString::default(), |room| room.read(cx).searched());
+        let code = div().flex_none().flex().font(look.code_font.clone()).text_color(look.text);
+        let code = if self.mode == Mode::Searching {
+            code.child("/").child(div().w(px(220.0)).child(self.text()))
+        } else {
+            code.child(format!("/{searched}"))
+        };
+        let found = if place > 0 { format!("{place} of {count}") } else { format!("{count} found") };
+        let moves = [Command::NextMatch, Command::PreviousMatch].map(|command| quiet_key(self.key_of(&command), look));
+        vec![code, part(found), div().flex_none().flex().gap(px(5.0)).children(moves)]
+    }
+
+    /// The channel, its quality and how far behind it is.
+    fn playing_facts(&self, is_narrow: bool, look: &Look) -> Vec<Div> {
+        let Some(tab) = self.tabs.get(self.watched()) else { return Vec::new() };
+        let label = |index: usize| {
+            let name = div().flex_none().text_color(look.text);
+            name.child(format!("{} {}", index + 1, self.tabs[index].title()))
+        };
+        let second = self.tabs.iter().position(|tab| Some(&tab.name) == self.second.as_ref());
+        let mut facts = match (&self.pinned, second) {
+            (Some(_), _) if self.watched() != self.current => vec![
+                part("chat").flex().gap(px(5.0)).child(label(self.current)),
+                part("video").flex().gap(px(5.0)).child(label(self.watched())).child("pinned"),
+            ],
+            (_, Some(second)) => vec![
+                part("").flex().gap(px(5.0)).child(label(self.watched())).child("with").child(label(second)),
+                part(format!("sound from {}", tab.title())),
+            ],
+            _ => vec![label(self.watched())],
+        };
+        if let Some(notice) = &self.trouble {
+            facts.push(part(notice.text.clone()));
+            return facts;
+        }
+        let Some(screen) = &tab.screen else { return facts };
+        if screen.is_saved() {
+            facts.extend(screen.place().map(part));
+            return facts;
+        }
+        if !is_narrow {
+            facts.push(part(screen.quality()));
+        }
+        let behind = if screen.is_live() {
+            format!("{:.0} s behind", self.delay())
+        } else {
+            format!("{} behind", duration(screen.behind()))
+        };
+        facts.push(part(if screen.is_paused() { format!("paused, {behind}") } else { behind }));
+        if self.is_muted {
+            facts.push(part("muted"));
+        }
+        if let Some(from) = self.picked_from {
+            let seconds = (screen.moment() - from).abs();
+            facts.push(part(format!("clip of {seconds:.0} s")));
+        }
+        facts
+    }
+
+    fn recording_facts(&self, look: &Look) -> Vec<Div> {
+        let running = self.desk.running().map(|(name, progress)| {
+            let recorded = div().flex_none().flex().items_center().gap(px(6.0)).child(dot(look)).child(name.to_owned());
+            recorded.child(super::library_page::size(progress.bytes as u64))
+        });
+        running.collect()
+    }
+}
+
+fn part(text: impl Into<SharedString>) -> Div {
+    div().flex_none().child(text.into())
+}

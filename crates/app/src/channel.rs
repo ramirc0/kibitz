@@ -248,6 +248,12 @@ impl Screen {
         Some(format!("{} of {}", duration(self.moment() - start), duration(end - start)))
     }
 
+    /// How long a recording is in seconds.
+    pub fn length(&self) -> Option<f64> {
+        let (start, end) = self.range().filter(|_| self.is_saved())?;
+        Some(end - start)
+    }
+
     /// Skips what is missing in a recording, and stops at its end.
     pub fn skip_gaps(&mut self) {
         let Some(end) = self.stream.warm.saved_until().filter(|_| !self.is_paused()) else { return };
@@ -396,6 +402,15 @@ impl Screen {
             ("Pictures".to_owned(), format!("{rate:.0} per second")),
             ("Bitrate".to_owned(), format!("{:.1} Mbps", bits / segment.duration / 1e6)),
         ]
+    }
+
+    /// The lines and pictures per second of what shows, such as 1080p60.
+    pub fn quality(&self) -> String {
+        let shelf = self.full.as_ref().filter(|_| self.is_sharp).map_or(&self.stream.warm, |full| &full.shelf);
+        let Some(segment) = shelf.at(self.moment(), Duration::ZERO) else { return String::new() };
+        let rate = segment.video.packets.len() as f64 / segment.duration;
+        let lines = segment.video.lines();
+        if rate > 45.0 { format!("{lines}p{rate:.0}") } else { format!("{lines}p") }
     }
 
     /// Whether the picture has the best quality.

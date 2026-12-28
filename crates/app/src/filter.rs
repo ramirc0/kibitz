@@ -87,23 +87,25 @@ impl Filter {
         }
     }
 
-    /// What it says, in words.
+    /// What it does to messages, in one word.
+    pub fn verdict(&self) -> &'static str {
+        VERDICTS.iter().find(|(_, verdict)| *verdict == self.verdict).map_or("", |(name, _)| name)
+    }
+
+    /// What it is about, in a few words.
     pub fn in_words(&self) -> String {
         let about = match &self.subject {
-            Subject::Name => "your name".to_owned(),
-            Subject::Word(word) => format!("the word {word}"),
-            Subject::Pattern(pattern) => format!("the pattern {pattern}"),
-            Subject::Chatter(name) => format!("messages of {name}"),
-            Subject::Badge(badge) => format!("the badge {badge}"),
-            Subject::FirstMessage => "the first message of a chatter".to_owned(),
+            Subject::Name => "my name".to_owned(),
+            Subject::Word(word) => word.clone(),
+            Subject::Pattern(pattern) => format!("/{pattern}/"),
+            Subject::Chatter(name) => format!("@{name}"),
+            Subject::Badge(badge) => format!("badge {badge}"),
+            Subject::FirstMessage => "first messages".to_owned(),
         };
-        let does = match self.verdict {
-            Verdict::Plain | Verdict::Highlight => "Highlight",
-            Verdict::Mention => "Alert me about",
-            Verdict::Hide => "Hide",
-        };
-        let place = self.channel.as_ref().map_or("all channels".to_owned(), ToString::to_string);
-        format!("{does} {about} in {place}")
+        match &self.channel {
+            Some(channel) => format!("{about} in {channel}"),
+            None => about,
+        }
     }
 }
 
@@ -203,7 +205,7 @@ mod tests {
         assert_eq!(Filters::read("hide\n").expect_err("a mistake").line, 1);
         assert_eq!(Filters::read("mention name\nhide pattern \"(\"").expect_err("a mistake").line, 2);
         let rule = about_chatter("hide", "some_bot");
-        assert_eq!(Filters::read(&rule).expect("a rule").0[0].in_words(), "Hide messages of some_bot in all channels");
+        assert_eq!(Filters::read(&rule).expect("a rule").0[0].in_words(), "@some_bot");
         assert_eq!(without("mention name\nhide word a\n", 0).expect("the rest"), "hide word a\n");
     }
 }

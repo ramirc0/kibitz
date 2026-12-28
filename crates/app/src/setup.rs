@@ -283,15 +283,15 @@ mod tests {
         assert_eq!((setup.layouts.len(), setup.looks.len(), setup.mistakes.len()), (8, 4, 0));
 
         let layout = folder.join("layouts/rail.kdl");
-        settings::replace(&layout, "about \"\"\npanes {\n  tabs\n}").expect("a file");
+        settings::replace(&layout, "panes {\n  tabs\n}").expect("a file");
         setup.reload();
         let before = setup.layouts.clone();
         assert_eq!((before.len(), setup.mistakes.len()), (8, 0));
 
-        fs::write(&layout, "about \"\"\npanes {\n  tabz\n}").expect("a file");
+        fs::write(&layout, "panes {\n  tabz\n}").expect("a file");
         setup.reload();
         assert_eq!(setup.layouts, before);
-        assert_eq!(setup.mistakes, ["rail.kdl, line 3: there is no pane tabz"]);
+        assert_eq!(setup.mistakes, ["rail.kdl, line 2: there is no pane tabz"]);
         fs::remove_dir_all(folder).expect("cleaned up");
     }
 

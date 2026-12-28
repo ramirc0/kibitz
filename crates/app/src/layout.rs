@@ -1,5 +1,7 @@
 //! Layouts: how the window splits into panes. Each one is a text file.
 
+pub mod arrangement;
+
 use kdl::{KdlDocument, KdlNode, KdlValue};
 
 use crate::file::{File, Mistake, number};
@@ -7,12 +9,12 @@ use crate::file::{File, Mistake, number};
 /// How the window splits into panes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
-    /// What it is made for.
-    pub about: String,
     /// The panes from top to bottom.
     panes: Vec<Place>,
     /// The panes in a window that is taller than wide, if they differ.
     tall: Option<Vec<Place>>,
+    /// The panes while two channels show side by side, if they differ.
+    two: Option<Vec<Place>>,
 }
 
 /// A pane and the room it gets.
@@ -22,12 +24,27 @@ pub struct Place {
     pub pane: Pane,
     /// Its width. Without one, it takes what is left.
     pub width: Option<Length>,
-    /// Its height. Without one, it takes what is left.
+    /// Its height. Without one, it takes what is left. A picture has it as the most that it may take.
     pub height: Option<Length>,
-    /// The side of the window to which it sticks, for a pane in `layers`.
-    pub side: Side,
+    /// The least width, for a pane without a width of its own.
+    pub least: Option<Length>,
+    /// The distance from each side of the layers around it.
+    pub edges: Edges,
     /// Whether it shows only for a moment after a key.
     pub is_brief: bool,
+}
+
+/// Distances from the sides of what is around.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Edges {
+    /// From the left.
+    pub left: Option<Length>,
+    /// From the right.
+    pub right: Option<Length>,
+    /// From the top.
+    pub top: Option<Length>,
+    /// From the bottom.
+    pub bottom: Option<Length>,
 }
 
 /// A length on the screen.
@@ -37,17 +54,6 @@ pub enum Length {
     Pixels(f32),
     /// A share of the pane around it, from 0 to 1.
     Share(f32),
-}
-
-/// Sides of the window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Side {
-    /// On the left.
-    Left,
-    /// On the right.
-    Right,
-    /// At the bottom.
-    Bottom,
 }
 
 /// Whose messages a chat shows.
@@ -80,8 +86,17 @@ pub enum Pane {
     Picture,
     /// All pictures, with the current one three times as large or more.
     Wall,
-    /// What is on.
-    Caption,
+    /// The second channel, while there is one.
+    Second,
+    /// What is on, in a few lines or in a single one.
+    Caption {
+        /// Whether it is a single line.
+        is_line: bool,
+    },
+    /// The part of the stream that can be played, while the viewer is not live.
+    Timeline,
+    /// A page that takes the place of the picture.
+    Page,
     /// What is on, and the names of all channels.
     Names,
     /// Messages.
@@ -96,28 +111,52 @@ impl Layout {
     /// Reads a layout from the text of its file.
     pub fn read(text: &str) -> Result<Self, Mistake> {
         let file = File::read(text)?;
-        let (node, about) = file.value("about")?;
-        let about = about.as_string().ok_or_else(|| file.mistake(node, "about is a text"))?.to_owned();
         let body = |name| file.document.get(name).and_then(KdlNode::children);
         let missing = || Mistake { line: 1, problem: "panes is missing".to_owned() };
         let panes = places(&file, body("panes").ok_or_else(missing)?)?;
         let tall = body("tall").map(|tall| places(&file, tall)).transpose()?;
-        Ok(Self { about, panes, tall })
+        let two = body("two").map(|two| places(&file, two)).transpose()?;
+        Ok(Self { panes, tall, two })
     }
 
-    /// The panes for a window of this shape.
-    pub fn panes(&self, is_tall: bool) -> &[Place] {
-        self.tall.as_deref().filter(|_| is_tall).unwrap_or(&self.panes)
+    /// The panes for a window of this shape, with one channel or two.
+    pub fn panes(&self, is_tall: bool, has_second: bool) -> &[Place] {
+        let tall = self.tall.as_deref().filter(|_| is_tall);
+        let two = self.two.as_deref().filter(|_| has_second);
+        tall.or(two).unwrap_or(&self.panes)
     }
 
     /// Whether every open channel moves on screen, so that all of them have to be decoded.
     pub fn shows_all_pictures(&self, is_tall: bool) -> bool {
         let moves = |pane: &Pane| matches!(pane, Pane::Stills | Pane::Wall);
-        self.panes(is_tall).iter().any(|place| place.contains(&moves))
+        self.panes(is_tall, false).iter().any(|place| place.contains(&moves))
     }
 }
 
+impl Layout {
+    /// Whether chat lies over the picture.
+    pub fn has_chat_over_picture(&self, is_tall: bool) -> bool {
+        let is_layered = |place: &Place| matches!(place.pane, Pane::Layers(_)) && place.contains(&is_chat);
+        self.panes(is_tall, false).iter().any(is_layered)
+    }
+
+    /// Whether it shows all pictures at once.
+    pub fn shows_wall(&self) -> bool {
+        self.panes.iter().any(|place| place.contains(&|pane| *pane == Pane::Wall))
+    }
+}
+
+/// Whether a pane has messages of channels.
+pub fn is_chat(pane: &Pane) -> bool {
+    matches!(pane, Pane::Chat(_))
+}
+
 impl Place {
+    /// A pane that takes what is left.
+    pub fn of(pane: Pane) -> Self {
+        Self { pane, width: None, height: None, least: None, edges: Edges::default(), is_brief: false }
+    }
+
     /// Whether its pane, or one inside it, is what `is_wanted` looks for.
     pub fn contains(&self, is_wanted: &dyn Fn(&Pane) -> bool) -> bool {
         match &self.pane {
@@ -141,6 +180,8 @@ fn place(file: &File, node: &KdlNode) -> Result<Place, Mistake> {
         Some("all") => Chatters::All,
         Some(other) => return Err(file.mistake(node, format!("of is \"last\" or \"all\", and not {other:?}"))),
     };
+    let is_on = |name| node.get(name).and_then(KdlValue::as_bool).unwrap_or(false);
+    let length = |name| length(file, node, name);
     let pane = match node.name().value() {
         "row" => Pane::Row(inside()?),
         "column" => Pane::Column(inside()?),
@@ -150,21 +191,24 @@ fn place(file: &File, node: &KdlNode) -> Result<Place, Mistake> {
         "stills" => Pane::Stills,
         "picture" => Pane::Picture,
         "wall" => Pane::Wall,
-        "caption" => Pane::Caption,
+        "second" => Pane::Second,
+        "caption" => Pane::Caption { is_line: is_on("line") },
         "names" => Pane::Names,
         "chat" => Pane::Chat(chatters),
         "mentions" => Pane::Mentions,
         "status" => Pane::Status,
         other => return Err(file.mistake(node, format!("there is no pane {other}"))),
     };
-    let side = match node.get("side").and_then(KdlValue::as_string) {
-        None | Some("bottom") => Side::Bottom,
-        Some("left") => Side::Left,
-        Some("right") => Side::Right,
-        Some(other) => return Err(file.mistake(node, format!("side is left, right or bottom, and not {other:?}"))),
-    };
-    let is_brief = node.get("brief").and_then(KdlValue::as_bool).unwrap_or(false);
-    Ok(Place { pane, width: length(file, node, "width")?, height: length(file, node, "height")?, side, is_brief })
+    let edges =
+        Edges { left: length("left")?, right: length("right")?, top: length("top")?, bottom: length("bottom")? };
+    Ok(Place {
+        pane,
+        width: length("width")?,
+        height: length("height")?,
+        least: length("least")?,
+        edges,
+        is_brief: is_on("brief"),
+    })
 }
 
 /// Reads a number of pixels, or a share such as "25%".
@@ -189,16 +233,15 @@ mod tests {
         for file in files {
             let text = std::fs::read_to_string(file.path()).expect("a file");
             let layout = Layout::read(&text).unwrap_or_else(|mistake| panic!("{:?}, {mistake}", file.path()));
-            assert!(!layout.panes(false).is_empty() && !layout.panes(true).is_empty());
+            assert!([false, true].iter().all(|is_tall| !layout.panes(*is_tall, false).is_empty()));
         }
     }
 
     #[test]
     fn panes_sit_in_rows_and_columns() {
-        let layout =
-            Layout::read("about \"\"\npanes {\n  row {\n    picture\n    chat width=\"25%\" of=\"last\"\n  }\n}");
+        let layout = Layout::read("panes {\n  row {\n    picture\n    chat width=\"25%\" of=\"last\"\n  }\n}");
         let layout = layout.expect("a layout");
-        let [Place { pane: Pane::Row(row), .. }] = layout.panes(true) else { panic!("{layout:?}") };
+        let [Place { pane: Pane::Row(row), .. }] = layout.panes(true, true) else { panic!("{layout:?}") };
         assert_eq!(row[0].pane, Pane::Picture);
         assert_eq!((row[1].pane.clone(), row[1].width), (Pane::Chat(Chatters::Last), Some(Length::Share(0.25))));
         assert!(!layout.shows_all_pictures(false));
@@ -206,9 +249,9 @@ mod tests {
 
     #[test]
     fn a_mistake_names_its_line() {
-        let mistake = Layout::read("about \"\"\npanes {\n  tabs\n  char width=3\n}").expect_err("a mistake");
-        assert_eq!(mistake.to_string(), "line 4: there is no pane char");
-        let mistake = Layout::read("about \"\"\npanes {\n  chat width=\"wide\"\n}").expect_err("a mistake");
-        assert_eq!(mistake.line, 3);
+        let mistake = Layout::read("panes {\n  tabs\n  char width=3\n}").expect_err("a mistake");
+        assert_eq!(mistake.to_string(), "line 3: there is no pane char");
+        let mistake = Layout::read("panes {\n  chat width=\"wide\"\n}").expect_err("a mistake");
+        assert_eq!(mistake.line, 2);
     }
 }

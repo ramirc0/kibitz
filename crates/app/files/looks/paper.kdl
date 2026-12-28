@@ -2,13 +2,24 @@
 
 font "Hanken Grotesk"
 name-font "Libertinus Serif"
+code-font "CommitMono Nerd Font"
 size 13.5
+name-growth 2.5
 line-height 20
 gap 3
 emote 28
+badge 15
 padding 13
 bar-height 38
 status-height 26
+list-width 232
+radius 0
+
+current-tab "underlined"
+mode "italic"
+faces-in-tabs #false
+faces-in-list #true
+frames #false
 timestamps #false
 
 void "#e4dfd2"
@@ -21,9 +32,17 @@ text "#25221c"
 dim "#6f695d"
 faint "#978f80"
 current "#25221c"
+on-current "#f8f5ed"
+raised "#fffdf8"
+edge "#cdc6b5"
+shelf "#efebdf"
+key "#e2dccd"
 alert "#ad3417"
 alert-fill "#f6e0d6"
 recording "#ad3417"
 over "#f8f5edeb"
 over-text "#25221c"
 over-dim "#6f695d"
+plan-picture "#8d8577"
+plan-chat "#cfc8b8"
+plan-channels "#aca493"

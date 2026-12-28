@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use gpui::{ClipboardItem, Context, Entity, KeyDownEvent, SharedString, Window};
 
 use super::command_line::is_channel;
+use super::player::CARD;
 use super::{App, BRIEF, ChatPane, Mode, Page};
 use crate::channel::Screen;
 use crate::keys::{Command, Order, Reading, name_of};
@@ -84,12 +85,10 @@ impl App {
                 cx.notify();
                 return;
             }
-            Mode::Writing => {
-                (self.tabs.get(self.current).map(|tab| tab.draft.clone()).unwrap_or_default(), "Write a message")
-            }
-            Mode::Searching => (SharedString::default(), "Search this chat"),
-            Mode::Picking => (SharedString::default(), "Go to a channel"),
-            Mode::Commanding => (SharedString::default(), "A command"),
+            Mode::Writing => (self.tabs.get(self.current).map(|tab| tab.draft.clone()).unwrap_or_default(), ""),
+            Mode::Searching => (SharedString::default(), ""),
+            Mode::Picking => (SharedString::default(), ""),
+            Mode::Commanding => (SharedString::default(), ""),
             Mode::Asking => (SharedString::default(), ""),
         };
         self.picked = 0;
@@ -142,8 +141,7 @@ impl App {
         }
         cx.stop_propagation();
         window.prevent_default();
-        let is_first = self.layout().is_none() && self.page.is_none() && self.typed.is_empty();
-        if self.press_on_top(&name, window, cx) || is_first && self.press_on_first_page(&name, window, cx) {
+        if self.press_on_top(&name, window, cx) {
             return cx.notify();
         }
         self.typed.push(name);
@@ -189,6 +187,16 @@ impl App {
             Page::Mentions => return false,
         }
         true
+    }
+
+    /// Whether the viewer picks a stretch of video.
+    pub(super) fn is_picking_anything(&self) -> bool {
+        self.picked_from.is_some()
+    }
+
+    /// Whether chat shows what a search has found.
+    pub(super) fn is_searching(&self, cx: &gpui::App) -> bool {
+        self.room().is_some_and(|room| !room.read(cx).searched().is_empty())
     }
 
     /// Whether the viewer picks messages or a stretch of video.
@@ -249,7 +257,7 @@ impl App {
     }
 
     /// The keys that can follow what was typed, once the viewer hesitates.
-    pub(super) fn menu(&self) -> Vec<(String, String)> {
+    pub(super) fn menu(&self) -> Vec<(String, Command)> {
         let hesitates = !self.typed.is_empty() && self.typed_at.elapsed() >= self.menu_delay();
         if hesitates && self.setup.settings.is_on(&KEY_MENU) {
             self.setup.keys.following(&self.typed)
@@ -370,9 +378,6 @@ impl App {
                     Some(_) => None,
                     None => self.screen().map(|screen| screen.moment()),
                 };
-                if self.picked_from.is_some() {
-                    self.say("h and l move through time, y saves the stretch, Escape drops it", cx);
-                }
             }
             Command::CopyMessage => {
                 let mut text = None;
@@ -381,7 +386,7 @@ impl App {
             }
             Command::OpenLink => match self.room().and_then(|room| room.read(cx).nearest_link()) {
                 Some(address) => cx.open_url(&address),
-                None => self.say("There is no link", cx),
+                None => self.say("No link", cx),
             },
             Command::OpenOnTwitch => {
                 cx.open_url(&format!("https://www.twitch.tv/{}", self.tabs[self.current].channel_name()))
@@ -401,8 +406,11 @@ impl App {
             Command::Record => {
                 let name = self.tabs[self.current].channel_name().to_owned();
                 let note = match self.record(&name, cx) {
-                    Ok(true) => format!("Recording {name}"),
-                    Ok(false) => format!("The recording of {name} is saved"),
+                    Ok(true) => {
+                        self.recorded_lately = Some((name, Instant::now() + CARD));
+                        return;
+                    }
+                    Ok(false) => "Recording saved".to_owned(),
                     Err(error) => format!("{error:#}"),
                 };
                 self.say(note, cx);
@@ -413,18 +421,18 @@ impl App {
                 };
                 let watched = self.watched();
                 self.tabs[watched].marks.insert(letter, moment);
-                self.say(format!("Marked {letter}. '{letter} goes back here, y'{letter} saves a clip from here"), cx);
+                self.say(format!("Mark {letter}"), cx);
             }
             Command::GoToMark => match self.mark(order.letter) {
                 Some(moment) => self.on_screen(|screen| screen.go_to(moment)),
-                None => self.say("There is no such mark", cx),
+                None => self.say("No such mark", cx),
             },
             Command::Clip => self.save_last(self.setup.settings.amount(&CLIP_LENGTH) * seconds, cx),
             Command::ShortDelay => {
                 self.has_short_delay = !self.has_short_delay;
                 let delay = self.delay();
                 self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.stay_behind(delay));
-                self.say(format!("{delay:.0} seconds behind what is live"), cx);
+                self.say(format!("{delay:.0} s delay"), cx);
             }
             Command::SecondPicture => self.toggle_second(cx),
             Command::ChannelList => self.shows_list = !self.shows_list,
@@ -476,9 +484,7 @@ impl App {
             }
         }
         let mut found = Vec::new();
-        if let Some(layout) = self.layout() {
-            collect(layout.panes(self.is_tall()), &mut found);
-        }
+        collect(self.layout().panes(self.is_tall(), self.second.is_some()), &mut found);
         found
     }
 
@@ -486,7 +492,7 @@ impl App {
         let panes = self.chat_panes();
         let place = panes.iter().position(|pane| *pane == self.focused).map_or(0, |place| place + 1);
         match panes.get(place).or(panes.first()) {
-            Some(_) if panes.len() < 2 => self.say("There is one chat only", cx),
+            Some(_) if panes.len() < 2 => self.say("Only one chat", cx),
             Some(pane) => self.focused = *pane,
             None => {}
         }
@@ -510,7 +516,7 @@ impl App {
     fn go_to_picked_message(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(SharedString, i64)> {
         let line = self.room().and_then(|room| room.read(cx).picked().cloned());
         let Some(line) = line else {
-            self.say("Choose a message with j and k first", cx);
+            self.say("No message selected", cx);
             return None;
         };
         if let Some(place) = self.tabs.iter().position(|tab| Some(&tab.name) == line.origin.as_ref()) {
@@ -556,7 +562,7 @@ impl App {
 
     /// Asks for a channel if none is open.
     pub(super) fn ask_for_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.is_empty() && self.layout().is_some() {
+        if self.tabs.is_empty() {
             self.enter(Mode::Picking, window, cx);
         }
     }
@@ -580,10 +586,10 @@ impl App {
             None => Some(self.tabs[self.current].name.clone()),
         };
         match self.pinned.clone() {
-            Some(name) => self.say(format!("The picture stays on {name}"), cx),
+            Some(name) => self.say(format!("Pinned {name}"), cx),
             None => {
                 self.arrive(false);
-                self.say("The picture follows chat", cx);
+                self.say("Unpinned", cx);
             }
         }
     }
@@ -596,7 +602,7 @@ impl App {
         self.current = place.min(self.tabs.len().saturating_sub(1));
         if self.tabs.is_empty() {
             self.last = None;
-            self.enter(Mode::Picking, window, cx);
+            self.ask_for_channel(window, cx);
         } else {
             self.arrive(self.pinned.is_some());
         }
@@ -617,7 +623,7 @@ impl App {
     }
 
     fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((place, name)) = self.closed.pop() else { return self.say("No channel was closed", cx) };
+        let Some((place, name)) = self.closed.pop() else { return self.say("Nothing to reopen", cx) };
         let place = place.min(self.tabs.len());
         self.open_channel_at(place, &name, cx);
         self.note = None;
@@ -649,7 +655,7 @@ impl App {
     fn play_from_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, sent)) = self.go_to_picked_message(window, cx) else { return };
         if self.watched() != self.current {
-            return self.say("The picture stays on another channel. gv brings it here", cx);
+            return self.say("The picture is pinned", cx);
         }
         self.on_screen(|screen| screen.go_to(Moment(sent * 1000) + -REACTION));
     }
@@ -666,7 +672,7 @@ impl App {
                 let (mark, now) = (self.mark(order.letter), self.screen().map(|screen| screen.moment()));
                 return match mark.zip(now) {
                     Some((mark, now)) => self.save_clip(mark.min(now), mark.max(now), cx),
-                    None => self.say("There is no such mark", cx),
+                    None => self.say("No such mark", cx),
                 };
             }
             Command::MessageDown => steps,
@@ -684,7 +690,7 @@ impl App {
     }
 
     fn copy_text(&mut self, text: Option<String>, cx: &mut Context<Self>) {
-        let Some(text) = text else { return self.say("There is nothing to copy", cx) };
+        let Some(text) = text else { return self.say("Nothing to copy", cx) };
         let lines = text.lines().count();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.say(format!("{lines} {} copied", if lines == 1 { "message" } else { "messages" }), cx);
@@ -694,7 +700,7 @@ impl App {
     fn save_last(&mut self, seconds: f64, cx: &mut Context<Self>) {
         match self.screen().map(|screen| screen.moment()) {
             Some(now) => self.save_clip(now + -seconds, now, cx),
-            None => self.say("There is nothing to save", cx),
+            None => self.say("Nothing to save", cx),
         }
     }
 
@@ -718,7 +724,7 @@ impl App {
         names
     }
 
-    fn picked_channel(&self, cx: &gpui::App) -> Option<SharedString> {
+    pub(super) fn picked_channel(&self, cx: &gpui::App) -> Option<SharedString> {
         let names = self.matching_channels(cx);
         names.get(self.picked.min(names.len().saturating_sub(1))).cloned()
     }

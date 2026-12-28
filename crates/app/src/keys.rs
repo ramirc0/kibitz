@@ -146,73 +146,153 @@ pub enum Command {
     Layout(SharedString),
 }
 
-/// The commands and their names in the file. Layouts are commands too, with the name of the layout behind.
-const COMMANDS: [(&str, Command); 65] = [
-    ("next-channel", Command::NextChannel),
-    ("previous-channel", Command::PreviousChannel),
-    ("last-channel", Command::LastChannel),
-    ("pick-channel", Command::PickChannel),
-    ("next-mention", Command::NextMention),
-    ("pin-picture", Command::PinPicture),
-    ("picture-here", Command::PictureHere),
-    ("close-channel", Command::CloseChannel),
-    ("reopen-channel", Command::ReopenChannel),
-    ("move-channel-left", Command::MoveChannelLeft),
-    ("move-channel-right", Command::MoveChannelRight),
-    ("message-down", Command::MessageDown),
-    ("message-up", Command::MessageUp),
-    ("messages-down", Command::MessagesDown),
-    ("messages-up", Command::MessagesUp),
-    ("oldest-message", Command::OldestMessage),
-    ("newest-message", Command::NewestMessage),
-    ("search", Command::Search),
-    ("next-match", Command::NextMatch),
-    ("previous-match", Command::PreviousMatch),
-    ("same-chatter", Command::SameChatter),
-    ("copy", Command::Copy),
-    ("write", Command::Write),
-    ("reply", Command::Reply),
-    ("normal", Command::Normal),
-    ("back", Command::Back),
-    ("ahead", Command::Ahead),
-    ("back-a-minute", Command::BackAMinute),
-    ("ahead-a-minute", Command::AheadAMinute),
-    ("oldest-moment", Command::OldestMoment),
-    ("live", Command::Live),
-    ("mark", Command::Mark),
-    ("go-to-mark", Command::GoToMark),
-    ("clip", Command::Clip),
-    ("short-delay", Command::ShortDelay),
-    ("second-picture", Command::SecondPicture),
-    ("channel-list", Command::ChannelList),
-    ("play-from-message", Command::PlayFromMessage),
-    ("pause", Command::Pause),
-    ("mute", Command::Mute),
-    ("louder", Command::Louder),
-    ("quieter", Command::Quieter),
-    ("record", Command::Record),
-    ("fullscreen", Command::Fullscreen),
-    ("chat", Command::Chat),
-    ("stats", Command::Stats),
-    ("help", Command::Help),
-    ("next-look", Command::NextLook),
-    ("mentions", Command::Mentions),
-    ("recordings", Command::Recordings),
-    ("always-record", Command::AlwaysRecord),
-    ("alert-about", Command::AlertAbout),
-    ("settings", Command::Settings),
-    ("sign-in", Command::SignIn),
-    ("open-on-twitch", Command::OpenOnTwitch),
-    ("open-link", Command::OpenLink),
-    ("latest-alert", Command::LatestAlert),
-    ("pick-messages", Command::PickMessages),
-    ("pick-moments", Command::PickMoments),
-    ("copy-message", Command::CopyMessage),
-    ("chatter", Command::Chatter),
-    ("labels", Command::Labels),
-    ("command-line", Command::ByName),
-    ("next-chat", Command::NextChat),
-    ("nothing", Command::Nothing),
+/// The commands, their names in the file, and what they do in a word or two. Layouts are commands too, with the name of the layout behind.
+const COMMANDS: [(&str, Command, &str); 65] = [
+    ("next-channel", Command::NextChannel, "next channel"),
+    ("previous-channel", Command::PreviousChannel, "previous channel"),
+    ("last-channel", Command::LastChannel, "last channel"),
+    ("pick-channel", Command::PickChannel, "go to a channel"),
+    ("next-mention", Command::NextMention, "next mention"),
+    ("pin-picture", Command::PinPicture, "pin the picture"),
+    ("picture-here", Command::PictureHere, "picture here"),
+    ("close-channel", Command::CloseChannel, "close"),
+    ("reopen-channel", Command::ReopenChannel, "reopen"),
+    ("move-channel-left", Command::MoveChannelLeft, "move tab left"),
+    ("move-channel-right", Command::MoveChannelRight, "move tab right"),
+    ("message-down", Command::MessageDown, "newer message"),
+    ("message-up", Command::MessageUp, "older message"),
+    ("messages-down", Command::MessagesDown, "half a page down"),
+    ("messages-up", Command::MessagesUp, "half a page up"),
+    ("oldest-message", Command::OldestMessage, "oldest message"),
+    ("newest-message", Command::NewestMessage, "newest message"),
+    ("search", Command::Search, "search"),
+    ("next-match", Command::NextMatch, "next match"),
+    ("previous-match", Command::PreviousMatch, "previous match"),
+    ("same-chatter", Command::SameChatter, "same chatter"),
+    ("copy", Command::Copy, "copy"),
+    ("write", Command::Write, "write"),
+    ("reply", Command::Reply, "reply"),
+    ("normal", Command::Normal, "back to normal"),
+    ("back", Command::Back, "back 5 s"),
+    ("ahead", Command::Ahead, "ahead 5 s"),
+    ("back-a-minute", Command::BackAMinute, "back 1 min"),
+    ("ahead-a-minute", Command::AheadAMinute, "ahead 1 min"),
+    ("oldest-moment", Command::OldestMoment, "oldest moment"),
+    ("live", Command::Live, "live"),
+    ("mark", Command::Mark, "mark"),
+    ("go-to-mark", Command::GoToMark, "go to mark"),
+    ("clip", Command::Clip, "clip"),
+    ("short-delay", Command::ShortDelay, "short delay"),
+    ("second-picture", Command::SecondPicture, "second picture"),
+    ("channel-list", Command::ChannelList, "channel list"),
+    ("play-from-message", Command::PlayFromMessage, "play from here"),
+    ("pause", Command::Pause, "pause"),
+    ("mute", Command::Mute, "mute"),
+    ("louder", Command::Louder, "louder"),
+    ("quieter", Command::Quieter, "quieter"),
+    ("record", Command::Record, "record"),
+    ("fullscreen", Command::Fullscreen, "fullscreen"),
+    ("chat", Command::Chat, "chat"),
+    ("stats", Command::Stats, "stats"),
+    ("help", Command::Help, "all keys"),
+    ("next-look", Command::NextLook, "next look"),
+    ("mentions", Command::Mentions, "mentions"),
+    ("recordings", Command::Recordings, "recordings"),
+    ("always-record", Command::AlwaysRecord, "always record"),
+    ("alert-about", Command::AlertAbout, "alert when live"),
+    ("settings", Command::Settings, "settings"),
+    ("sign-in", Command::SignIn, "sign in"),
+    ("open-on-twitch", Command::OpenOnTwitch, "open on Twitch"),
+    ("open-link", Command::OpenLink, "open link"),
+    ("latest-alert", Command::LatestAlert, "last alert"),
+    ("pick-messages", Command::PickMessages, "select messages"),
+    ("pick-moments", Command::PickMoments, "select video"),
+    ("copy-message", Command::CopyMessage, "copy message"),
+    ("chatter", Command::Chatter, "user card"),
+    ("labels", Command::Labels, "labels"),
+    ("command-line", Command::ByName, "command"),
+    ("next-chat", Command::NextChat, "next chat"),
+    ("nothing", Command::Nothing, "nothing"),
+];
+
+/// The commands that the list of all keys shows, in groups.
+pub const GROUPS: [(&str, &[Command]); 4] = [
+    (
+        "Channels",
+        &[
+            Command::PickChannel,
+            Command::NextChannel,
+            Command::PreviousChannel,
+            Command::LastChannel,
+            Command::NextMention,
+            Command::CloseChannel,
+            Command::ReopenChannel,
+            Command::MoveChannelLeft,
+            Command::MoveChannelRight,
+            Command::PinPicture,
+            Command::PictureHere,
+        ],
+    ),
+    (
+        "Video",
+        &[
+            Command::Back,
+            Command::Ahead,
+            Command::BackAMinute,
+            Command::AheadAMinute,
+            Command::Live,
+            Command::Pause,
+            Command::Record,
+            Command::Clip,
+            Command::PickMoments,
+            Command::Mark,
+            Command::GoToMark,
+            Command::SecondPicture,
+            Command::Fullscreen,
+            Command::Mute,
+            Command::Louder,
+            Command::Quieter,
+            Command::Stats,
+        ],
+    ),
+    (
+        "Chat",
+        &[
+            Command::Write,
+            Command::Reply,
+            Command::MessageDown,
+            Command::MessageUp,
+            Command::NewestMessage,
+            Command::OldestMessage,
+            Command::Search,
+            Command::NextMatch,
+            Command::PreviousMatch,
+            Command::PlayFromMessage,
+            Command::Chatter,
+            Command::SameChatter,
+            Command::Copy,
+            Command::PickMessages,
+            Command::OpenLink,
+            Command::NextChat,
+            Command::Chat,
+        ],
+    ),
+    (
+        "App",
+        &[
+            Command::Mentions,
+            Command::Recordings,
+            Command::AlwaysRecord,
+            Command::AlertAbout,
+            Command::LatestAlert,
+            Command::ChannelList,
+            Command::Labels,
+            Command::ByName,
+            Command::Settings,
+            Command::SignIn,
+            Command::Help,
+        ],
+    ),
 ];
 
 impl Command {
@@ -223,12 +303,12 @@ impl Command {
             Some(("channel", number)) => return number.parse().ok().map(Self::Channel),
             _ => {}
         }
-        COMMANDS.iter().find(|(known, _)| *known == name).map(|(_, command)| command.clone())
+        COMMANDS.iter().find(|(known, ..)| *known == name).map(|(_, command, _)| command.clone())
     }
 
     /// The names of all commands that need nothing else.
     pub fn names() -> impl Iterator<Item = &'static str> {
-        COMMANDS.iter().map(|(name, _)| *name)
+        COMMANDS.iter().map(|(name, ..)| *name)
     }
 
     /// Its name in the file.
@@ -236,7 +316,15 @@ impl Command {
         match self {
             Self::Layout(layout) => format!("layout {layout}"),
             Self::Channel(number) => format!("channel {number}"),
-            _ => COMMANDS.iter().find(|(_, known)| known == self).map_or("", |(name, _)| name).to_owned(),
+            _ => COMMANDS.iter().find(|(_, known, _)| known == self).map_or("", |(name, ..)| name).to_owned(),
+        }
+    }
+
+    /// What it does, in a word or two.
+    pub fn does(&self) -> SharedString {
+        match COMMANDS.iter().find(|(_, known, _)| known == self) {
+            Some((_, _, does)) => (*does).into(),
+            None => self.name().into(),
         }
     }
 
@@ -374,19 +462,24 @@ impl Keys {
         }
     }
 
-    /// The keys that can come after those that were typed, and the names of their commands.
-    pub fn following(&self, typed: &[String]) -> Vec<(String, String)> {
+    /// The keys that can come after those that were typed, and their commands.
+    pub fn following(&self, typed: &[String]) -> Vec<(String, Command)> {
         let (_, rest) = split_count(typed);
         let longer = self.0.iter().filter(|(keys, _)| !rest.is_empty() && keys.len() > rest.len());
         longer
             .filter(|(keys, _)| keys.starts_with(rest))
-            .map(|(keys, command)| (keys[rest.len()..].join(" "), command.name()))
+            .map(|(keys, command)| (keys[rest.len()..].join(" "), command.clone()))
             .collect()
     }
 
     /// The first keys that lead to a command.
     pub fn key_for(&self, wanted: &Command) -> Option<String> {
-        self.0.iter().find(|(_, command)| *command == wanted).map(|(keys, _)| keys.join(" "))
+        self.keys_for(wanted).next()
+    }
+
+    /// All keys that lead to a command.
+    pub fn keys_for(&self, wanted: &Command) -> impl Iterator<Item = String> {
+        self.0.iter().filter(move |(_, command)| *command == wanted).map(|(keys, _)| keys.join(" "))
     }
 
     /// All keys and the names of their commands.
@@ -470,7 +563,10 @@ mod tests {
     fn the_keys_that_can_follow_are_known() {
         let keys = Keys::read("\"g t\" \"live\"\n\"g g\" \"pause\"\n\"x\" \"mute\"").expect("keys");
         let following = keys.following(&["3".to_owned(), "g".to_owned()]);
-        assert_eq!(following, [("g", "pause"), ("t", "live")].map(|(key, name)| (key.to_owned(), name.to_owned())));
+        assert_eq!(
+            following,
+            [("g", Command::Pause), ("t", Command::Live)].map(|(key, command)| (key.to_owned(), command))
+        );
         assert!(keys.following(&[]).is_empty());
     }
 

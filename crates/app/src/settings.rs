@@ -15,8 +15,6 @@ pub struct Setting {
     pub path: &'static str,
     /// Its name on the page.
     pub name: &'static str,
-    /// What it does, where the name does not say it.
-    pub about: &'static str,
     /// What can be chosen.
     pub kind: Kind,
     /// Whether it shows only among all options.
@@ -51,12 +49,12 @@ pub enum Value {
     Words(Vec<SharedString>),
 }
 
-const fn setting(path: &'static str, name: &'static str, about: &'static str, kind: Kind) -> Setting {
-    Setting { path, name, about, kind, is_advanced: false }
+const fn setting(path: &'static str, name: &'static str, kind: Kind) -> Setting {
+    Setting { path, name, kind, is_advanced: false }
 }
 
-const fn advanced(path: &'static str, name: &'static str, about: &'static str, kind: Kind) -> Setting {
-    Setting { path, name, about, kind, is_advanced: true }
+const fn advanced(path: &'static str, name: &'static str, kind: Kind) -> Setting {
+    Setting { path, name, kind, is_advanced: true }
 }
 
 /// What a value is called that comes from the look until the viewer changes it.
@@ -85,135 +83,135 @@ macro_rules! pages {
 pages! {
     "Keys" {
         "" {
-            KEY_SET = setting("keys.set", "Key set", "Familiar has the keys of Twitch and Chatterino. Vim adds modes, counts and motions. A file keys.kdl changes single keys of either.", Kind::Choice("vim", &["familiar", "vim"]));
-            KEY_MENU = setting("keys.menu", "Show what can follow", "After a first key such as Space, a small list shows the rest.", Kind::Switch(true));
-            KEY_MENU_DELAY = advanced("keys.menu-delay", "Show it after", "", Kind::Amount(400.0, "ms", [0.0, 2000.0, 100.0]));
-            KEY_TIMEOUT = advanced("keys.timeout", "Forget half-typed keys after", "With 0, they wait for you.", Kind::Amount(0.0, "ms", [0.0, 10000.0, 200.0]));
-            MEDIA_KEYS = setting("keys.media", "Media keys", "They pause the picture and change the channel.", Kind::Switch(true));
+            KEY_SET = setting("keys.set", "Key set", Kind::Choice("vim", &["familiar", "vim"]));
+            KEY_MENU = setting("keys.menu", "Key menu", Kind::Switch(true));
+            KEY_MENU_DELAY = advanced("keys.menu-delay", "Key menu after", Kind::Amount(400.0, "ms", [0.0, 2000.0, 100.0]));
+            KEY_TIMEOUT = advanced("keys.timeout", "Forget half-typed keys after", Kind::Amount(0.0, "ms", [0.0, 10000.0, 200.0]));
+            MEDIA_KEYS = setting("keys.media", "Media keys", Kind::Switch(true));
         }
     }
     "Look" {
         "" {
-            LOOK = setting("look.name", "Fonts, spacing and colors", "Each look is one file. Copy one to make your own.", Kind::Choice(NONE, &[]));
-            NIGHT_LOOK = setting("look.at-night", "While the system is dark", "Follows the system when you choose another one here.", Kind::Choice("the same", &["the same"]));
-            FONT = setting("look.font", "Text font", "", Kind::Text(AS_THE_LOOK));
-            NAMES_FONT = advanced("look.names-font", "Font for names", "", Kind::Text(AS_THE_LOOK));
-            TEXT_SIZE = setting("look.text-size", "Text size", "Lines grow with it.", Kind::Amount(0.0, "px", [9.0, 28.0, 0.5]));
-            PALETTE = setting("look.palette", "Colors from a file", "The path of a base16 or base24 scheme. About 600 of them exist.", Kind::Text(NONE));
+            LOOK = setting("look.name", "Look", Kind::Choice("quiet", &[]));
+            NIGHT_LOOK = setting("look.at-night", "At night", Kind::Choice("the same", &["the same"]));
+            FONT = setting("look.font", "Text font", Kind::Text(AS_THE_LOOK));
+            NAMES_FONT = advanced("look.names-font", "Name font", Kind::Text(AS_THE_LOOK));
+            TEXT_SIZE = setting("look.text-size", "Text size", Kind::Amount(0.0, "px", [9.0, 28.0, 0.5]));
+            PALETTE = setting("look.palette", "Color scheme", Kind::Text(NONE));
         }
     }
     "Layout" {
         "" {
-            WIDE_LAYOUT = setting("layout.wide", "Wider than tall", "Most windows.", Kind::Choice(NONE, &[]));
-            TALL_LAYOUT = setting("layout.tall", "Taller than wide", "Half a screen, or a portrait monitor.", Kind::Choice("the same", &["the same"]));
-            VERY_WIDE_LAYOUT = setting("layout.very-wide", "Very wide", "From 2.4 to 1 on, such as 32:9.", Kind::Choice("the same", &["the same"]));
-            SMALL_LAYOUT = setting("layout.small", "Small", "Below 800 pixels. Side panes would leave the picture almost no room there.", Kind::Choice("tile", &["the same"]));
+            WIDE_LAYOUT = setting("layout.wide", "Wide windows", Kind::Choice("strip", &[]));
+            TALL_LAYOUT = setting("layout.tall", "Tall windows", Kind::Choice("the same", &["the same"]));
+            VERY_WIDE_LAYOUT = setting("layout.very-wide", "Very wide windows", Kind::Choice("the same", &["the same"]));
+            SMALL_LAYOUT = setting("layout.small", "Small windows", Kind::Choice("tile", &["the same"]));
         }
         "Panes" {
-            CHAT_WIDTH = setting("chat.width", "Width of chat", "", Kind::Amount(0.0, "px", [240.0, 720.0, 20.0]));
-            CHAT_OPACITY = setting("chat.opacity", "Chat over the picture", "How much of the picture it hides.", Kind::Amount(0.0, "%", [0.0, 100.0, 5.0]));
-            CHAT_SIDE = setting("chat.side", "Side of chat", "", Kind::Choice(AS_THE_LAYOUT, &[AS_THE_LAYOUT, "left", "right"]));
-            STATUS_LINE = setting("layout.status-line", "Line at the bottom", "It shows the mode, the quality and half-typed keys.", Kind::Choice(AS_THE_LAYOUT, &[AS_THE_LAYOUT, "always", "on a key press", "never"]));
-            REMEMBER_TABS = setting("layout.remember", "Open with the tabs of last time", "", Kind::Switch(true));
+            CHAT_WIDTH = setting("chat.width", "Chat width", Kind::Amount(0.0, "px", [240.0, 720.0, 20.0]));
+            CHAT_OPACITY = setting("chat.opacity", "Chat opacity over video", Kind::Amount(0.0, "%", [0.0, 100.0, 5.0]));
+            CHAT_SIDE = setting("chat.side", "Chat side", Kind::Choice(AS_THE_LAYOUT, &[AS_THE_LAYOUT, "left", "right"]));
+            STATUS_LINE = setting("layout.status-line", "Status line", Kind::Choice(AS_THE_LAYOUT, &[AS_THE_LAYOUT, "always", "on a key press", "never"]));
+            REMEMBER_TABS = setting("layout.remember", "Reopen tabs", Kind::Switch(true));
         }
     }
     "Chat" {
         "Text" {
-            TIMESTAMPS = setting("chat.timestamps", "Timestamps", "", Kind::Choice(AS_THE_LOOK, &[AS_THE_LOOK, "off", "24 h", "12 h"]));
-            NAME_COLORS = setting("chat.names", "Colors of names", "Readable shifts a color until it stands out from the background.", Kind::Choice("readable", &["readable", "as chosen", "none"]));
-            EMOTE_SIZE = setting("chat.emote-size", "Emote size", "Twitch draws them 28 px high.", Kind::Amount(0.0, "px", [14.0, 72.0, 2.0]));
-            TINT_ROWS = setting("chat.tint-rows", "Tint every other message", "", Kind::Choice(AS_THE_LOOK, &[AS_THE_LOOK, "on", "off"]));
-            ROW_GAP = advanced("chat.row-gap", "Space between messages", "", Kind::Amount(0.0, "px", [0.0, 12.0, 0.5]));
-            BADGE_SIZE = advanced("chat.badge-size", "Badge size", "", Kind::Amount(18.0, "px", [10.0, 36.0, 1.0]));
+            TIMESTAMPS = setting("chat.timestamps", "Timestamps", Kind::Choice(AS_THE_LOOK, &[AS_THE_LOOK, "off", "24 h", "12 h"]));
+            NAME_COLORS = setting("chat.names", "Name colors", Kind::Choice("readable", &["readable", "as chosen", "none"]));
+            EMOTE_SIZE = setting("chat.emote-size", "Emote size", Kind::Amount(0.0, "px", [14.0, 72.0, 2.0]));
+            TINT_ROWS = setting("chat.tint-rows", "Tint every other message", Kind::Choice(AS_THE_LOOK, &[AS_THE_LOOK, "on", "off"]));
+            ROW_GAP = advanced("chat.row-gap", "Message spacing", Kind::Amount(0.0, "px", [0.0, 12.0, 0.5]));
+            BADGE_SIZE = advanced("chat.badge-size", "Badge size", Kind::Amount(0.0, "px", [10.0, 36.0, 1.0]));
         }
         "Messages" {
-            DELETED = setting("chat.deleted", "Deleted messages", "", Kind::Choice("struck through", &["struck through", "hidden", "unchanged"]));
-            EMOTES_FROM = setting("chat.emotes", "Emotes from", "Besides those of Twitch.", Kind::Words(&["7TV", "BTTV", "FFZ"]));
-            ANIMATE = setting("chat.animate", "Animated emotes", "", Kind::Switch(true));
-            LAST_READ = setting("chat.last-read", "Line below the last message you saw", "", Kind::Switch(true));
-            KEPT_MESSAGES = advanced("chat.keep", "Messages kept per channel", "", Kind::Amount(5000.0, "", [500.0, 20000.0, 500.0]));
+            DELETED = setting("chat.deleted", "Deleted messages", Kind::Choice("struck through", &["struck through", "hidden", "unchanged"]));
+            EMOTES_FROM = setting("chat.emotes", "Emotes", Kind::Words(&["7TV", "BTTV", "FFZ"]));
+            ANIMATE = setting("chat.animate", "Animated emotes", Kind::Switch(true));
+            LAST_READ = setting("chat.last-read", "Last read line", Kind::Switch(true));
+            KEPT_MESSAGES = advanced("chat.keep", "Messages kept", Kind::Amount(5000.0, "", [500.0, 20000.0, 500.0]));
         }
-        "On joining a channel" {
-            HISTORY = setting("chat.history", "Fetch recent messages", "They come from recent-messages.robotty.de. That service is not part of Twitch and learns which channels you open.", Kind::Switch(false));
-            HISTORY_ADDRESS = advanced("chat.history-address", "Address of the service", "You can run your own.", Kind::Text("recent-messages.robotty.de"));
+        "History" {
+            HISTORY = setting("chat.history", "Recent messages, from robotty.de", Kind::Switch(false));
+            HISTORY_ADDRESS = advanced("chat.history-address", "Address", Kind::Text("recent-messages.robotty.de"));
         }
-        "All chats in one" {
-            SHARED_LIMIT = setting("chat.shared-limit", "At most, per channel", "Keeps a busy channel from pushing the others out.", Kind::Amount(2.0, "a second", [1.0, 20.0, 1.0]));
+        "All chats" {
+            SHARED_LIMIT = setting("chat.shared-limit", "Most messages per channel", Kind::Amount(2.0, "a second", [1.0, 20.0, 1.0]));
         }
     }
     "Badges" {
         "" {
-            BADGES = setting("badges.all", "Show badges", "Switches all of them at once.", Kind::Switch(true));
+            BADGES = setting("badges.all", "Badges", Kind::Switch(true));
         }
         "From Twitch" {
-            BADGE_BROADCASTER = setting("badges.broadcaster", "Broadcaster", "", Kind::Switch(true));
-            BADGE_MODERATOR = setting("badges.moderator", "Moderator", "", Kind::Switch(true));
-            BADGE_VIP = setting("badges.vip", "VIP", "", Kind::Switch(true));
-            BADGE_SUBSCRIBER = setting("badges.subscriber", "Subscriber and founder", "", Kind::Switch(true));
-            BADGE_BITS = setting("badges.bits", "Bits", "", Kind::Switch(true));
-            BADGE_GIFTS = setting("badges.gifts", "Gifted subscriptions", "", Kind::Switch(true));
-            BADGE_PREDICTIONS = setting("badges.predictions", "Predictions", "", Kind::Switch(true));
-            BADGE_PARTNER = setting("badges.partner", "Verified", "", Kind::Switch(true));
-            BADGE_PRIME = setting("badges.prime", "Prime and Turbo", "", Kind::Switch(true));
-            BADGE_QUIET = setting("badges.quiet", "Watching without sound or video", "", Kind::Switch(true));
-            BADGE_STAFF = setting("badges.staff", "Twitch staff", "", Kind::Switch(true));
-            BADGE_EVENTS = setting("badges.events", "Games, events and everything else", "", Kind::Switch(true));
+            BADGE_BROADCASTER = setting("badges.broadcaster", "Broadcaster", Kind::Switch(true));
+            BADGE_MODERATOR = setting("badges.moderator", "Moderator", Kind::Switch(true));
+            BADGE_VIP = setting("badges.vip", "VIP", Kind::Switch(true));
+            BADGE_SUBSCRIBER = setting("badges.subscriber", "Subscriber and founder", Kind::Switch(true));
+            BADGE_BITS = setting("badges.bits", "Bits", Kind::Switch(true));
+            BADGE_GIFTS = setting("badges.gifts", "Gifted subscriptions", Kind::Switch(true));
+            BADGE_PREDICTIONS = setting("badges.predictions", "Predictions", Kind::Switch(true));
+            BADGE_PARTNER = setting("badges.partner", "Verified", Kind::Switch(true));
+            BADGE_PRIME = setting("badges.prime", "Prime and Turbo", Kind::Switch(true));
+            BADGE_QUIET = setting("badges.quiet", "No sound or video", Kind::Switch(true));
+            BADGE_STAFF = setting("badges.staff", "Twitch staff", Kind::Switch(true));
+            BADGE_EVENTS = setting("badges.events", "Games and events", Kind::Switch(true));
         }
         "From other services" {
-            BADGE_7TV = setting("badges.7tv", "7TV", "", Kind::Switch(true));
-            BADGE_BTTV = setting("badges.bttv", "BetterTTV", "", Kind::Switch(true));
-            BADGE_FFZ = setting("badges.ffz", "FrankerFaceZ", "", Kind::Switch(true));
-            BADGE_CHATTERINO = setting("badges.chatterino", "Chatterino", "", Kind::Switch(true));
+            BADGE_7TV = setting("badges.7tv", "7TV", Kind::Switch(true));
+            BADGE_BTTV = setting("badges.bttv", "BetterTTV", Kind::Switch(true));
+            BADGE_FFZ = setting("badges.ffz", "FrankerFaceZ", Kind::Switch(true));
+            BADGE_CHATTERINO = setting("badges.chatterino", "Chatterino", Kind::Switch(true));
         }
     }
     "Filters" {}
     "Video" {
         "Picture" {
-            QUALITY = setting("video.quality", "Quality", "Best is what the channel sends. More than 1080p needs the website token, under Account. Recordings take the best in any case.", Kind::Choice("best", &["best", "1080p", "720p", "480p"]));
-            WARM = setting("video.warm", "Channels kept warm", "Changing to one of these shows at once. Each costs about 0.7 Mbps. The rest are chat only.", Kind::Amount(5.0, "", [0.0, 8.0, 1.0]));
-            SHARPEN_AFTER = setting("video.sharpen-after", "Full quality after", "Passing a channel stays cheap.", Kind::Amount(300.0, "ms", [0.0, 2000.0, 100.0]));
-            DELAY = setting("video.delay", "Delay", "Behind the newest video there is. With less than 12, ad breaks can stop the picture.", Kind::Amount(12.0, "s", [4.0, 30.0, 1.0]));
-            REWIND = setting("video.rewind", "Rewind", "30 minutes at 1080p60 take about 1.7 GB of disk.", Kind::Amount(30.0, "min", [0.0, 120.0, 10.0]));
+            QUALITY = setting("video.quality", "Quality", Kind::Choice("best", &["best", "1080p", "720p", "480p"]));
+            WARM = setting("video.warm", "Channels kept ready", Kind::Amount(5.0, "", [0.0, 8.0, 1.0]));
+            SHARPEN_AFTER = setting("video.sharpen-after", "Full quality after", Kind::Amount(300.0, "ms", [0.0, 2000.0, 100.0]));
+            DELAY = setting("video.delay", "Delay", Kind::Amount(12.0, "s", [4.0, 30.0, 1.0]));
+            REWIND = setting("video.rewind", "Rewind", Kind::Amount(30.0, "min", [0.0, 120.0, 10.0]));
         }
         "Sound" {
-            VOLUME = setting("video.volume", "Volume at the start", "", Kind::Amount(50.0, "%", [0.0, 100.0, 5.0]));
-            LOUDNESS = setting("video.loudness", "Even out loudness", "Makes channels about equally loud.", Kind::Choice("off", &["off", "light", "strong"]));
+            VOLUME = setting("video.volume", "Starting volume", Kind::Amount(50.0, "%", [0.0, 100.0, 5.0]));
+            LOUDNESS = setting("video.loudness", "Even out loudness", Kind::Choice("off", &["off", "light", "strong"]));
         }
     }
     "Recording" {
         "" {
-            RECORDINGS = setting("recording.folder", "Folder", "", Kind::Text("~/Videos/recordings"));
-            LIMIT = setting("recording.limit", "Use at most", "An hour of 1080p60 takes 2.8 to 3.8 GB.", Kind::Amount(100.0, "GB", [10.0, 2000.0, 10.0]));
-            FLOOR = setting("recording.keep-free", "Leave free", "On the disk, whoever fills it. This is never off.", Kind::Amount(20.0, "GB", [5.0, 500.0, 5.0]));
-            WHEN_FULL = setting("recording.when-full", "When either is reached", "Deleting works like a security camera. What you keep always stays. If it brings no room, recording stops.", Kind::Choice("stop", &["stop", "delete the oldest"]));
-            WARN = setting("recording.warn", "Warn me", "In the app and on your desktop, while there is still time.", Kind::Amount(60.0, "min before", [10.0, 240.0, 10.0]));
-            ALWAYS = setting("recording.always", "Always record", "Starts by itself whenever one of these is live.", Kind::Words(&[]));
-            AUTOSTART = setting("recording.start-with-computer", "Start with the computer", "Without a window, to record the channels above.", Kind::Switch(false));
-            STAY_AWAKE = advanced("recording.stay-awake", "Keep the computer awake", "While it records, as long as it has mains power.", Kind::Switch(true));
-            RECORD_CHAT = setting("recording.chat", "Record chat too", "Takes a few MB per hour.", Kind::Switch(true));
+            RECORDINGS = setting("recording.folder", "Folder", Kind::Text("~/Videos/recordings"));
+            LIMIT = setting("recording.limit", "Use at most", Kind::Amount(100.0, "GB", [10.0, 2000.0, 10.0]));
+            FLOOR = setting("recording.keep-free", "Always leave free", Kind::Amount(20.0, "GB", [5.0, 500.0, 5.0]));
+            WHEN_FULL = setting("recording.when-full", "When full", Kind::Choice("stop", &["stop", "delete the oldest"]));
+            WARN = setting("recording.warn", "Warn before full", Kind::Amount(60.0, "min", [10.0, 240.0, 10.0]));
+            ALWAYS = setting("recording.always", "Always record", Kind::Words(&[]));
+            AUTOSTART = setting("recording.start-with-computer", "Start with the computer", Kind::Switch(false));
+            STAY_AWAKE = advanced("recording.stay-awake", "Keep the computer awake", Kind::Switch(true));
+            RECORD_CHAT = setting("recording.chat", "Record chat", Kind::Switch(true));
         }
         "Clips" {
-            CLIP_LENGTH = setting("clips.length", "Clip the last", "", Kind::Amount(30.0, "s", [10.0, 120.0, 2.0]));
-            CLIP_MP4 = setting("clips.mp4", "Save clips as MP4 too", "Other programs and sites take that file. The clip then needs its room twice.", Kind::Switch(true));
+            CLIP_LENGTH = setting("clips.length", "Clip length", Kind::Amount(30.0, "s", [10.0, 120.0, 2.0]));
+            CLIP_MP4 = setting("clips.mp4", "Save as MP4", Kind::Switch(true));
         }
     }
     "Alerts" {
         "" {
-            DESKTOP = setting("alerts.desktop", "Desktop notifications", "", Kind::Switch(true));
-            ONLY_AWAY = setting("alerts.away", "Only while you look at another window", "", Kind::Switch(true));
+            DESKTOP = setting("alerts.desktop", "Desktop notifications", Kind::Switch(true));
+            ONLY_AWAY = setting("alerts.away", "Only when away", Kind::Switch(true));
         }
         "Mentions" {
-            MENTION_ALERTS = setting("alerts.mentions", "Alert me in", "", Kind::Choice("all open channels", &["all open channels", "the current one", NONE]));
-            ALERT_SOUND = setting("alerts.sound", "Sound", "", Kind::Choice(NONE, &[NONE, "chime", "knock"]));
+            MENTION_ALERTS = setting("alerts.mentions", "Mentions", Kind::Choice("all open channels", &["all open channels", "the current one", NONE]));
+            ALERT_SOUND = setting("alerts.sound", "Sound", Kind::Choice(NONE, &[NONE, "chime", "knock"]));
         }
         "Channels" {
-            ALERT_LIVE = setting("alerts.live", "When these go live", "", Kind::Words(&[]));
-            ALERT_GAME = setting("alerts.game", "When these change the game", "", Kind::Words(&[]));
+            ALERT_LIVE = setting("alerts.live", "Goes live", Kind::Words(&[]));
+            ALERT_GAME = setting("alerts.game", "Changes game", Kind::Words(&[]));
         }
     }
     "Account" {
         "" {
-            CLIENT = advanced("account.client-id", "Client ID", "The number under which Twitch knows this app. It is no secret.", Kind::Text(""));
+            CLIENT = advanced("account.client-id", "Client ID", Kind::Text(include_str!("../files/client-id").trim_ascii()));
         }
     }
     "Files" {}

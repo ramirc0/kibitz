@@ -9,7 +9,7 @@ use twitch::emotes::{self, EmoteScope};
 use twitch::helix::{self, Helix, Token};
 
 use crate::chat::Event;
-use crate::info::Info;
+use crate::info::{Info, about};
 
 /// Time between two looks at who is live among the followed channels.
 const FOLLOWED_INTERVAL: Duration = Duration::from_secs(60);
@@ -132,13 +132,17 @@ async fn stay_signed_in(http: reqwest::Client, mut token: Token, sender: Unbound
     while is_open {
         match Helix::new(http.clone(), token.clone()).followed_streams().await {
             Ok(streams) => {
+                let names: Vec<String> = streams.iter().take(100).map(|stream| stream.user_login.clone()).collect();
+                let known = about(&http, &names).await.unwrap_or_default();
                 let live = streams.into_iter().map(|stream| {
+                    let known = known.iter().find(|(login, _)| *login == stream.user_login);
                     let info = Info {
                         name: stream.user_name.into(),
                         title: stream.title.into(),
                         category: stream.game_name.into(),
                         viewers: stream.viewer_count,
                         since: stream.started_at.parse().ok(),
+                        face: known.and_then(|(_, info)| info.face.clone()),
                     };
                     (stream.user_login, info)
                 });

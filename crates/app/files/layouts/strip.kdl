@@ -1,11 +1,14 @@
-about "Text tabs on top. For any window, as in Chatterino."
+// Text tabs on top. For any window, as in Chatterino.
 
 panes {
     row {
         column {
             tabs
             picture
-            caption
+            row {
+                second
+                caption
+            }
         }
         chat width=340
     }

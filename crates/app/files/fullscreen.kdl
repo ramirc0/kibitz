@@ -1,10 +1,11 @@
-about "The picture fills the screen. Chat lies over it and can be moved."
+// The picture fills the screen. Chat lies over it and can be moved.
 
 panes {
     layers {
         picture
-        chat side="right" width=340
-        names side="left" width=300 brief=#true
-        status brief=#true
+        second right="2%" top="67%" width="26%"
+        chat right="2%" top="6%" width=380 height="60%"
+        names left=0 bottom=0 brief=#true
+        status bottom=0 brief=#true
     }
 }

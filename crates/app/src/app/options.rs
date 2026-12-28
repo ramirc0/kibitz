@@ -1,11 +1,16 @@
 //! The page with all options.
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px, relative,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, black, div, px, relative, size,
 };
 
+use super::elements::{bar, choice, face, field, heading, key, name, switch};
+use super::player::{Area, remember, share_along};
 use super::{App, Ask, Page};
+use crate::keys::{Command, GROUPS};
+use crate::layout::arrangement::arrange;
+use crate::layout::{Layout, Pane};
 use crate::look::Look;
 use crate::settings::{
     ALERT_GAME, ALERT_LIVE, ALWAYS, CHAT_OPACITY, CHAT_WIDTH, EMOTE_SIZE, Kind, LOOK, NIGHT_LOOK, PAGES, ROW_GAP,
@@ -14,7 +19,32 @@ use crate::settings::{
 use crate::setup::log_path;
 
 /// The width below which the names of the pages go above the options.
-const NARROW: f32 = 800.0;
+const NARROW: f32 = 560.0;
+
+/// The width from which the file shows beside all options.
+const WIDE: f32 = 1100.0;
+
+/// The height from which the picture shows below the names of the pages.
+const HIGH: f32 = 640.0;
+
+/// Chat on the cards of looks.
+const SAMPLE: [(&str, &str); 4] = [
+    ("copper_finch", "that jump was clean"),
+    ("papertiger", "one more run"),
+    ("midnight_comet", "chat is this real"),
+    ("foggygecko", "LETS GO"),
+];
+
+/// The shapes of windows that layouts are chosen for.
+const SHAPES: [(&Setting, (f32, f32)); 4] = [
+    (&WIDE_LAYOUT, (1920.0, 1169.0)),
+    (&TALL_LAYOUT, (1440.0, 2529.0)),
+    (&VERY_WIDE_LAYOUT, (4096.0, 1121.0)),
+    (&SMALL_LAYOUT, (640.0, 480.0)),
+];
+
+/// The height of a drawing of a layout.
+const PLAN: f32 = 66.0;
 
 /// Where the viewer is on the page with all options.
 #[derive(Default)]
@@ -25,6 +55,8 @@ pub struct Options {
     row: usize,
     /// Whether options show that most people never need.
     shows_all: bool,
+    /// What the names of options have to contain, on all pages.
+    wanted: String,
     scroll: gpui::ScrollHandle,
 }
 
@@ -33,6 +65,8 @@ pub struct Options {
 enum Row {
     Heading(&'static str),
     Setting(&'static Setting),
+    /// A command and its keys.
+    Key(&'static Command),
     /// A rule for messages, by its place.
     Filter(usize),
     AddFilter,
@@ -49,7 +83,47 @@ impl Options {
         PAGES[self.page].0
     }
 
+    /// Whether the page has a line for what is asked.
+    pub fn has_place_for(&self, ask: &Ask) -> bool {
+        match ask {
+            Ask::Option | Ask::Setting(_) => true,
+            Ask::Filter => self.title() == "Filters",
+            Ask::WebsiteToken => self.title() == "Account",
+            Ask::Note(_) | Ask::Recordings => false,
+        }
+    }
+
+    /// Shows only options and commands with this in their names, from all pages.
+    pub fn look_for(&mut self, wanted: &str, filters: usize) {
+        self.wanted = wanted.trim().to_lowercase();
+        self.go_to_first(filters);
+    }
+
+    fn found(&self) -> Vec<Row> {
+        let is_wanted = |name: &str| name.to_lowercase().contains(&self.wanted);
+        let mut found = Vec::new();
+        for (page, headings) in PAGES {
+            let settings = headings.iter().flat_map(|(_, settings)| *settings);
+            let mut settings = settings.filter(|setting| is_wanted(setting.name) || is_wanted(page)).peekable();
+            if settings.peek().is_some() {
+                found.push(Row::Heading(page));
+            }
+            found.extend(settings.map(|setting| Row::Setting(setting)));
+        }
+        for (group, commands) in &GROUPS {
+            let mut commands = commands.iter().filter(|command| is_wanted(&command.does())).peekable();
+            if commands.peek().is_some() {
+                found.push(Row::Heading(group));
+            }
+            found.extend(commands.map(Row::Key));
+        }
+        found
+    }
+
     fn rows(&self, filters: usize) -> Vec<Row> {
+        if !self.wanted.is_empty() {
+            return self.found();
+        }
         let mut own = match self.title() {
             "Filters" => (0..filters).map(Row::Filter).chain([Row::AddFilter]).collect(),
             "Account" => vec![Row::Account, Row::WebsiteToken],
@@ -72,6 +146,12 @@ impl Options {
             }
             own.extend(shown);
         }
+        if self.title() == "Keys" {
+            for (group, commands) in &GROUPS {
+                own.push(Row::Heading(group));
+                own.extend(commands.iter().map(Row::Key));
+            }
+        }
         own
     }
 
@@ -89,6 +169,11 @@ impl Options {
 
     fn turn_to(&mut self, page: usize, filters: usize) {
         self.page = page % PAGES.len();
+        self.wanted.clear();
+        self.go_to_first(filters);
+    }
+
+    fn go_to_first(&mut self, filters: usize) {
         let rows = self.rows(filters);
         self.row = rows.iter().position(|row| !matches!(row, Row::Heading(_))).unwrap_or(0);
         self.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
@@ -121,12 +206,16 @@ impl App {
             "Shift-Tab" | "H" | "Ctrl-u" => options.turn_to(options.page + PAGES.len() - 1, filters),
             "a" => {
                 options.shows_all = !options.shows_all;
-                options.row = options.row.min(options.rows(filters).len() - 1);
+                options.row = options.row.min(options.rows(filters).len().saturating_sub(1));
             }
             "h" | "Left" | "l" | "Right" => {
                 if let Some(Row::Setting(setting)) = row {
                     self.step_option(setting, matches!(key, "l" | "Right"), window, cx);
                 }
+            }
+            "/" => {
+                let wanted = options.wanted.clone();
+                self.ask(Ask::Option, wanted, window, cx);
             }
             "Enter" | "Space" => self.use_row(row, window, cx),
             "r" => {
@@ -169,12 +258,12 @@ impl App {
             Some(Row::Log) => cx.reveal_path(&log_path()),
             Some(Row::WriteExamples) => {
                 let note = match self.setup.write_examples() {
-                    Ok(()) => format!("They are in {}", self.setup.folder.display()),
+                    Ok(()) => self.setup.folder.display().to_string(),
                     Err(error) => format!("{error:#}"),
                 };
                 self.say(note, cx);
             }
-            Some(Row::Filter(_) | Row::Heading(_)) | None => {}
+            Some(Row::Filter(_) | Row::Heading(_) | Row::Key(_)) | None => {}
         }
     }
 
@@ -247,137 +336,221 @@ impl App {
     /// Adds a rule for messages, which then counts at once.
     pub(super) fn add_filter(&mut self, line: &str, cx: &mut Context<Self>) {
         match self.setup.add_filter(line) {
-            Ok(()) => {
-                let rule = self.setup.filters.0.last().map(crate::filter::Filter::in_words);
-                self.say(rule.unwrap_or_default(), cx);
-            }
+            Ok(()) => self.say("Filter added", cx),
             Err(error) => self.say(format!("{error:#}"), cx),
         }
         self.judge_again(cx);
     }
 
-    pub(super) fn options(&self, options: &Options, look: &Look, cx: &mut Context<Self>) -> Div {
-        let is_narrow = self.size.width < px(NARROW);
-        let filters = self.setup.filters.0.len();
-        let names = PAGES.iter().enumerate().map(|(place, (name, _))| {
-            let row = div().id(*name).px_3().py_1().cursor_pointer().child(*name).on_click(cx.listener(
-                move |app, _, _, cx| {
-                    if let Some(Page::Options(options)) = &mut app.page {
-                        options.turn_to(place, app.setup.filters.0.len());
-                        cx.notify();
-                    }
-                },
-            ));
-            if place == options.page { row.bg(look.picked).font(look.name_font.clone()) } else { row }
-        });
-        let names = div().flex_none().children(names.collect::<Vec<_>>());
-        let names = if is_narrow {
-            names.flex().flex_wrap().border_b_1().border_color(look.line)
-        } else {
-            names.w(px(150.0)).py_2().border_r_1().border_color(look.line)
-        };
-        let rows = options.rows(filters);
-        let drawn: Vec<AnyElement> =
-            rows.iter().enumerate().map(|(place, row)| self.row(place, *row, options, look, cx)).collect();
+    fn turn_options_to(&mut self, page: usize, cx: &mut Context<Self>) {
+        if let Some(Page::Options(options)) = &mut self.page {
+            options.turn_to(page, self.setup.filters.0.len());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn options(&self, options: &Options, width: f32, look: &Look, cx: &mut Context<Self>) -> Div {
+        let is_narrow = width < NARROW;
+        let rows = options.rows(self.setup.filters.0.len());
+        let drawn = rows.iter().enumerate().map(|(place, row)| self.row(place, *row, options, look, cx));
+        let title = if options.wanted.is_empty() { options.title() } else { "Search" };
         let list = div()
             .id("options")
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&options.scroll)
-            .px_3()
-            .py_2()
-            .children(drawn);
-        let hint =
-            "j k moves, h l changes, Enter writes, r is as usual again, a shows all options, Tab is the next page";
-        let hint =
-            div().flex_none().px_3().py_2().border_t_1().border_color(look.line).text_color(look.dim).child(hint);
-        let body = div().flex_1().min_w_0().min_h_0().flex().flex_col().child(list).child(hint);
-        let page = self.page(look).p_0().gap_0().w_full().h_full().max_w(px(980.0)).max_h(px(760.0)).child(names);
-        if is_narrow { page.child(body) } else { page.flex_row().child(body) }
+            .px(px(if is_narrow { 14.0 } else { 26.0 }))
+            .pb(px(40.0))
+            .children(drawn.collect::<Vec<_>>());
+        let title = heading(title, 18.0, look).flex_none().px(px(if is_narrow { 26.0 } else { 38.0 }));
+        let body = div().flex_1().min_w_0().min_h_0().flex().flex_col();
+        let body = body.child(title.pt(px(24.0)).pb(px(8.0))).child(list);
+        let file = (options.shows_all && width > WIDE).then(|| self.settings_file(options, &rows, look));
+        let page = div().size_full().flex();
+        if is_narrow {
+            return page.flex_col().child(self.page_names_above(options, look, cx)).child(body);
+        }
+        page.child(self.page_names(options, width, look, cx)).child(body).children(file)
+    }
+
+    /// The names of the pages in a few lines.
+    fn page_names_above(&self, options: &Options, look: &Look, cx: &mut Context<Self>) -> Div {
+        let names = PAGES.iter().enumerate().map(|(place, (name, _))| {
+            let is_current = place == options.page && options.wanted.is_empty();
+            let entry = choice(*name, is_current, look).id(*name);
+            entry.on_click(cx.listener(move |app, _, _, cx| app.turn_options_to(place, cx)))
+        });
+        let names = div().flex_none().flex().flex_wrap().gap(px(4.0)).px(px(26.0)).pt(px(14.0)).children(names);
+        names
+    }
+
+    /// The names of the pages in a column, with the picture below.
+    fn page_names(&self, options: &Options, width: f32, look: &Look, cx: &mut Context<Self>) -> Div {
+        let shelf_width = if width < 1000.0 { 200.0 } else { 224.0 };
+        let entry = |id: &'static str| {
+            let entry = div().id(id).flex().items_center().h(px(32.0)).mx(px(6.0)).px(px(12.0)).rounded(look.radius);
+            entry.cursor_pointer().hover(|entry| entry.bg(look.picked))
+        };
+        let names = PAGES.iter().enumerate().map(|(place, (page, _))| {
+            let row = entry(page).on_click(cx.listener(move |app, _, _, cx| app.turn_options_to(place, cx)));
+            if place == options.page && options.wanted.is_empty() {
+                row.bg(look.picked).child(name(*page, look))
+            } else {
+                row.child(*page)
+            }
+        });
+        let search = match () {
+            () if matches!(self.ask, Some(Ask::Option)) => self.text(),
+            () if options.wanted.is_empty() => div().text_color(look.dim).child("search"),
+            () => div().child(options.wanted.clone()),
+        };
+        let search = field(look)
+            .id("search-options")
+            .mx(px(12.0))
+            .mb(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .cursor_pointer()
+            .child(key("/", look))
+            .child(search)
+            .on_click(cx.listener(|app, _, window, cx| app.press_on_options("/", window, cx)));
+        let advanced = entry("advanced")
+            .mt(px(14.0))
+            .gap(px(5.0))
+            .child("Advanced")
+            .child(key("a", look))
+            .child(div().flex_1())
+            .child(switch(options.shows_all, look))
+            .on_click(cx.listener(|app, _, window, cx| {
+                app.press_on_options("a", window, cx);
+                cx.notify();
+            }));
+        let names = div()
+            .id("pages")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(heading("Settings", 22.0, look).px(px(18.0)).pt(px(22.0)).pb(px(12.0)))
+            .child(search)
+            .children(names)
+            .child(advanced);
+        let has_picture = self.size.height > px(HIGH) && !self.tabs.is_empty();
+        let picture = has_picture.then(|| {
+            let area = div().relative().flex_none().w_full().h(px(shelf_width * 9.0 / 16.0)).overflow_hidden();
+            self.watched_picture(area.bg(black()), look, cx)
+        });
+        let shelf = div().flex_none().w(px(shelf_width)).h_full().flex().flex_col().bg(look.shelf);
+        shelf.child(names).children(picture)
+    }
+
+    /// The file as the choices make it, with the line of the option under the cursor.
+    fn settings_file(&self, options: &Options, rows: &[Row], look: &Look) -> Div {
+        let picked = match rows.get(options.row) {
+            Some(Row::Setting(setting)) => Some(*setting),
+            _ => None,
+        };
+        let is_picked = |setting: &Setting| picked.is_some_and(|picked| picked.path == setting.path);
+        let settings = &self.setup.settings;
+        let lines = crate::settings::all().filter(|setting| settings.chosen(setting).is_some() || is_picked(setting));
+        let lines = lines.map(|setting| {
+            let line = div().px(px(18.0)).py(px(1.0)).child(setting.line(&settings.value(setting)));
+            let line = if settings.chosen(setting).is_some() { line } else { line.text_color(look.faint) };
+            if is_picked(setting) { line.bg(look.picked) } else { line }
+        });
+        let file = div().flex_none().w(px(340.0)).h_full().overflow_hidden().bg(look.shelf).pt(px(26.0));
+        let title = div().px(px(18.0)).pb(px(12.0)).text_color(look.dim).child("settings.kdl");
+        let file = file.font(look.code_font.clone()).text_size(px(12.0)).line_height(px(19.0));
+        file.child(title).children(lines.collect::<Vec<_>>())
     }
 
     fn row(&self, place: usize, row: Row, options: &Options, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let (name, about, control): (SharedString, SharedString, Option<Div>) = match row {
-            Row::Heading(name) => {
-                let heading = div().pt_4().pb_1().px_2().font(look.name_font.clone()).text_color(look.dim).child(name);
+        let is_picked = place == options.row;
+        let text = |text: &str| div().child(SharedString::from(text.to_owned()));
+        let push = |text: &'static str, is_main: bool| choice(text, is_main, look);
+        let path = |path: String| div().min_w_0().truncate().text_color(look.dim).child(path);
+        let (title, control) = match row {
+            Row::Heading(title) => {
+                let heading = heading(title, 12.0, look).px(px(12.0)).pt(px(18.0)).pb(px(5.0)).text_color(look.dim);
                 return heading.into_any_element();
             }
-            Row::Setting(setting) => {
-                (setting.name.into(), setting.about.into(), Some(self.control(setting, look, cx)))
+            Row::Setting(setting) => (text(setting.name), self.control(setting, look, cx)),
+            Row::Key(command) => {
+                let keys = self.setup.keys.keys_for(command).map(|typed| key(typed.to_string(), look));
+                let keys = div().flex().gap(px(6.0)).children(keys.collect::<Vec<_>>());
+                (div().child(command.does()), keys)
             }
             Row::Filter(place) => {
-                let rule = self.setup.filters.0[place].in_words();
                 let filter = &self.setup.filters.0[place];
                 let counts = self.tabs.iter().map(|tab| tab.room.read(cx).count_of(filter, &tab.name, self.own_name()));
-                let found: usize = counts.sum();
-                (rule.into(), format!("{found} messages on hand. d deletes the rule").into(), None)
+                let count: usize = counts.sum();
+                let verdict = div().w(px(76.0)).flex_none().text_color(look.dim).child(filter.verdict());
+                let title = div().flex().child(verdict).child(div().min_w_0().child(filter.in_words()));
+                let delete = choice("×", false, look).id(("delete-filter", place));
+                let delete = delete.on_click(cx.listener(move |app, _, window, cx| {
+                    cx.stop_propagation();
+                    app.delete_filter(place, window, cx);
+                }));
+                let count = div().text_color(look.dim).child(count.to_string());
+                (title, div().flex().items_center().gap(px(14.0)).child(count).child(delete))
             }
-            Row::AddFilter => (
-                "Add a rule".into(),
-                "Such as hide word \"spoiler\", or mention pattern \"race \\\\d+\" in=\"nightferry\". K on a message opens the card of its chatter, and h or x there adds one.".into(),
-                None,
-            ),
+            Row::AddFilter if matches!(self.ask, Some(Ask::Filter)) => (field(look).child(self.text()), div()),
+            Row::AddFilter => (text("Add filter").text_color(look.dim), key("o", look)),
             Row::Account => match &self.account {
-                Some(account) => (
-                    format!("Signed in as {}", account.login).into(),
-                    "The app may read chat, write as you, and see who you follow and which emotes you own. Enter signs out.".into(),
-                    None,
-                ),
-                None => (
-                    "Sign in to Twitch".into(),
-                    "To write, to see who you follow, and to use your own emotes. Everything else works without.".into(),
-                    None,
-                ),
+                Some(account) => {
+                    let info = self.info_of(&account.login);
+                    let title = div().flex().items_center().gap(px(12.0));
+                    let title = title.child(face(info, &account.login, px(32.0), look, cx));
+                    (title.child(name(account.login.clone(), look)), push("Sign out", false))
+                }
+                None => (text("Twitch"), push("Sign in", true)),
             },
-            Row::WebsiteToken => (
-                if self.memory.now.has_website_token { "The keyring holds a website token" } else { "Website token" }.into(),
-                "Adds 1440p, and no ads where you subscribe. It is the cookie auth-token of your browser and opens your whole Twitch account, so the app keeps it in the system keyring.".into(),
-                None,
-            ),
-            Row::File(name, file) => (name.into(), self.setup.folder.join(file).display().to_string().into(), None),
-            Row::Log => ("Log".into(), log_path().display().to_string().into(), None),
-            Row::WriteExamples => (
-                "Put the layouts, looks and rules that ship there".into(),
-                "To change them. What is there already stays.".into(),
-                None,
-            ),
+            Row::WebsiteToken => {
+                let is_asked = matches!(self.ask, Some(Ask::WebsiteToken));
+                let state = if self.memory.now.has_website_token { "saved" } else { "none" };
+                let line = field(look).child(if is_asked { self.text().w(px(220.0)) } else { text(state) });
+                (text("Website token"), line)
+            }
+            Row::File(title, file) => (text(title), path(self.setup.folder.join(file).display().to_string())),
+            Row::Log => (text("Log"), path(log_path().display().to_string())),
+            Row::WriteExamples => (text("Layouts, looks and filters"), push("Write examples", false)),
         };
-        let is_picked = place == options.row;
-        let mut texts = div().flex_1().min_w_0().child(name);
-        if !about.is_empty() {
-            texts = texts.child(div().text_size(look.size * 0.9).text_color(look.dim).child(about));
-        }
-        if let Row::Setting(setting) = row
-            && options.shows_all
-            && is_picked
-        {
-            let line = setting.line(&self.setup.settings.value(setting));
-            texts = texts.child(div().text_size(look.size * 0.9).text_color(look.faint).child(line));
-        }
+        let is_large = matches!(row, Row::Setting(setting) if is_drawn(setting));
         let mut frame = div()
             .id(("row", place))
             .w_full()
-            .px_2()
-            .py_2()
+            .max_w(px(920.0))
+            .min_h(px(38.0))
+            .px(px(12.0))
+            .py(px(7.0))
+            .rounded(look.radius)
             .flex()
-            .flex_wrap()
-            .gap_3()
-            .items_center()
-            .child(texts.min_w(relative(0.4)))
-            .children(control)
-            .on_click(cx.listener(move |app, event: &gpui::ClickEvent, window, cx| {
+            .gap_x(px(24.0))
+            .gap_y(px(8.0))
+            .on_click(cx.listener(move |app, _, window, cx| {
                 if let Some(Page::Options(options)) = &mut app.page {
                     options.row = place;
                 }
-                let writes = matches!(row, Row::Setting(setting) if matches!(setting.kind, Kind::Text(_)));
-                if !matches!(row, Row::Setting(_) | Row::Filter(_)) || writes || event.click_count() == 2 {
+                let has_controls =
+                    matches!(row, Row::Setting(Setting { kind: Kind::Choice(..) | Kind::Amount(..), .. }));
+                if !has_controls && app.ask.is_none() {
                     app.use_row(Some(row), window, cx);
                 }
                 cx.notify();
             }));
+        frame = if is_large {
+            frame.flex_col().child(title).child(control)
+        } else {
+            let title = title.flex_1().min_w(px(120.0));
+            frame.items_center().child(title).child(control.max_w(relative(0.66)))
+        };
         if is_picked {
             frame = frame.bg(look.picked);
+        }
+        if !matches!(row, Row::Setting(Setting { kind: Kind::Choice(..) | Kind::Amount(..), .. }) | Row::Key(_)) {
+            frame = frame.cursor_pointer();
         }
         frame.into_any_element()
     }
@@ -386,25 +559,17 @@ impl App {
     fn control(&self, setting: &'static Setting, look: &Look, cx: &mut Context<Self>) -> Div {
         let button = |text: SharedString, is_chosen: bool, value: Value| {
             let id = SharedString::from(format!("{} {text}", setting.path));
-            let button = div().id(id).px_2().cursor_pointer().border_1().border_color(look.line).child(text).on_click(
-                cx.listener(move |app, _, window, cx| {
-                    cx.stop_propagation();
-                    app.choose(setting, Some(value.clone()), window, cx);
-                }),
-            );
-            if is_chosen { button.bg(look.current).text_color(look.panel) } else { button }
+            choice(text, is_chosen, look).id(id).on_click(cx.listener(move |app, _, window, cx| {
+                cx.stop_propagation();
+                app.choose(setting, Some(value.clone()), window, cx);
+            }))
         };
-        let row = div().flex().flex_wrap().gap_1().justify_end().max_w(relative(0.6));
+        let row = div().flex().flex_wrap().items_center().gap(px(4.0)).justify_end();
         let settings = &self.setup.settings;
         match setting.kind {
-            Kind::Switch(_) => {
-                let is_on = settings.is_on(setting);
-                row.child(button("on".into(), is_on, Value::Switch(true))).child(button(
-                    "off".into(),
-                    !is_on,
-                    Value::Switch(false),
-                ))
-            }
+            Kind::Switch(_) => row.child(switch(settings.is_on(setting), look)),
+            Kind::Choice(..) if setting.path == LOOK.path => self.look_cards(look, cx),
+            Kind::Choice(..) if is_drawn(setting) => self.plans(setting, look, cx),
             Kind::Choice(..) => {
                 let now = settings.text(setting);
                 let choices = self.choices(setting).into_iter();
@@ -422,24 +587,178 @@ impl App {
                     }
                     button(choice, is_chosen, Value::Words(words))
                 });
-                row.children(choices.collect::<Vec<_>>())
+                let row = row.children(choices.collect::<Vec<_>>());
+                if self.asks_for(setting) { row.child(field(look).child(self.text().w(px(220.0)))) } else { row }
             }
-            Kind::Amount(_, unit, [least, most, step]) => {
+            Kind::Amount(_, unit, range) => {
                 let amount = self.shown_amount(setting, cx);
-                let step_to = |by: f64| Value::Amount((amount + by).clamp(least, most));
+                let share = (amount - range[0]) / (range[1] - range[0]);
+                let area = Area::default();
+                let slide = move |position: Pixels, area: &Area| {
+                    let [least, most, step] = range;
+                    let wanted = least + f64::from(share_along(position, area)) * (most - least);
+                    ((wanted / step).round() * step).clamp(least, most)
+                };
+                let (pressed, moved) = (area.clone(), area.clone());
+                let line = div()
+                    .id(setting.path)
+                    .relative()
+                    .w(px(130.0))
+                    .h(px(24.0))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .child(bar(share as f32, look).w_full())
+                    .child(remember(&area))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                            let wanted = slide(event.position.x, &pressed);
+                            app.choose(setting, Some(Value::Amount(wanted)), window, cx);
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |app, event: &MouseMoveEvent, window, cx| {
+                        let wanted = slide(event.position.x, &moved);
+                        if event.pressed_button == Some(MouseButton::Left) && wanted != app.shown_amount(setting, cx) {
+                            app.choose(setting, Some(Value::Amount(wanted)), window, cx);
+                        }
+                    }));
                 let shown = format!("{} {unit}", (amount * 10.0).round() / 10.0);
-                row.items_center()
-                    .child(button("−".into(), false, step_to(-step)))
-                    .child(div().min_w(px(86.0)).text_center().child(shown))
-                    .child(button("+".into(), false, step_to(step)))
+                row.flex_none().flex_nowrap().child(line).child(div().w(px(88.0)).text_right().child(shown))
             }
+            Kind::Text(_) if self.asks_for(setting) => row.child(field(look).child(self.text().w(px(220.0)))),
             Kind::Text(_) => {
                 let text = Some(settings.text(setting)).filter(|text| !text.is_empty());
-                let text = text.unwrap_or_else(|| "none yet".into());
-                row.child(div().px_2().border_1().border_color(look.line).child(text))
+                row.min_w_0().child(field(look).truncate().child(text.unwrap_or_else(|| "none".into())))
             }
         }
     }
+
+    fn asks_for(&self, setting: &Setting) -> bool {
+        matches!(&self.ask, Some(Ask::Setting(asked)) if asked.path == setting.path)
+    }
+
+    /// The looks, each one drawn as itself.
+    fn look_cards(&self, look: &Look, cx: &mut Context<Self>) -> Div {
+        let now = self.setup.settings.text(&LOOK);
+        let cards = self.setup.looks.iter().map(|(title, card)| {
+            let lines = SAMPLE.iter().map(|(chatter, text)| {
+                let chatter = div().flex_none().font(card.name_font.clone()).text_color(card.current).child(*chatter);
+                let line = div().flex().gap(px(4.0)).overflow_hidden().child(chatter);
+                line.child(div().min_w_0().truncate().child(*text))
+            });
+            let colors = [card.text, card.dim, card.current, card.alert, card.recording];
+            let colors = colors.map(|color| div().size(px(18.0)).rounded(card.radius).bg(color));
+            let chosen = title.clone();
+            let title = heading(capital(title), 17.0, card);
+            div()
+                .id(title_of(&chosen))
+                .flex_1()
+                .min_w(px(170.0))
+                .p(px(3.0))
+                .rounded(look.radius)
+                .bg(if now == chosen { look.current } else { look.edge.opacity(0.0) })
+                .cursor_pointer()
+                .child(
+                    div()
+                        .h_full()
+                        .px(px(14.0))
+                        .py(px(12.0))
+                        .bg(card.panel)
+                        .text_color(card.text)
+                        .font(card.font.clone())
+                        .text_size(card.size)
+                        .line_height(card.line_height)
+                        .border_1()
+                        .border_color(look.faint)
+                        .rounded(card.radius)
+                        .child(title.mb(px(5.0)))
+                        .children(lines)
+                        .child(div().flex().gap(px(5.0)).mt(px(8.0)).children(colors)),
+                )
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    cx.stop_propagation();
+                    app.choose(&LOOK, Some(Value::Text(chosen.clone())), window, cx);
+                }))
+        });
+        div().flex().flex_wrap().gap(px(5.0)).children(cards.collect::<Vec<_>>())
+    }
+
+    /// The layouts, drawn for a window of the shape that the option is about.
+    fn plans(&self, setting: &'static Setting, look: &Look, cx: &mut Context<Self>) -> Div {
+        let shape =
+            SHAPES.iter().find(|(known, _)| known.path == setting.path).map_or((16.0, 9.0), |(_, shape)| *shape);
+        let now = self.setup.settings.text(setting);
+        let plans = self.choices(setting).into_iter().map(|chosen| {
+            let layout = self.setup.layouts.iter().find(|(name, _)| *name == chosen).map(|(_, layout)| layout);
+            let is_chosen = now == chosen;
+            let drawing = match layout {
+                Some(layout) => plan(layout, shape, look),
+                None => div().w(px(84.0)).h(px(PLAN)).bg(look.void),
+            };
+            let frame = div().p(px(2.0)).bg(if is_chosen { look.current } else { look.edge }).child(drawing);
+            let title = capital(&chosen);
+            let title = if is_chosen { name(title, look) } else { div().text_color(look.dim).child(title) };
+            div()
+                .id(SharedString::from(format!("{} {chosen}", setting.path)))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(3.0))
+                .cursor_pointer()
+                .child(frame)
+                .child(title)
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    cx.stop_propagation();
+                    app.choose(setting, Some(Value::Text(chosen.clone())), window, cx);
+                }))
+        });
+        div().flex().flex_wrap().gap(px(14.0)).children(plans.collect::<Vec<_>>())
+    }
+
+    fn delete_filter(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = self.setup.remove_filter(place) {
+            self.say(format!("{error:#}"), cx);
+        }
+        self.follow_settings(window, cx);
+    }
+}
+
+/// Whether the choices for an option are pictures.
+fn is_drawn(setting: &Setting) -> bool {
+    setting.path == LOOK.path || SHAPES.iter().any(|(shape, _)| shape.path == setting.path)
+}
+
+fn title_of(look: &str) -> SharedString {
+    format!("look {look}").into()
+}
+
+/// A name with a capital letter.
+fn capital(name: &str) -> String {
+    let mut letters = name.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
+/// A small drawing of a layout in a window of this shape.
+fn plan(layout: &Layout, (width, height): (f32, f32), look: &Look) -> Div {
+    let scale = PLAN / height;
+    let placed = arrange(layout.panes(height > width, false), size(width, height), &look.measures());
+    let panes = placed.iter().filter(|placed| !placed.place.is_brief).filter_map(|placed| {
+        let color = match placed.place.pane {
+            Pane::Picture | Pane::Wall | Pane::Second => look.plan_picture,
+            Pane::Chat(_) | Pane::Mentions => look.plan_chat,
+            Pane::Tabs | Pane::Channels | Pane::Stills => look.plan_channels,
+            _ => return None,
+        };
+        let area = placed.area;
+        let pane = div().absolute().left(px(area.origin.x * scale)).top(px(area.origin.y * scale)).bg(color);
+        let gap = 1.0;
+        let pane =
+            pane.w(px((area.size.width * scale - gap).max(1.0))).h(px((area.size.height * scale - gap).max(1.0)));
+        Some(pane)
+    });
+    let drawing = div().relative().w(px(width * scale)).h(px(PLAN)).overflow_hidden().bg(look.void);
+    drawing.children(panes.collect::<Vec<_>>())
 }
 
 #[cfg(test)]

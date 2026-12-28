@@ -1,25 +1,14 @@
-about "Text tabs in the middle. For a portrait monitor, with two chats."
+// Text tabs in the middle. For a portrait monitor, with two chats.
 
 panes {
     picture height="62%"
+    second height="62%"
     tabs
     row {
         chat
-        column {
+        column width="42.5%" {
             chat of="last"
-            mentions height="40%"
-        }
-    }
-    status
-}
-tall {
-    picture
-    tabs
-    row {
-        chat
-        column {
-            chat of="last"
-            mentions height="40%"
+            mentions height="38%"
         }
     }
     status

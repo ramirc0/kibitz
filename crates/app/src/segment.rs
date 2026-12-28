@@ -30,6 +30,11 @@ impl Track {
         unsafe { ((*self.parameters.as_ptr()).width, (*self.parameters.as_ptr()).height) }
     }
 
+    /// The height of the pictures in pixels.
+    pub fn lines(&self) -> i32 {
+        self.size().1
+    }
+
     /// The codec and the size of the pictures.
     pub fn description(&self) -> String {
         let (width, height) = self.size();

@@ -1,8 +1,11 @@
 //! What the viewer hears about: mentions, channels that go live or change the game, and recordings.
 
+use std::time::Instant;
+
 use gpui::{Context, SharedString, Window};
 
 use super::App;
+use super::player::CARD;
 use crate::alerts::Alert;
 use crate::chat::Line;
 use crate::emoji;
@@ -33,7 +36,8 @@ fn news(before: Option<&Info>, now: &Info) -> Option<News> {
 impl App {
     /// Tells the viewer something, in the app and on the desktop.
     pub(super) fn tell(&mut self, alert: Alert, cx: &mut Context<Self>) {
-        self.say(format!("{}. {}", alert.title, alert.text), cx);
+        self.shown_alert = Some((alert.clone(), Instant::now() + CARD));
+        cx.notify();
         let settings = &self.setup.settings;
         if settings.is_on(&DESKTOP) && !(self.is_active && settings.is_on(&ONLY_AWAY)) {
             self.desktop.show(alert.clone());
@@ -57,10 +61,13 @@ impl App {
         match self.alerts.iter().rposition(|alert| alert.channel.is_some()) {
             Some(place) => {
                 let alert = self.alerts.remove(place);
+                self.shown_alert = None;
                 self.go_to_alert(&alert, window, cx);
-                self.say(format!("{}. {}", alert.title, alert.text), cx);
             }
-            None => self.say("There was no alert", cx),
+            None => {
+                self.shown_alert = None;
+                self.say("No alerts", cx);
+            }
         }
     }
 
@@ -103,6 +110,7 @@ impl App {
         if emoji::is_in(&info.title) {
             self.chat.fetch_images_of(&[Line { pieces: emoji::apart(&info.title), ..Line::default() }]);
         }
+        info.face.iter().for_each(|face| self.chat.fetch(face));
         self.record_if_wanted(name, &info, cx);
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.name == name) {
             tab.info = Some(info.clone());
@@ -139,6 +147,7 @@ mod tests {
             category: category.to_owned().into(),
             viewers: 1,
             since: is_live.then(chrono::Utc::now),
+            face: None,
         };
         let (offline, chess, maps) = (info(false, ""), info(true, "Chess"), info(true, "Maps"));
         assert_eq!(news(None, &chess), None);

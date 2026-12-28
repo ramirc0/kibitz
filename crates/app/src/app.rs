@@ -2,16 +2,21 @@
 
 mod alerting;
 mod card;
+mod channels;
+mod chat_pane;
 mod command_line;
 mod commands;
+mod elements;
 mod first_page;
 pub mod labels;
 mod library_page;
 mod options;
 mod panes;
-mod player;
+mod picker;
+pub mod player;
 mod recording;
 mod sign_in;
+mod status_line;
 mod writing;
 
 use std::collections::{BTreeMap, HashMap};
@@ -41,8 +46,9 @@ use crate::measure::Measurements;
 use crate::media::MediaKeys;
 use crate::memory::Memory;
 use crate::moment::Moment;
+use crate::pace::Pace;
 use crate::picture::Picture;
-use crate::room::{Click, Images, Room, kept_messages};
+use crate::room::{Click, Images, Kind, Room, kept_messages};
 use crate::script::warm_up;
 use crate::settings::{
     self, ALWAYS, DELAY, FLOOR, LIMIT, LOOK, NIGHT_LOOK, NONE, PALETTE, QUALITY, REMEMBER_TABS, REWIND, SHARED_LIMIT,
@@ -55,7 +61,7 @@ use card::Card;
 use labels::Labels;
 use library_page::{LibraryPage, Replay};
 use options::Options;
-use player::{Areas, Floating, Held};
+use player::{Areas, Floating, Held, Notice};
 use recording::Desk;
 use sign_in::{Account, SignIn};
 
@@ -138,8 +144,8 @@ enum Ask {
     Filter,
     /// A note about the account with this number.
     Note(String),
-    /// The number under which Twitch knows this app.
-    Client,
+    /// What to look for among the options.
+    Option,
     /// What to search in all recordings.
     Recordings,
     /// The token of the website, which stays hidden.
@@ -192,6 +198,8 @@ struct Tab {
     answers: Option<ReplyTarget>,
     /// What was typed and not sent.
     draft: SharedString,
+    /// How fast its chat is.
+    pace: Pace,
     /// Mentions since the viewer was here.
     mentions: usize,
     /// The second in which messages went to the chat of all channels, and how many.
@@ -278,8 +286,14 @@ pub struct App {
     desktop: Desktop,
     /// The last alerts, the newest one at the end.
     alerts: Vec<Alert>,
-    /// Why there is no new picture, in a few words and at length.
-    trouble: Option<(String, String)>,
+    /// The alert that shows, and until when.
+    shown_alert: Option<(Alert, Instant)>,
+    /// The channel whose recording has just begun, and until when its numbers show.
+    recorded_lately: Option<(String, Instant)>,
+    /// The channel whose picture the picker shows.
+    previewed: Option<SharedString>,
+    /// Why there is no new picture.
+    trouble: Option<Notice>,
     /// They count while there is a window.
     media_keys: Option<MediaKeys>,
     /// What the window is called.
@@ -340,8 +354,8 @@ impl App {
             closed: Vec::new(),
             since: now,
             last: None,
-            everyone: Self::new_room(cx),
-            mentions: Self::new_room(cx),
+            everyone: Self::new_room(Kind::Shared, cx),
+            mentions: Self::new_room(Kind::Mentions, cx),
             mode: Mode::Normal,
             typed: Vec::new(),
             typed_at: now,
@@ -379,6 +393,9 @@ impl App {
             desk: Desk::new(),
             desktop: Desktop::new(start.requests),
             alerts: Vec::new(),
+            shown_alert: None,
+            recorded_lately: None,
+            previewed: None,
             trouble: None,
             media_keys: None,
             title: SharedString::default(),
@@ -502,8 +519,8 @@ impl App {
     }
 
     /// An empty room. A click on a name in it opens the card of that chatter.
-    fn new_room(cx: &mut Context<Self>) -> Entity<Room> {
-        let room = cx.new(|_| Room::new());
+    fn new_room(kind: Kind, cx: &mut Context<Self>) -> Entity<Room> {
+        let room = cx.new(|_| Room::new(kind));
         cx.subscribe(&room, |app, room, event: &Click, cx| match event {
             Click::Chatter => {
                 let line = room.read(cx).picked().cloned();
@@ -537,9 +554,10 @@ impl App {
             picture: None,
             visited: Instant::now(),
             limits: None,
-            room: Self::new_room(cx),
+            room: Self::new_room(Kind::Single, cx),
             answers: None,
             draft: SharedString::default(),
+            pace: Pace::default(),
             mentions: 0,
             shared: (Instant::now(), 0),
             marks: BTreeMap::new(),
@@ -598,9 +616,9 @@ impl App {
         theme.colors.muted_foreground = look.faint;
         theme.colors.caret = look.current;
         theme.colors.selection = look.current.opacity(0.3);
-        theme.colors.popover = look.panel;
+        theme.colors.popover = look.raised;
         theme.colors.popover_foreground = look.text;
-        theme.colors.border = look.line;
+        theme.colors.border = look.edge;
         theme.font_family = look.font.family.clone();
         cx.set_global(look);
         for room in self.rooms() {
@@ -622,7 +640,7 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         if let Err(line) = self.setup.choose(setting, value) {
-            self.say(format!("Until the app ends. The file cannot be written, its line is {line}"), cx);
+            self.say(format!("Not saved: {line}"), cx);
         }
         self.follow_settings(window, cx);
     }
@@ -684,19 +702,16 @@ impl App {
         }
     }
 
-    /// The layout that counts now. Nothing while the viewer has not chosen any.
-    fn layout(&self) -> Option<&Layout> {
-        let settings = &self.setup.settings;
-        let name = match &self.layout {
-            Some(name) => name.clone(),
-            None if settings.text(&WIDE_LAYOUT) == NONE => return None,
-            None => settings.text(self.layout_setting()),
-        };
-        if self.is_fullscreen {
-            return Some(&self.setup.fullscreen);
-        }
+    /// The layout that counts now.
+    fn layout(&self) -> &Layout {
+        if self.is_fullscreen { &self.setup.fullscreen } else { self.windowed_layout() }
+    }
+
+    /// The layout of a window of this shape.
+    fn windowed_layout(&self) -> &Layout {
+        let name = self.layout.clone().unwrap_or_else(|| self.setup.settings.text(self.layout_setting()));
         let layouts = &self.setup.layouts;
-        layouts.iter().find(|(known, _)| *known == name).or(layouts.first()).map(|(_, layout)| layout)
+        &layouts.iter().find(|(known, _)| *known == name).unwrap_or(&layouts[0]).1
     }
 
     /// The place of the channel whose picture shows.
@@ -759,7 +774,14 @@ impl App {
                 Piece::Emoji { url, .. } => Some(url),
                 _ => None,
             });
-        let used = self.rooms().flat_map(|room| room.read(cx).images()).chain(in_titles).collect();
+        let faces = self.known.values().chain(self.followed.iter().map(|(_, info)| info));
+        let faces = faces.filter_map(|info| info.face.clone());
+        let used = self.rooms().flat_map(|room| room.read(cx).images()).chain(in_titles).chain(faces);
+        let stills = match &self.page {
+            Some(Page::Recordings(page)) => page.stills(),
+            _ => Vec::new(),
+        };
+        let used = used.chain(stills).collect();
         let unused = images.take_unused(&used);
         cx.set_global(images);
         for (url, image) in unused {
@@ -799,6 +821,9 @@ impl App {
             let (channel, change): (_, Change) = match event {
                 Event::Message(channel, mut line) => {
                     line.verdict = self.setup.filters.verdict(&line, &channel, self.own_name());
+                    if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.name == channel) {
+                        tab.pace.note(line.sent);
+                    }
                     self.record_chat(&channel, &line);
                     if line.verdict == Verdict::Mention {
                         self.tell_about_mention(&channel, &line, cx);
@@ -811,6 +836,9 @@ impl App {
                 Event::Past(channel, mut past) => {
                     for line in &mut past {
                         line.verdict = self.setup.filters.verdict(line, &channel, self.own_name());
+                    }
+                    if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.name == channel) {
+                        past.iter().for_each(|line| tab.pace.note(line.sent));
                     }
                     (channel, Box::new(move |room| room.add_past(past)))
                 }
@@ -845,6 +873,7 @@ impl App {
                     continue;
                 }
                 Event::Followed(live) => {
+                    live.iter().filter_map(|(_, info)| info.face.as_ref()).for_each(|face| self.chat.fetch(face));
                     self.followed = live;
                     continue;
                 }
@@ -934,9 +963,12 @@ impl App {
                 app.is_active = window.is_window_active();
                 app.size = window.viewport_size();
                 app.is_fullscreen = window.is_fullscreen();
+                app.previewed = if app.mode == Mode::Picking { app.picked_channel(cx) } else { None };
                 app.open_screens(now);
                 app.name_window(window);
                 let is_over = app.note.take_if(|(_, end)| *end < now).is_some()
+                    | app.shown_alert.take_if(|(_, end)| *end < now).is_some()
+                    | app.recorded_lately.take_if(|(_, end)| *end < now).is_some()
                     | app.brief_until.take_if(|end| *end < now).is_some()
                     | app.rest_mouse(now, cx)
                     | app.is_menu_due(now)
@@ -961,11 +993,11 @@ impl App {
 
     /// Opens the screens of visible channels, closes the others, and sharpens the one that is watched.
     fn open_screens(&mut self, now: Instant) {
-        let shows_all = self.layout().is_some_and(|layout| layout.shows_all_pictures(self.is_tall()));
+        let shows_all = self.layout().shows_all_pictures(self.is_tall());
         let delay = self.delay();
         let watched = self.watched();
         for (index, tab) in self.tabs.iter_mut().enumerate() {
-            let is_second = Some(&tab.name) == self.second.as_ref();
+            let is_second = [&self.second, &self.previewed].contains(&&Some(tab.name.clone()));
             if index != watched && !shows_all && !is_second {
                 tab.screen = None;
                 tab.picture = None;
@@ -1049,6 +1081,12 @@ impl App {
             (InputEvent::PressEnter { .. }, Mode::Picking) => self.go_to_picked(window, cx),
             (InputEvent::Change, Mode::Searching) => {
                 self.in_room(cx, |room| room.search(&text));
+            }
+            (InputEvent::Change, Mode::Asking) => {
+                if let (Some(Ask::Option), Some(Page::Options(options))) = (&self.ask, &mut self.page) {
+                    options.look_for(&text, self.setup.filters.0.len());
+                    cx.notify();
+                }
             }
             (InputEvent::Change, Mode::Picking) => {
                 self.picked = 0;

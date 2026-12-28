@@ -19,11 +19,14 @@ pub struct Info {
     pub viewers: u64,
     /// When the stream began.
     pub since: Option<DateTime<Utc>>,
+    /// Where the picture of the channel comes from.
+    pub face: Option<SharedString>,
 }
 
 /// Asks Twitch about these channels, signed out. Unknown channels are left out.
 pub async fn about(http: &reqwest::Client, channels: &[String]) -> Result<Vec<(String, Info)>> {
     let query = "query($logins: [String!]) { users(logins: $logins) { login displayName \
+                 profileImageURL(width: 70) \
                  stream { title viewersCount createdAt game { displayName } } } }";
     let answer = ask(http, query, json!({ "logins": channels })).await?;
     let users = answer["data"]["users"].as_array().context("Twitch says nothing about these channels")?;
@@ -38,6 +41,7 @@ pub async fn about(http: &reqwest::Client, channels: &[String]) -> Result<Vec<(S
                 category: text(&stream["game"]["displayName"]),
                 viewers: stream["viewersCount"].as_u64().unwrap_or(0),
                 since: stream["createdAt"].as_str().and_then(|time| time.parse().ok()),
+                face: user["profileImageURL"].as_str().map(|url| url.to_owned().into()),
             };
             Some((user["login"].as_str()?.to_owned(), info))
         })
