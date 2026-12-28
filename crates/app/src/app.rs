@@ -16,7 +16,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::theme::Theme;
 use recorder::{Library, Rules};
 
-use crate::channel::{Channel, EndOnDrop, Screen};
+use crate::channel::{Channel, EndOnDrop, Screen, Stream, is_outdated};
 use crate::chat::{Chat, Event, Line};
 use crate::info::Info;
 use crate::layout::Layout;
@@ -81,7 +81,8 @@ struct Tab {
     /// The last picture that was shown.
     picture: Option<Picture>,
     room: Entity<Room>,
-    recording: Option<EndOnDrop>,
+    /// The stream that is recorded. A recording goes on when a channel comes back.
+    recording: Option<(Arc<Stream>, EndOnDrop)>,
     /// What was typed and not sent.
     draft: SharedString,
     /// Mentions since the viewer was here.
@@ -237,7 +238,7 @@ impl App {
     pub fn record(&mut self, name: &str) -> bool {
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.name == name) else { return false };
         tab.recording = match (&tab.recording, tab.channel.stream(), &self.library) {
-            (None, Some(stream), Some(library)) => Some(record(stream, name, library)),
+            (None, Some(stream), Some(library)) => Some((stream.clone(), record(stream, name, library))),
             _ => None,
         };
         tab.recording.is_some()
@@ -409,11 +410,22 @@ impl App {
         let shows_all = self.layout().is_some_and(|layout| layout.shows_all_pictures(self.is_tall));
         let watched = self.watched();
         for (index, tab) in self.tabs.iter_mut().enumerate() {
+            if let (Some((used, _)), Some(library)) = (&tab.recording, &self.library)
+                && let Some(live) = tab.channel.stream()
+                && is_outdated(Some(used), Some(&live))
+            {
+                tab.recording = Some((live.clone(), record(live, &tab.name, library)));
+            }
             if index != watched && !shows_all {
                 tab.screen = None;
                 tab.picture = None;
-            } else if tab.screen.is_none() {
-                tab.screen = tab.channel.stream().and_then(Screen::open);
+            } else {
+                let live = tab.channel.stream();
+                if is_outdated(tab.screen.as_ref().map(Screen::stream), live.as_ref())
+                    && let Some(screen) = live.and_then(Screen::open)
+                {
+                    tab.screen = Some(screen);
+                }
             }
         }
         let screen = self.tabs.get_mut(watched).and_then(|tab| tab.screen.as_mut());

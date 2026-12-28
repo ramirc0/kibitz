@@ -125,10 +125,12 @@ impl Feed<'_> {
             if self.ended.load(Ordering::Relaxed) {
                 break;
             }
-            let segment = Segment::read(bytes, start, segment.duration)
-                .with_context(|| format!("a segment of {} cannot be read", self.session.channel))?;
-            self.next = Some(segment.end());
-            self.shelf.put(segment);
+            self.next = Some(start + segment.duration);
+            match Segment::read(bytes, start, segment.duration) {
+                Ok(segment) => self.shelf.put(segment),
+                // Twitch sends segments without a picture when a stream breaks off.
+                Err(error) => log::info!("a segment of {} cannot be read: {error:#}", self.session.channel),
+            }
         }
         Ok(playlist.end_list)
     }

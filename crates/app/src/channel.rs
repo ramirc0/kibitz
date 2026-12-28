@@ -88,6 +88,11 @@ fn keep_warm(name: &str, slot: &Mutex<Option<Arc<Stream>>>, ended: &AtomicBool) 
     result
 }
 
+/// Whether a channel runs another stream than the one that is `used`. While it is offline, the old one stays.
+pub fn is_outdated<T>(used: Option<&Arc<T>>, live: Option<&Arc<T>>) -> bool {
+    live.is_some_and(|live| used.is_none_or(|used| !Arc::ptr_eq(used, live)))
+}
+
 /// Shows a stream: at once in warm quality, and in full quality when asked to.
 pub struct Screen {
     stream: Arc<Stream>,
@@ -111,6 +116,11 @@ impl Screen {
         let clock = Arc::new(stream.warm.clock(DELAY)?);
         let playback = Playback::start(stream.warm.clone(), clock.clone());
         Some(Self { stream, clock, playback, sharper: None, full: None, is_sharp: false })
+    }
+
+    /// The stream that it shows.
+    pub fn stream(&self) -> &Arc<Stream> {
+        &self.stream
     }
 
     /// Starts to download the best quality. It takes over by itself.
@@ -231,5 +241,19 @@ impl Screen {
     /// How punctual the pictures were so far.
     pub fn punctuality(&self) -> Punctuality {
         self.playback.punctuality()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_that_comes_back_replaces_the_old_one() {
+        let (old, new) = (Arc::new(()), Arc::new(()));
+        assert!(is_outdated(None, Some(&old)));
+        assert!(!is_outdated(Some(&old), Some(&old)));
+        assert!(!is_outdated(Some(&old), None));
+        assert!(is_outdated(Some(&old), Some(&new)));
     }
 }

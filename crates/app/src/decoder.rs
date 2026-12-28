@@ -191,7 +191,9 @@ fn interleaved(decoded: &frame::Video) -> Result<frame::Video> {
     let blue = decoded.data(1).chunks(decoded.stride(1));
     let red = decoded.data(2).chunks(decoded.stride(2));
     for (to, (blue, red)) in picture.data_mut(1).chunks_mut(stride).zip(blue.zip(red)).take(height.div_ceil(2)) {
-        for (pair, (blue, red)) in to.chunks_exact_mut(2).zip(blue.iter().zip(red)).take(width.div_ceil(2)) {
+        for (pair, (blue, red)) in
+            to.as_chunks_mut::<2>().0.iter_mut().zip(blue.iter().zip(red)).take(width.div_ceil(2))
+        {
             pair.copy_from_slice(&[*blue, *red]);
         }
     }
