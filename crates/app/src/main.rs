@@ -22,6 +22,7 @@ mod segment;
 mod setup;
 mod sound;
 mod source;
+mod windowless;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -74,6 +75,9 @@ struct Arguments {
     /// Add this many made-up messages per second to the first chat.
     #[arg(long, default_value_t = 0)]
     flood: u32,
+    /// Decode without a window, for a computer whose screen is locked. Takes --seconds and --hops.
+    #[arg(long)]
+    windowless: bool,
     /// After that time, open these channels too, one each minute.
     #[arg(long, value_delimiter = ',')]
     more: Vec<String>,
@@ -83,6 +87,10 @@ fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,app=info")).init();
     ffmpeg_next::init()?;
     let arguments = Arguments::parse();
+    if arguments.windowless {
+        windowless::measure(&arguments.channels, arguments.seconds.unwrap_or(20.0), arguments.hops);
+        return Ok(());
+    }
     let setup = Setup::open(&arguments.files, script::fallback_fonts())?;
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
