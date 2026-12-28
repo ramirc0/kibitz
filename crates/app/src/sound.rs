@@ -1,0 +1,295 @@
+//! The sound of one stream at a time, in step with its picture.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use ffmpeg_next::format::sample;
+use ffmpeg_next::software::resampling;
+use ffmpeg_next::{ChannelLayout, codec, format, frame};
+
+use crate::moment::{Clock, Moment};
+use crate::segment::{Segment, Shelf};
+
+/// Seconds of sound that are decoded ahead.
+const AHEAD: f64 = 0.4;
+
+/// Seconds by which sound may be off before it jumps. Eyes and ears notice more than about this.
+const TOLERANCE: f64 = 0.04;
+
+/// One sample for the left ear and one for the right.
+type Pair = [f32; 2];
+
+/// Decoded sound that waits for its moment.
+#[derive(Default)]
+struct Waiting {
+    /// The moment of the first pair.
+    start: Option<Moment>,
+    pairs: VecDeque<Pair>,
+}
+
+impl Waiting {
+    fn end(&self, rate: f64) -> Option<Moment> {
+        self.start.map(|start| start + self.pairs.len() as f64 / rate)
+    }
+
+    /// Adds decoded sound that starts at `moment`.
+    fn add(&mut self, moment: Moment, pairs: impl Iterator<Item = Pair>) {
+        if self.pairs.is_empty() {
+            self.start = Some(moment);
+        }
+        self.pairs.extend(pairs);
+    }
+
+    /// Fills `out` with the sound from `due` on. What is missing stays silent.
+    fn fill(&mut self, out: &mut [Pair], due: Moment, rate: f64) {
+        out.fill([0.0; 2]);
+        let Some(start) = self.start else { return };
+        let off = start - due;
+        let mut silent = 0;
+        if off > TOLERANCE {
+            silent = ((off * rate) as usize).min(out.len());
+        } else if off < -TOLERANCE {
+            let late = ((-off * rate) as usize).min(self.pairs.len());
+            self.pairs.drain(..late);
+            self.start = Some(start + late as f64 / rate);
+        }
+        let count = self.pairs.len().min(out.len() - silent);
+        for (place, pair) in out[silent..].iter_mut().zip(self.pairs.drain(..count)) {
+            *place = pair;
+        }
+        self.start = self.start.map(|start| start + count as f64 / rate);
+    }
+}
+
+/// What the threads share.
+struct Shared {
+    /// The stream that is heard.
+    playing: Mutex<Option<(Arc<Shelf>, Arc<Clock>)>>,
+    waiting: Mutex<Waiting>,
+    /// From 0 to 1, as the bits of an `f32`.
+    volume: AtomicU32,
+    ended: AtomicBool,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The sound of the app.
+pub struct Sound {
+    shared: Arc<Shared>,
+    _output: cpal::Stream,
+}
+
+impl Sound {
+    /// Opens the speakers.
+    pub fn open(volume: f32) -> Result<Self> {
+        let device = cpal::default_host().default_output_device().context("no speakers")?;
+        let config = cpal::StreamConfig { channels: 2, ..device.default_output_config()?.config() };
+        let rate = config.sample_rate.0;
+        let shared = Arc::new(Shared {
+            playing: Mutex::default(),
+            waiting: Mutex::default(),
+            volume: AtomicU32::new(volume.to_bits()),
+            ended: AtomicBool::new(false),
+        });
+        let output = device.build_output_stream(
+            &config,
+            {
+                let shared = shared.clone();
+                move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                    let times = info.timestamp();
+                    let delay = times.playback.duration_since(&times.callback).unwrap_or_default();
+                    let clock = lock(&shared.playing).as_ref().map(|(_, clock)| clock.clone());
+                    let (pairs, _) = out.as_chunks_mut::<2>();
+                    match clock.filter(|clock| !clock.is_paused()) {
+                        Some(clock) => {
+                            lock(&shared.waiting).fill(pairs, clock.due(Instant::now() + delay), f64::from(rate));
+                        }
+                        None => pairs.fill([0.0; 2]),
+                    }
+                    let volume = f32::from_bits(shared.volume.load(Ordering::Relaxed));
+                    out.iter_mut().for_each(|sample| *sample *= volume);
+                }
+            },
+            |error| log::warn!("sound: {error}"),
+            None,
+        )?;
+        output.play()?;
+        thread::spawn({
+            let shared = shared.clone();
+            move || {
+                while !shared.ended.load(Ordering::Relaxed) {
+                    if let Err(error) = decode(&shared, rate) {
+                        log::warn!("sound: {error:#}");
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                }
+            }
+        });
+        Ok(Self { shared, _output: output })
+    }
+
+    /// Plays the sound of this stream from now on, or none.
+    pub fn follow(&self, stream: Option<(Arc<Shelf>, Arc<Clock>)>) {
+        let mut playing = lock(&self.shared.playing);
+        let is_same = match (&*playing, &stream) {
+            (Some((_, clock)), Some((_, other))) => Arc::ptr_eq(clock, other),
+            (None, None) => true,
+            _ => false,
+        };
+        if !is_same {
+            *playing = stream;
+            *lock(&self.shared.waiting) = Waiting::default();
+        }
+    }
+
+    /// Sets the volume, from 0 to 1.
+    pub fn turn_to(&self, volume: f32) {
+        self.shared.volume.store(volume.to_bits(), Ordering::Relaxed);
+    }
+}
+
+impl Drop for Sound {
+    fn drop(&mut self) {
+        self.shared.ended.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Decodes the stream that is heard, until another one is or an error occurs.
+fn decode(shared: &Shared, rate: u32) -> Result<()> {
+    let Some((shelf, clock)) = lock(&shared.playing).clone() else {
+        thread::sleep(Duration::from_millis(20));
+        return Ok(());
+    };
+    let is_heard = || {
+        !shared.ended.load(Ordering::Relaxed)
+            && lock(&shared.playing).as_ref().is_some_and(|(_, playing)| Arc::ptr_eq(playing, &clock))
+    };
+    let mut decoder: Option<Decoder> = None;
+    let mut next: Option<Moment> = None;
+    while is_heard() {
+        let due = clock.due(Instant::now());
+        // After a jump on the timeline, what was decoded is of no use.
+        let from = next.filter(|next| (-1.0..3.0).contains(&(*next - due))).unwrap_or_else(|| {
+            *lock(&shared.waiting) = Waiting::default();
+            decoder = None;
+            due
+        });
+        let Some(segment) = shelf.at(from, Duration::from_millis(100)) else { continue };
+        let Some(audio) = &segment.audio else { return Ok(()) };
+        let decoder = match &mut decoder {
+            Some(decoder) => decoder,
+            None => decoder.insert(Decoder::open(&audio.parameters, rate)?),
+        };
+        next = Some(segment.end());
+        if !decoder.play(&segment, shared, &clock, is_heard)? {
+            next = None;
+        }
+    }
+    Ok(())
+}
+
+struct Decoder {
+    decoder: codec::decoder::Audio,
+    resampler: Option<resampling::Context>,
+    rate: u32,
+}
+
+impl Decoder {
+    fn open(parameters: &codec::Parameters, rate: u32) -> Result<Self> {
+        let decoder = codec::Context::from_parameters(parameters.clone())?.decoder().audio()?;
+        Ok(Self { decoder, resampler: None, rate })
+    }
+
+    /// Decodes one segment, no faster than it is heard. Says whether it got to the end without a jump.
+    fn play(&mut self, segment: &Segment, shared: &Shared, clock: &Clock, is_heard: impl Fn() -> bool) -> Result<bool> {
+        let rate = f64::from(self.rate);
+        for packet in segment.audio.iter().flat_map(|audio| &audio.packets) {
+            self.decoder.send_packet(packet)?;
+            let mut decoded = frame::Audio::empty();
+            while self.decoder.receive_frame(&mut decoded).is_ok() {
+                let Some(moment) = decoded.pts().map(Moment) else { continue };
+                if moment < clock.due(Instant::now()) {
+                    continue;
+                }
+                let pairs = self.resampled(&decoded)?;
+                lock(&shared.waiting).add(moment, pairs.plane::<(f32, f32)>(0).iter().map(|&(l, r)| [l, r]));
+            }
+            loop {
+                let ahead = lock(&shared.waiting).end(rate).map_or(0.0, |end| end - clock.due(Instant::now()));
+                if !is_heard() || ahead > 3.0 {
+                    return Ok(false);
+                }
+                if ahead < AHEAD {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        Ok(true)
+    }
+
+    fn resampled(&mut self, decoded: &frame::Audio) -> Result<frame::Audio> {
+        let resampler = match &mut self.resampler {
+            Some(resampler) => resampler,
+            None => self.resampler.insert(resampling::Context::get(
+                decoded.format(),
+                decoded.channel_layout(),
+                decoded.rate(),
+                format::Sample::F32(sample::Type::Packed),
+                ChannelLayout::STEREO,
+                self.rate,
+            )?),
+        };
+        let mut pairs = frame::Audio::empty();
+        resampler.run(decoded, &mut pairs)?;
+        Ok(pairs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: f64 = 1000.0;
+
+    /// Sound whose samples count the milliseconds.
+    fn waiting(start: i64, count: i64) -> Waiting {
+        let mut waiting = Waiting::default();
+        waiting.add(Moment(start * 1000), (start..start + count).map(|time| [time as f32; 2]));
+        waiting
+    }
+
+    fn heard(waiting: &mut Waiting, due: i64) -> Vec<f32> {
+        let mut out = [[0.0; 2]; 100];
+        waiting.fill(&mut out, Moment(due * 1000), RATE);
+        out.iter().map(|pair| pair[0]).collect()
+    }
+
+    #[test]
+    fn sound_that_is_nearly_in_step_plays_without_a_jump() {
+        let mut waiting = waiting(1000, 500);
+        assert_eq!(heard(&mut waiting, 1020)[0], 1000.0);
+        assert_eq!(heard(&mut waiting, 1080)[0], 1100.0);
+    }
+
+    #[test]
+    fn early_sound_waits_and_late_sound_is_skipped() {
+        let early = heard(&mut waiting(1000, 500), 950);
+        assert_eq!((early[49], early[50], early[99]), (0.0, 1000.0, 1049.0));
+        assert_eq!(heard(&mut waiting(1000, 500), 1300)[0], 1300.0);
+    }
+
+    #[test]
+    fn missing_sound_is_silent() {
+        let end = heard(&mut waiting(1000, 50), 1000);
+        assert_eq!((end[49], end[50]), (1049.0, 0.0));
+        assert_eq!(heard(&mut Waiting::default(), 0), [0.0; 100]);
+    }
+}

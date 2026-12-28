@@ -20,6 +20,15 @@ pub struct Track {
     pub packets: Vec<Packet>,
 }
 
+impl Track {
+    /// The codec and the size of the pictures.
+    pub fn description(&self) -> String {
+        // SAFETY: the parameters stay valid as long as this track.
+        let (width, height) = unsafe { ((*self.parameters.as_ptr()).width, (*self.parameters.as_ptr()).height) };
+        format!("{:?}, {width} x {height}", self.parameters.id())
+    }
+}
+
 /// A piece of a stream, usually two seconds, that starts with a keyframe.
 pub struct Segment {
     /// The moment of its first picture.
@@ -178,6 +187,21 @@ impl Shelf {
         self.segments.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether the segment that holds `moment` is here.
+    pub fn holds(&self, moment: Moment) -> bool {
+        self.segments().iter().any(|segment| segment.start <= moment && moment < segment.end())
+    }
+
+    /// The moment at which its oldest segment starts.
+    pub fn oldest(&self) -> Option<Moment> {
+        self.segments().front().map(|segment| segment.start)
+    }
+
+    /// The segments from `moment` on.
+    pub fn since(&self, moment: Moment) -> Vec<Arc<Segment>> {
+        self.segments().iter().filter(|segment| segment.end() > moment).cloned().collect()
+    }
+
     /// Adds the newest segment and drops those that are too old.
     pub fn put(&self, segment: Segment) {
         let mut segments = self.segments();
@@ -190,13 +214,14 @@ impl Shelf {
         self.arrival.notify_all();
     }
 
-    /// A clock that stays `delay` seconds behind the stream, once there is a segment.
+    /// A clock that stays `delay` seconds behind the stream, once there are two segments.
     ///
+    /// The first ones arrive in one go, so the date of the first alone would be too early.
     /// The delay counts from the arrival of the newest segment, so it is the same whenever this is called.
     pub fn clock(&self, delay: f64) -> Option<Clock> {
         let segments = self.segments();
         let arrived = *self.arrived.lock().unwrap_or_else(PoisonError::into_inner);
-        segments.back().map(|newest| Clock::new(arrived, newest.end() + -delay))
+        segments.back().filter(|_| segments.len() > 1).map(|newest| Clock::new(arrived, newest.end() + -delay))
     }
 
     /// The segment that holds `moment`, or else the first one after it. Waits up to `patience` for it to arrive.
