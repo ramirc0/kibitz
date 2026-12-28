@@ -59,7 +59,8 @@ impl Instance {
 }
 
 fn read(stream: &UnixStream) -> Option<Request> {
-    stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+    // macOS refuses this once the other side has hung up. Then there is nothing to wait for either.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).ok()?;
     Some(line.split_whitespace().map(str::to_owned).collect())
