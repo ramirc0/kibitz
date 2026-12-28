@@ -1,13 +1,14 @@
 //! What the recorder does at its limit. `examples/tiny_disk.rs` covers full disks.
 
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 use recorder::{Library, Outcome, Recording, Rules, WhenFull};
 
-/// Room for four parts of ten segments each.
+/// Room for four parts of ten segments each, and four blocks for what lies beside them.
 fn rules(when_full: WhenFull) -> Rules {
-    Rules { limit: 4 * 10 * 4096, floor: 0, when_full, part: 20.0, least: 2.0, step: 4096 }
+    Rules { limit: (4 * 10 + 4) * 4096, floor: 0, when_full, part: 20.0, least: 2.0, step: 4096, notes: 4096 }
 }
 
 fn folder(name: &str) -> PathBuf {
@@ -29,7 +30,8 @@ fn recording_stops_at_the_limit_and_goes_on_after_a_marked_gap() {
     assert_eq!(fill(&mut first, 15), 15);
     let mut second = library.record("second", 2048.0);
     assert_eq!(fill(&mut second, 100), 20);
-    assert_eq!(library.size().expect("a size"), 4 * 10 * 4096);
+    // Each index takes a block.
+    assert_eq!(library.size().expect("a size"), (4 * 10 + 2) * 4096);
 
     let first_folder = first.folder().to_owned();
     drop(first);
@@ -59,7 +61,7 @@ fn the_loop_spares_kept_recordings_and_foreign_files() {
     assert!(!oldest.exists());
     assert!(folder.join("0 holiday/video.ts").exists());
     assert!(!running.folder().join("00000.ts").exists(), "its own beginning made room");
-    assert!(library.size().expect("a size") <= 4 * 10 * 4096);
+    assert!(library.size().expect("a size") <= rules(WhenFull::Stop).limit);
     fs::remove_dir_all(folder).expect("cleaned up");
 }
 
@@ -83,7 +85,7 @@ fn a_lower_limit_deletes_nothing_until_somebody_says_so() {
         recording.folder().to_owned()
     };
     let (oldest, newer) = (finished("oldest"), finished("newer"));
-    library.follow(Rules { limit: 10 * 4096, ..rules(WhenFull::DeleteOldest) });
+    library.follow(Rules { limit: 11 * 4096, ..rules(WhenFull::DeleteOldest) });
     let mut running = library.record("running", 2048.0);
     assert_eq!(running.write(&[1; 4096], 0, 2.0).expect("a disk"), Outcome::NoRoom);
     assert!(oldest.exists() && newer.exists());
@@ -102,7 +104,7 @@ fn what_was_deleted_goes_when_its_room_is_needed() {
     let folder = folder("discarded");
     let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
     let mut first = library.record("first", 2048.0);
-    assert_eq!(fill(&mut first, 100), 40);
+    assert_eq!(fill(&mut first, 100), 41);
     let first_folder = first.folder().to_owned();
     drop(first);
     library.discard(&first_folder).expect("a mark");
@@ -119,10 +121,33 @@ fn room_that_a_crash_left_booked_comes_back() {
     let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
     let mut recording = library.record("channel", 2048.0);
     fill(&mut recording, 2);
-    assert_eq!(library.size().expect("a size"), 10 * 4096);
+    assert_eq!(library.size().expect("a size"), (10 + 1) * 4096);
     // Nothing tidies up after a process that was killed.
     std::mem::forget(recording);
     let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
-    assert_eq!(library.size().expect("a size"), 2 * 4096);
+    assert_eq!(library.size().expect("a size"), (2 + 1) * 4096);
+    fs::remove_dir_all(folder).expect("cleaned up");
+}
+
+/// Bytes that everything in a folder takes on the disk.
+fn taken(folder: &Path) -> u64 {
+    let entries = fs::read_dir(folder).expect("a folder").map(|entry| entry.expect("an entry").path());
+    entries.map(|path| if path.is_dir() { taken(&path) } else { path.metadata().expect("a file").blocks() * 512 }).sum()
+}
+
+#[test]
+fn what_lies_beside_the_video_counts_too() {
+    let folder = folder("beside");
+    let rules = rules(WhenFull::Stop);
+    let library = Library::open(&folder, rules).expect("a folder");
+    let mut recording = library.record("channel", 2048.0);
+    let mut noted = 0;
+    for _ in 0..200 {
+        recording.write(&[1; 4096], 0, 2.0).expect("a disk");
+        noted += u32::from(recording.write_note("chat", &[b'a'; 1000]).expect("a disk"));
+        assert!(taken(&folder) <= rules.limit, "{} bytes", taken(&folder));
+        assert_eq!(library.size().expect("a size"), taken(&folder));
+    }
+    assert!(noted > 5);
     fs::remove_dir_all(folder).expect("cleaned up");
 }

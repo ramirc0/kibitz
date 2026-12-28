@@ -46,14 +46,14 @@ pub enum Booked {
     Impossible,
 }
 
-/// Books up to `wanted` bytes for an empty file, in steps of `step`.
+/// Books up to `wanted` bytes behind the first `before` ones of a file, in steps of `step`.
 ///
 /// Btrfs gives back only whole blocks. Small steps make small blocks.
-pub fn book(file: &File, wanted: u64, step: u64) -> io::Result<Booked> {
+pub fn book(file: &File, before: u64, wanted: u64, step: u64) -> io::Result<Booked> {
     let mut booked = 0;
     while booked < wanted {
         let size = step.min(wanted - booked);
-        match book_step(file, booked, size) {
+        match book_step(file, before + booked, size) {
             Ok(()) => booked += size,
             Err(Errno::INTR) => {}
             Err(Errno::NOSPC | Errno::DQUOT) => break,

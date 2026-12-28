@@ -158,7 +158,7 @@ fn run(disk: &Path, kind: &str, seed: u64, hours: f64) -> Result<String> {
     fs::create_dir(&links)?;
 
     // Older recordings come from the recorder too.
-    let roomy = Rules { limit: u64::MAX, floor: 0, step: 160 << 10, ..Rules::default() };
+    let roomy = Rules { limit: u64::MAX, floor: 0, step: 160 << 10, notes: 40 << 10, ..Rules::default() };
     let library = Library::open(&recordings, roomy)?;
     for (size, is_kept) in &plan.older {
         let mut recording = library.record("older", 10_000.0);
@@ -206,16 +206,14 @@ fn run(disk: &Path, kind: &str, seed: u64, hours: f64) -> Result<String> {
                 before = free(disk)?;
             }
             let size = (stream.rate * SEGMENT * between(&mut random, 0.7, 1.3)) as usize;
-            let parts = count_parts(&stream.recording);
-            let outcome = stream.recording.write(&segment(stream.next, size), 0, SEGMENT)?;
+            let outcome = stream.recording.write(&segment(stream.next, size), i64::from(stream.next), SEGMENT)?;
+            stream.recording.write_note("chat", &[b'a'; 30])?;
             stream.next += 1;
-            if count_parts(&stream.recording) != parts {
-                let after = free(disk)?;
-                if after < before && after < floor {
-                    into_floor = into_floor.max(floor - after);
-                }
-                before = after;
+            let after = free(disk)?;
+            if after < before && after < floor {
+                into_floor = into_floor.max(floor - after);
             }
+            before = after;
             refused += u32::from(outcome == Outcome::Refused);
             let is_saved = outcome == Outcome::Saved;
             stops += u32::from(!is_saved && !stream.has_stopped);
@@ -241,11 +239,6 @@ fn run(disk: &Path, kind: &str, seed: u64, hours: f64) -> Result<String> {
     Ok(line)
 }
 
-/// Only a new part takes room.
-fn count_parts(recording: &Recording) -> usize {
-    fs::read_dir(recording.folder()).map_or(0, Iterator::count)
-}
-
 /// A segment that says which one it is.
 fn segment(number: u32, size: usize) -> Vec<u8> {
     let mut bytes = vec![0x47; size.max(8)];
@@ -264,7 +257,7 @@ fn free(disk: &Path) -> Result<u64> {
 /// Holds on to every part, as a snapshot would.
 fn link_all(recordings: &Path, links: &Path) -> Result<()> {
     for recording in folders(recordings)? {
-        for part in folders(&recording)? {
+        for part in parts(&recording)? {
             let name = format!("{}-{}", name_of(&recording), name_of(&part));
             if !links.join(&name).exists() {
                 fs::hard_link(&part, links.join(name))?;
@@ -279,7 +272,7 @@ fn check_recordings(recordings: &Path) -> Result<usize> {
     let all = folders(recordings)?;
     for recording in &all {
         let mut expected = None;
-        for part in folders(recording)?.iter().filter(|part| part.extension().is_some_and(|kind| kind == "ts")) {
+        for part in &parts(recording)? {
             let bytes = fs::read(part)?;
             let mut place = 0;
             if name_of(part).contains("after-gap") {
@@ -296,6 +289,13 @@ fn check_recordings(recordings: &Path) -> Result<usize> {
         }
     }
     Ok(all.len())
+}
+
+/// The parts of a recording, in order.
+fn parts(recording: &Path) -> Result<Vec<PathBuf>> {
+    let mut parts = folders(recording)?;
+    parts.retain(|part| part.extension().is_some_and(|kind| kind == "ts"));
+    Ok(parts)
 }
 
 /// What is in a folder, in order.

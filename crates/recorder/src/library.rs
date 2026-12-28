@@ -51,6 +51,8 @@ pub struct Rules {
     pub least: f64,
     /// The bytes that are booked with one call.
     pub step: u64,
+    /// The bytes that a file beside the video books at once, such as its index or its chat.
+    pub notes: u64,
 }
 
 impl Default for Rules {
@@ -63,6 +65,7 @@ impl Default for Rules {
             part: 600.0,
             least: 60.0,
             step: 16 << 20,
+            notes: 4 << 20,
         }
     }
 }
@@ -164,8 +167,8 @@ impl Library {
         let folder = folder.canonicalize()?;
         let device = disk::device_of(&folder)?;
         let library = Arc::new(Self { folder, device, rules: Mutex::new(rules), shared: Mutex::default() });
-        for part in library.recordings()?.iter().flat_map(|recording| parts_of(recording)).flatten() {
-            give_back_unused(&part)?;
+        for file in library.recordings()?.iter().flat_map(|recording| files_of(recording)).flatten() {
+            give_back_unused(&file)?;
         }
         Ok(library)
     }
@@ -202,7 +205,7 @@ impl Library {
     ///
     /// let folder = std::env::temp_dir().join(format!("record-example-{}", std::process::id()));
     /// std::fs::create_dir_all(&folder)?;
-    /// let library = Library::open(&folder, Rules { limit: 1 << 20, floor: 0, step: 1 << 16, ..Rules::default() })?;
+    /// let library = Library::open(&folder, Rules { limit: 1 << 20, floor: 0, step: 1 << 16, notes: 1 << 12, ..Rules::default() })?;
     /// let mut recording = library.record("channel", 500.0);
     /// assert_eq!(recording.write(&[0; 1000], 0, 2.0)?, Outcome::Saved);
     /// # std::fs::remove_dir_all(&folder)?;
@@ -329,7 +332,7 @@ impl Library {
     ///
     /// let folder = std::env::temp_dir().join(format!("saved-example-{}", std::process::id()));
     /// std::fs::create_dir_all(&folder)?;
-    /// let library = Library::open(&folder, Rules { limit: 1 << 20, floor: 0, step: 1 << 16, ..Rules::default() })?;
+    /// let library = Library::open(&folder, Rules { limit: 1 << 20, floor: 0, step: 1 << 16, notes: 1 << 12, ..Rules::default() })?;
     /// library.record("channel", 500.0).write(&[0; 1000], 0, 2.0)?;
     ///
     /// let saved = &library.saved()?[0];
@@ -378,7 +381,7 @@ impl Library {
     ///
     /// let folder = std::env::temp_dir().join(format!("pieces-example-{}", std::process::id()));
     /// std::fs::create_dir_all(&folder)?;
-    /// let library = Library::open(&folder, Rules { limit: 1 << 20, floor: 0, step: 1 << 16, ..Rules::default() })?;
+    /// let library = Library::open(&folder, Rules { limit: 1 << 20, floor: 0, step: 1 << 16, notes: 1 << 12, ..Rules::default() })?;
     /// let mut recording = library.record("channel", 500.0);
     /// recording.write(b"first", 1_000, 2.0)?;
     /// recording.write(b"second", 3_000, 2.0)?;
@@ -497,18 +500,21 @@ impl Library {
         let block = disk::block_size(&self.folder)?;
         let wanted = wanted.next_multiple_of(block);
         let rules = self.rules();
+        // The index has to grow with the video, and chat should.
+        let beside = 2 * rules.notes.next_multiple_of(block);
+        let wanted_in_all = wanted + beside;
         let mut room = self.room()?;
-        if room < wanted && self.free_discarded(&shared)? {
+        if room < wanted_in_all && self.free_discarded(&shared)? {
             room = self.room()?;
         }
         // Somebody has lowered the limit. What goes for that is not decided here.
         let is_beyond_limit = self.size()? > rules.limit;
-        if room < wanted && shared.unpaid == 0 && !is_beyond_limit && rules.when_full == WhenFull::DeleteOldest {
-            let freed = self.make_room(wanted, &shared)?;
+        if room < wanted_in_all && shared.unpaid == 0 && !is_beyond_limit && rules.when_full == WhenFull::DeleteOldest {
+            let freed = self.make_room(wanted_in_all, &shared)?;
             shared.unpaid = freed / 2;
             room = self.room()?;
         }
-        let fitting = wanted.min(room / block * block);
+        let fitting = wanted.min(room.saturating_sub(beside) / block * block);
         if fitting < least {
             return Ok(None);
         }
@@ -518,7 +524,7 @@ impl Library {
         }
         let path = recording.join(name);
         let file = File::create_new(&path)?;
-        let (room, is_booked) = match disk::book(&file, fitting, rules.step)? {
+        let (room, is_booked) = match disk::book(&file, 0, fitting, rules.step)? {
             Booked::Bytes(booked) => (booked, true),
             Booked::Impossible => (fitting, false),
         };
@@ -528,6 +534,22 @@ impl Library {
         }
         shared.unpaid = shared.unpaid.saturating_sub(room);
         Ok(Some(Part { file, name: name.to_owned(), written: 0, room, is_booked }))
+    }
+
+    /// Books at least `needed` bytes behind the first `before` ones of a file beside the video. Says how many it got.
+    pub(crate) fn book_beside(&self, file: &File, before: u64, needed: u64) -> io::Result<Option<u64>> {
+        let mut shared = self.shared();
+        let block = disk::block_size(&self.folder)?;
+        let wanted = needed.max(self.rules().notes).next_multiple_of(block);
+        if self.room()? < wanted {
+            return Ok(None);
+        }
+        let booked = match disk::book(file, before, wanted, wanted)? {
+            Booked::Bytes(booked) => booked,
+            Booked::Impossible => wanted,
+        };
+        shared.unpaid = shared.unpaid.saturating_sub(booked);
+        Ok(Some(booked).filter(|booked| *booked >= needed))
     }
 
     /// Notes that a recording has ended.
@@ -643,18 +665,37 @@ fn remove_if_there(file: &Path) -> io::Result<()> {
     }
 }
 
-/// Gives back the room that a part has booked and not used.
-fn give_back_unused(part: &Path) -> io::Result<()> {
-    let written = part.metadata()?;
-    if disk::taken_by(part)? > written.len().next_multiple_of(written.blksize()) {
-        File::options().write(true).open(part)?.set_len(written.len())?;
+/// Gives back the room that a file has booked and not used.
+fn give_back_unused(file: &Path) -> io::Result<()> {
+    let written = file.metadata()?;
+    if disk::taken_by(file)? > written.len().next_multiple_of(written.blksize()) {
+        File::options().write(true).open(file)?.set_len(written.len())?;
     }
     Ok(())
 }
 
-/// Bytes that the parts of a recording take. Its notes are too small to count.
+/// Bytes that a recording takes, with what lies beside its video.
 fn size_of(recording: &Path) -> io::Result<u64> {
-    parts_of(recording)?.iter().map(|part| disk::taken_by(part)).sum()
+    files_of(recording)?.iter().map(|file| disk::taken_by(file)).sum()
+}
+
+/// The parts of a recording, its index and its notes.
+fn files_of(recording: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut files = parts_of(recording)?;
+    let index = recording.join(INDEX);
+    if index.exists() {
+        files.push(index);
+    }
+    match fs::read_dir(recording.join(NOTES)) {
+        Ok(notes) => {
+            for note in notes {
+                files.push(note?.path());
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    Ok(files)
 }
 
 /// The parts of a recording, the first one first.
