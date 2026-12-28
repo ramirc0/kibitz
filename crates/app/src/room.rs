@@ -343,8 +343,11 @@ impl Room {
 
     /// Moves the cursor down by `steps`, or up if they are negative. The first step puts it on the newest message.
     pub fn move_by(&mut self, steps: isize) {
+        if self.shown == 0 {
+            return;
+        }
         let from = self.cursor.unwrap_or(self.end());
-        let to = from.saturating_add_signed(steps).clamp(self.first(), self.end().max(1) - 1);
+        let to = from.saturating_add_signed(steps).clamp(self.first(), self.end() - 1);
         // Hidden messages are not there for the cursor.
         let is_hidden = |number: &usize| self.lines[number - self.first()].verdict == Verdict::Hide;
         let next = if steps < 0 {
@@ -431,8 +434,11 @@ impl Room {
 
     /// The text of the message with the cursor and of those `steps` away from it, the oldest first.
     pub fn text(&self, steps: isize) -> Option<String> {
-        let from = self.cursor.or(self.end().checked_sub(1))?;
-        let to = from.saturating_add_signed(steps).clamp(self.first(), self.end().checked_sub(1)?);
+        if self.shown == 0 {
+            return None;
+        }
+        let from = self.cursor.unwrap_or(self.end() - 1);
+        let to = from.saturating_add_signed(steps).clamp(self.first(), self.end() - 1);
         let lines = (from.min(to)..=from.max(to)).filter_map(|number| self.lines.get(number - self.first()));
         let lines: Vec<String> = lines.map(|line| format!("{}: {}", line.name, line.text)).collect();
         (!lines.is_empty()).then(|| lines.join("\n"))
@@ -810,6 +816,30 @@ mod tests {
         assert_eq!(room.text(0).expect("a text"), "nightferry: c");
         assert_eq!(room.text(-1).expect("a text"), "nightferry: b\nnightferry: c");
         assert_eq!(room.text(-9).expect("a text").lines().count(), 3);
+    }
+
+    #[test]
+    fn keys_do_nothing_in_a_chat_that_shows_no_messages() {
+        let press_all = |room: &mut Room| {
+            for steps in [-5, -1, 0, 1, 5] {
+                room.move_by(steps);
+                assert_eq!(room.text(steps), None);
+            }
+            room.pick_several();
+            room.search("a");
+            room.next_match(true);
+            room.next_match(false);
+            room.go_to_oldest();
+            assert_eq!((room.take_picked(), room.nearest_link(), room.matching()), (None, None, (0, 0)));
+        };
+        press_all(&mut room([]));
+        let mut before_all = room([]);
+        for number in 0..5 {
+            before_all.add(Line { sent: 100, ..line(number.to_string()) }, 3);
+        }
+        before_all.show_until(Some(1));
+        assert!(before_all.first() > 0);
+        press_all(&mut before_all);
     }
 
     #[test]
