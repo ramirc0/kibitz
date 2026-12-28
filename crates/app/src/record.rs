@@ -17,12 +17,12 @@ use crate::source::Quality;
 const KEPT: f64 = 60.0;
 
 /// Bytes per second that a recording expects before it knows better. 1080p60 takes about this much.
-const RATE: f64 = 1_000_000.0;
+pub const RATE: f64 = 1_000_000.0;
 
 /// Records a stream in full quality until it ends or the returned handle is dropped.
 pub fn record(stream: Arc<Stream>, name: &str, library: &Arc<Library>) -> EndOnDrop {
     let end = EndOnDrop::default();
-    let shelf = Arc::new(Shelf::new(KEPT, "a recording".to_owned()));
+    let shelf = Arc::new(Shelf::new(KEPT, None, "a recording".to_owned()));
     let (name, library, ended) = (name.to_owned(), library.clone(), end.0.clone());
     thread::spawn({
         let (shelf, ended) = (shelf.clone(), ended.clone());

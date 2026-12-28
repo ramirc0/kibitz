@@ -71,6 +71,18 @@ pub enum Command {
     OldestMoment,
     /// Goes back to what is live.
     Live,
+    /// Marks this moment with the letter that is typed after it.
+    Mark,
+    /// Goes to the moment that was marked with the letter after it.
+    GoToMark,
+    /// Saves the last 30 seconds.
+    Clip,
+    /// Stays only a few seconds behind live, or as far as usual again.
+    ShortDelay,
+    /// Shows the last channel small over the picture, or no longer.
+    SecondPicture,
+    /// Shows or hides the list of channels.
+    ChannelList,
     /// Plays the stream from ten seconds before this message.
     PlayFromMessage,
     /// Pauses, or goes on.
@@ -98,7 +110,7 @@ pub enum Command {
 }
 
 /// The commands and their names in the file. Layouts are commands too, with the name of the layout behind.
-const COMMANDS: [(&str, Command); 42] = [
+const COMMANDS: [(&str, Command); 48] = [
     ("next-channel", Command::NextChannel),
     ("previous-channel", Command::PreviousChannel),
     ("last-channel", Command::LastChannel),
@@ -130,6 +142,12 @@ const COMMANDS: [(&str, Command); 42] = [
     ("ahead-a-minute", Command::AheadAMinute),
     ("oldest-moment", Command::OldestMoment),
     ("live", Command::Live),
+    ("mark", Command::Mark),
+    ("go-to-mark", Command::GoToMark),
+    ("clip", Command::Clip),
+    ("short-delay", Command::ShortDelay),
+    ("second-picture", Command::SecondPicture),
+    ("channel-list", Command::ChannelList),
     ("play-from-message", Command::PlayFromMessage),
     ("pause", Command::Pause),
     ("mute", Command::Mute),
@@ -169,7 +187,13 @@ impl Command {
                 | Self::Back
                 | Self::BackAMinute
                 | Self::OldestMoment
+                | Self::GoToMark
         )
+    }
+
+    /// Whether a letter has to follow.
+    fn takes_letter(&self) -> bool {
+        matches!(self, Self::Mark | Self::GoToMark)
     }
 }
 
@@ -182,6 +206,8 @@ pub struct Order {
     pub count: Option<usize>,
     /// Whether to copy what the motion covers and not go there.
     pub copies: bool,
+    /// The letter behind a command that takes one.
+    pub letter: Option<char>,
 }
 
 /// What the keys so far mean.
@@ -228,11 +254,20 @@ impl Keys {
     /// Says what the keys that were typed so far mean.
     pub fn reading(&self, typed: &[String]) -> Reading {
         let (count, rest) = split_count(typed);
+        let with_letter = self.0.iter().find(|(keys, command)| command.takes_letter() && rest.starts_with(keys));
+        if let Some((keys, command)) = with_letter {
+            let mut letters = rest[keys.len()..].iter().flat_map(|key| key.chars());
+            return match (letters.next(), letters.next()) {
+                (None, _) => Reading::Waiting,
+                (letter, None) => Reading::Complete(Order { command: command.clone(), count, copies: false, letter }),
+                _ => Reading::Unknown,
+            };
+        }
         match self.0.range(rest.to_vec()..).next() {
             _ if rest.is_empty() => Reading::Waiting,
             Some((keys, command)) if keys == rest && *command == Command::Copy => Reading::Waiting,
             Some((keys, command)) if keys == rest => {
-                Reading::Complete(Order { command: command.clone(), count, copies: false })
+                Reading::Complete(Order { command: command.clone(), count, copies: false, letter: None })
             }
             Some((keys, _)) if keys.starts_with(rest) => Reading::Waiting,
             _ => self.copied(count, rest),
@@ -247,7 +282,7 @@ impl Keys {
         let (own_count, own_keys) = split_count(motion);
         let count = own_count.or(count);
         if own_keys == operator {
-            return Reading::Complete(Order { command: Command::Copy, count, copies: true });
+            return Reading::Complete(Order { command: Command::Copy, count, copies: true, letter: None });
         }
         match self.reading(motion) {
             Reading::Complete(order) if order.command.is_motion() => {
@@ -256,6 +291,21 @@ impl Keys {
             Reading::Complete(_) => Reading::Unknown,
             other => other,
         }
+    }
+
+    /// The keys that can come after those that were typed, and the names of their commands.
+    pub fn following(&self, typed: &[String]) -> Vec<(String, String)> {
+        let (_, rest) = split_count(typed);
+        let longer = self.0.iter().filter(|(keys, _)| !rest.is_empty() && keys.len() > rest.len());
+        longer
+            .filter(|(keys, _)| keys.starts_with(rest))
+            .map(|(keys, command)| (keys[rest.len()..].join(" "), command.name()))
+            .collect()
+    }
+
+    /// The first keys that lead to a command.
+    pub fn key_for(&self, wanted: &Command) -> Option<String> {
+        self.0.iter().find(|(_, command)| *command == wanted).map(|(keys, _)| keys.join(" "))
     }
 
     /// All keys and the names of their commands.
@@ -300,7 +350,7 @@ mod tests {
     }
 
     fn order(command: Command, count: Option<usize>, copies: bool) -> Reading {
-        Reading::Complete(Order { command, count, copies })
+        Reading::Complete(Order { command, count, copies, letter: None })
     }
 
     #[test]
@@ -319,6 +369,25 @@ mod tests {
         assert_eq!(reading("3 g t"), order(Command::NextChannel, Some(3), false));
         assert_eq!(reading("1 0 j"), order(Command::MessageDown, Some(10), false));
         assert_eq!(reading("0"), order(Command::OldestMoment, None, false));
+    }
+
+    #[test]
+    fn a_mark_takes_a_letter() {
+        let marked = |command, copies| Reading::Complete(Order { command, count: None, copies, letter: Some('a') });
+        assert_eq!(reading("m"), Reading::Waiting);
+        assert_eq!(reading("m a"), marked(Command::Mark, false));
+        assert_eq!(reading("' a"), marked(Command::GoToMark, false));
+        assert_eq!(reading("y '"), Reading::Waiting);
+        assert_eq!(reading("y ' a"), marked(Command::GoToMark, true));
+        assert_eq!(reading("m Escape"), Reading::Unknown);
+    }
+
+    #[test]
+    fn the_keys_that_can_follow_are_known() {
+        let keys = Keys::read("\"g t\" \"live\"\n\"g g\" \"pause\"\n\"x\" \"mute\"").expect("keys");
+        let following = keys.following(&["3".to_owned(), "g".to_owned()]);
+        assert_eq!(following, [("g", "pause"), ("t", "live")].map(|(key, name)| (key.to_owned(), name.to_owned())));
+        assert!(keys.following(&[]).is_empty());
     }
 
     #[test]

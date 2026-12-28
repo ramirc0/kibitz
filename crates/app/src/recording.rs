@@ -50,6 +50,7 @@ impl Recording {
                     return;
                 }
                 shelf.put(segment.moved(ahead));
+                shelf.begin();
             }
         }
     }

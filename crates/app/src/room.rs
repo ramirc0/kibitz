@@ -12,7 +12,7 @@ use crate::chat::{Line, Piece};
 use crate::look::Look;
 
 /// Messages that a room keeps.
-const KEPT: usize = 1000;
+const KEPT: usize = 5000;
 
 /// The images of the emotes in all messages on hand, by their address.
 #[derive(Default)]
@@ -31,6 +31,10 @@ impl Images {
 /// The messages of one channel, or of several.
 pub struct Room {
     lines: VecDeque<Line>,
+    /// How many of them show. The others come after the moment that the picture shows.
+    shown: usize,
+    /// The time in milliseconds up to which messages show, or none for all.
+    until: Option<i64>,
     list: ListState,
     /// All messages so far, also those that are gone. Numbers of messages count from the first one.
     count: usize,
@@ -49,6 +53,8 @@ impl Room {
     pub fn new() -> Self {
         Self {
             lines: VecDeque::new(),
+            shown: 0,
+            until: None,
             list: ListState::new(0, ListAlignment::Bottom, px(200.0)),
             count: 0,
             cursor: None,
@@ -62,13 +68,41 @@ impl Room {
     pub fn add(&mut self, line: Line) {
         self.lines.push_back(line);
         self.count += 1;
-        let last = self.list.item_count();
-        self.list.splice(last..last, 1);
         if self.lines.len() > KEPT {
             self.lines.pop_front();
-            self.list.splice(0..1, 0);
+            if self.shown > 0 {
+                self.shown -= 1;
+                self.list.splice(0..1, 0);
+            }
             self.cursor = self.cursor.map(|cursor| cursor.max(self.first()));
         }
+        self.show_until(self.until);
+    }
+
+    /// Shows only messages that were sent up to `until`, in milliseconds since 1970. Returns whether that changed any.
+    pub fn show_until(&mut self, until: Option<i64>) -> bool {
+        self.until = until;
+        let is_due = |line: &Line| until.is_none_or(|until| line.sent <= until);
+        let before = self.shown;
+        while self.shown > 0 && !is_due(&self.lines[self.shown - 1]) {
+            self.shown -= 1;
+        }
+        while self.lines.get(self.shown).is_some_and(is_due) {
+            self.shown += 1;
+        }
+        if self.shown < before {
+            self.list.splice(self.shown..before, 0);
+            self.cursor = self.cursor.filter(|cursor| *cursor < self.end());
+            self.read = self.read.min(self.end());
+        } else if self.shown > before {
+            self.list.splice(before..before, self.shown - before);
+        }
+        self.shown != before
+    }
+
+    /// The number after the last message that shows.
+    fn end(&self) -> usize {
+        self.first() + self.shown
     }
 
     /// The addresses of the emotes in its messages.
@@ -111,17 +145,17 @@ impl Room {
 
     /// How many messages came since chat stands still.
     pub fn newer(&self) -> usize {
-        self.cursor.map_or(0, |_| self.count - self.read)
+        self.cursor.map_or(0, |_| self.end() - self.read)
     }
 
     fn pick(&mut self, number: usize) {
-        if self.lines.is_empty() {
+        if self.shown == 0 {
             return;
         }
         if self.cursor.is_none() {
-            self.read = self.count;
+            self.read = self.end();
         }
-        let number = number.clamp(self.first(), self.count - 1);
+        let number = number.clamp(self.first(), self.end() - 1);
         self.cursor = Some(number);
         self.list.scroll_to_reveal_item(number - self.first());
         // Without a place of its own, the list would go on following new messages.
@@ -130,7 +164,7 @@ impl Room {
 
     /// Moves the cursor down by `steps`, or up if they are negative. The first step puts it on the newest message.
     pub fn move_by(&mut self, steps: isize) {
-        let from = self.cursor.unwrap_or(self.count);
+        let from = self.cursor.unwrap_or(self.end());
         self.pick(from.saturating_add_signed(steps));
     }
 
@@ -149,7 +183,7 @@ impl Room {
     /// Searches for a text. The cursor goes to the newest message with it.
     pub fn search(&mut self, text: &str) {
         self.wanted = text.to_lowercase();
-        let newest = self.previous_match(self.count);
+        let newest = self.previous_match(self.end());
         newest.into_iter().for_each(|number| self.pick(number));
     }
 
@@ -171,9 +205,9 @@ impl Room {
 
     /// Goes to the next message with the searched text, toward newer or older ones.
     pub fn next_match(&mut self, is_newer: bool) {
-        let from = self.cursor.unwrap_or(self.count);
+        let from = self.cursor.unwrap_or(self.end());
         let found = if is_newer {
-            (from + 1..self.count).find(|number| self.matches(*number))
+            (from + 1..self.end()).find(|number| self.matches(*number))
         } else {
             self.previous_match(from)
         };
@@ -190,15 +224,15 @@ impl Room {
 
     /// Which match the cursor is on, and how many there are.
     pub fn matching(&self) -> (usize, usize) {
-        let found: Vec<usize> = (self.first()..self.count).filter(|number| self.matches(*number)).collect();
+        let found: Vec<usize> = (self.first()..self.end()).filter(|number| self.matches(*number)).collect();
         let place = found.iter().position(|number| Some(*number) == self.cursor).map_or(0, |place| place + 1);
         (place, found.len())
     }
 
     /// The text of the message with the cursor and of those `steps` away from it, the oldest first.
     pub fn text(&self, steps: isize) -> Option<String> {
-        let from = self.cursor.or(self.count.checked_sub(1))?;
-        let to = from.saturating_add_signed(steps).clamp(self.first(), self.count - 1);
+        let from = self.cursor.or(self.end().checked_sub(1))?;
+        let to = from.saturating_add_signed(steps).clamp(self.first(), self.end().checked_sub(1)?);
         let lines = (from.min(to)..=from.max(to)).filter_map(|number| self.lines.get(number - self.first()));
         let lines: Vec<String> = lines.map(|line| format!("{}: {}", line.name, line.text)).collect();
         (!lines.is_empty()).then(|| lines.join("\n"))
@@ -329,6 +363,23 @@ mod tests {
             sent: 0,
             is_deleted: false,
         }
+    }
+
+    #[test]
+    fn chat_goes_back_with_the_picture() {
+        let mut room = Room::new();
+        for sent in 0..5 {
+            room.add(Line { sent, ..line(sent.to_string()) });
+        }
+        room.show_until(Some(2));
+        assert_eq!(room.text(0).as_deref(), Some("nightferry: 2"));
+        room.add(Line { sent: 5, ..line("5".to_owned()) });
+        assert_eq!(room.text(0).as_deref(), Some("nightferry: 2"));
+        assert_eq!(room.list.item_count(), 3);
+        room.show_until(Some(4));
+        assert_eq!(room.text(0).as_deref(), Some("nightferry: 4"));
+        room.show_until(None);
+        assert_eq!((room.text(0).as_deref(), room.list.item_count()), (Some("nightferry: 5"), 6));
     }
 
     #[test]

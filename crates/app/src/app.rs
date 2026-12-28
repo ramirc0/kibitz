@@ -2,8 +2,9 @@
 
 mod commands;
 mod panes;
+mod player;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,22 +12,24 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
-use gpui::{AppContext, Context, Entity, FocusHandle, SharedString, Window};
+use gpui::{AppContext, Context, Entity, FocusHandle, Pixels, SharedString, Window};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::theme::Theme;
 use recorder::{Library, Rules};
 
-use crate::channel::{Channel, EndOnDrop, Screen, Stream, is_outdated};
+use crate::channel::{Channel, DELAY, EndOnDrop, PastFolder, Screen, Stream, is_outdated};
 use crate::chat::{Chat, Event, Line};
 use crate::info::Info;
 use crate::layout::Layout;
 use crate::measure::Measurements;
+use crate::moment::Moment;
 use crate::picture::Picture;
 use crate::record::record;
 use crate::room::{Images, Room};
 use crate::script::warm_up;
-use crate::setup::Setup;
+use crate::setup::{Setup, cache_folder};
 use crate::sound::Sound;
+use player::{Areas, Floating, Held};
 
 /// Seconds on a channel after which its best quality is worth the download.
 const STAY: f64 = 0.3;
@@ -91,6 +94,8 @@ struct Tab {
     mentions: usize,
     /// The second in which messages went to the chat of all channels, and how many.
     shared: (Instant, u32),
+    /// Moments that the viewer marked, by their letters.
+    marks: BTreeMap<char, Moment>,
 }
 
 /// Everything in the window.
@@ -116,6 +121,8 @@ pub struct App {
     highlights: Vec<String>,
     mode: Mode,
     typed: Vec<String>,
+    /// When the last key was typed.
+    typed_at: Instant,
     input: Entity<InputState>,
     /// The place in the list of channels to go to.
     picked: usize,
@@ -125,7 +132,21 @@ pub struct App {
     shows_chat: bool,
     shows_stats: bool,
     shows_help: bool,
+    shows_list: bool,
     is_tall: bool,
+    is_fullscreen: bool,
+    /// Seconds between the newest segment and the picture.
+    delay: f64,
+    past: Arc<PastFolder>,
+    /// The channel that shows small over the picture.
+    second: Option<SharedString>,
+    floating: Floating,
+    areas: Areas,
+    held: Option<Held>,
+    /// Until when the controls show.
+    mouse_until: Option<Instant>,
+    is_mouse_on_picture: bool,
+    mouse_on_timeline: Option<Pixels>,
     refresh: Refresh,
     focus: FocusHandle,
     chat: Chat,
@@ -171,6 +192,7 @@ impl App {
         Self::follow_chat(events, cx);
         Self::follow_files(setup.changes()?, window, cx);
         Self::tidy_emotes(window, cx);
+        let past = Arc::new(PastFolder::open(&cache_folder(), Rules::default().floor)?);
         let library = start.recordings.map(|folder| Library::open(&folder, Rules::default())).transpose()?;
         let volume = 0.5;
         let sound = Sound::open(if start.is_muted { 0.0 } else { volume });
@@ -191,6 +213,7 @@ impl App {
             highlights: start.highlights.iter().map(|word| word.to_lowercase()).collect(),
             mode: Mode::Normal,
             typed: Vec::new(),
+            typed_at: now,
             input,
             picked: 0,
             note: None,
@@ -198,7 +221,18 @@ impl App {
             shows_chat: true,
             shows_stats: false,
             shows_help: false,
+            shows_list: true,
             is_tall: false,
+            is_fullscreen: false,
+            delay: DELAY,
+            past,
+            second: None,
+            floating: Floating::default(),
+            areas: Areas::default(),
+            held: None,
+            mouse_until: None,
+            is_mouse_on_picture: false,
+            mouse_on_timeline: None,
             refresh: Refresh { last: now, seconds: 1.0 / 60.0 },
             focus,
             chat,
@@ -223,7 +257,7 @@ impl App {
     fn open_channel_at(&mut self, place: usize, name: &str, cx: &mut Context<Self>) {
         self.chat.join(name);
         let tab = Tab {
-            channel: Channel::open(name),
+            channel: Channel::open(name, &self.past),
             name: name.to_owned().into(),
             info: None,
             screen: None,
@@ -233,6 +267,7 @@ impl App {
             draft: SharedString::default(),
             mentions: 0,
             shared: (Instant::now(), 0),
+            marks: BTreeMap::new(),
         };
         self.tabs.insert(place.min(self.tabs.len()), tab);
     }
@@ -268,6 +303,9 @@ impl App {
 
     fn layout(&self) -> Option<&Layout> {
         let name = self.layout.as_ref()?;
+        if self.is_fullscreen {
+            return Some(&self.setup.fullscreen);
+        }
         self.setup.layouts.iter().find(|(known, _)| known == name).map(|(_, layout)| layout)
     }
 
@@ -291,7 +329,11 @@ impl App {
                 while let Ok(event) = events.try_recv() {
                     arrived.push(event);
                 }
-                if app.update(cx, |app, cx| app.hear(arrived, cx)).is_err() {
+                let hear = |app: &mut Self, cx: &mut Context<Self>| {
+                    app.hear(arrived, cx);
+                    app.move_chat(cx);
+                };
+                if app.update(cx, hear).is_err() {
                     return;
                 }
             }
@@ -392,6 +434,20 @@ impl App {
         }
     }
 
+    /// Shows the messages that belong to the pictures.
+    fn move_chat(&mut self, cx: &mut Context<Self>) {
+        let milliseconds = |moment: Moment| moment.0 / 1000;
+        for tab in &self.tabs {
+            let shown = tab.screen.as_ref().map(Screen::moment);
+            let until = shown.or_else(|| tab.channel.stream()?.live(self.delay)).map(milliseconds);
+            show_until(&tab.room, until, cx);
+        }
+        let watched = self.tabs.get(self.watched());
+        let is_live = watched.and_then(|tab| tab.channel.stream()).is_some();
+        let until = is_live.then(|| chrono::Utc::now().timestamp_millis() - (self.delay * 1e3) as i64);
+        show_until(&self.everyone, until, cx);
+    }
+
     /// Adds a message to the rooms that several channels share.
     fn pass_on(&mut self, channel: &str, line: &Line, cx: &mut Context<Self>) {
         let Some(place) = self.tabs.iter().position(|tab| tab.name == channel) else { return };
@@ -423,9 +479,12 @@ impl App {
                 app.refresh.tick(now);
                 let size = window.viewport_size();
                 app.is_tall = size.height > size.width;
+                app.is_fullscreen = window.is_fullscreen();
                 app.open_screens(now);
                 let is_over = app.note.take_if(|(_, end)| *end < now).is_some()
-                    | app.brief_until.take_if(|end| *end < now).is_some();
+                    | app.brief_until.take_if(|end| *end < now).is_some()
+                    | app.rest_mouse(now, cx)
+                    | app.is_menu_due(now);
                 let is_due = |tab: &Tab| tab.screen.as_ref().is_some_and(|screen| screen.is_due(now));
                 if is_over || app.tabs.iter().any(is_due) {
                     cx.notify();
@@ -446,13 +505,14 @@ impl App {
             {
                 tab.recording = Some((live.clone(), record(live, &tab.name, library)));
             }
-            if index != watched && !shows_all {
+            let is_second = Some(&tab.name) == self.second.as_ref();
+            if index != watched && !shows_all && !is_second {
                 tab.screen = None;
                 tab.picture = None;
             } else {
                 let live = tab.channel.stream();
                 if is_outdated(tab.screen.as_ref().map(Screen::stream), live.as_ref())
-                    && let Some(screen) = live.and_then(Screen::open)
+                    && let Some(screen) = live.and_then(|stream| Screen::open(stream, self.delay))
                 {
                     tab.screen = Some(screen);
                 }
@@ -532,4 +592,13 @@ impl App {
             _ => {}
         }
     }
+}
+
+/// Shows the messages of a room up to a time in milliseconds, or all of them.
+fn show_until(room: &Entity<Room>, until: Option<i64>, cx: &mut Context<App>) {
+    room.update(cx, |room, cx| {
+        if room.show_until(until) {
+            cx.notify();
+        }
+    });
 }

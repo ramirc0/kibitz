@@ -23,6 +23,9 @@ const PATIENCE: u32 = 5;
 /// Seconds by which two segments may overlap, because dates are rounded and ad breaks shift them.
 const OVERLAP: f64 = 0.25;
 
+/// Seconds of a stream to start with. The picture is about this far behind the newest segment.
+const HEAD_START: f64 = 14.0;
+
 /// A session that Twitch opened for one channel.
 pub struct Session {
     channel: String,
@@ -69,7 +72,7 @@ impl Session {
 
     /// Puts the segments of one quality on `shelf` until the stream ends or `ended` is set.
     ///
-    /// It begins with the segment that holds `from`, or else with the second newest.
+    /// It begins with the segment that holds `from`, or else with the last ones that the playlist has.
     pub fn follow(&self, quality: Quality, shelf: &Shelf, from: Option<Moment>, ended: &AtomicBool) -> Result<()> {
         let variant = self.variant(quality);
         let mut blocker = AdBlocker::new(true, &self.channel, self.parameters.clone(), self.device.clone(), Vec::new());
@@ -103,7 +106,10 @@ impl Feed<'_> {
             let started = Instant::now();
             match self.catch_up() {
                 Ok(true) => return Ok(()),
-                Ok(false) => failures = 0,
+                Ok(false) => {
+                    failures = 0;
+                    self.shelf.begin();
+                }
                 Err(error) if failures == PATIENCE => return Err(error),
                 Err(error) => {
                     failures += 1;
@@ -220,7 +226,21 @@ fn new_segments(playlist: &MediaPlaylist, next: Option<Moment>) -> Vec<(Moment, 
         Some(next) => {
             complete.into_iter().filter(|(start, segment)| *start + (segment.duration - OVERLAP) > next).collect()
         }
-        None => complete[complete.len().saturating_sub(2)..].to_vec(),
+        None => {
+            let mut length = 0.0;
+            let mut newest: Vec<_> = complete.into_iter().rev().collect();
+            newest.truncate(
+                newest
+                    .iter()
+                    .take_while(|(_, segment)| {
+                        length += segment.duration;
+                        length - segment.duration < HEAD_START
+                    })
+                    .count(),
+            );
+            newest.reverse();
+            newest
+        }
     }
 }
 
@@ -264,8 +284,15 @@ mod tests {
     }
 
     #[test]
-    fn a_new_stream_begins_with_the_second_newest_segment() {
-        assert_eq!(starts(None), [6, 8]);
+    fn a_new_stream_begins_with_the_last_seconds() {
+        assert_eq!(starts(None), [0, 2, 4, 6, 8]);
+        let long: String = (0..4)
+            .map(|index| {
+                format!("#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:00:{index}0.000Z\n#EXTINF:10.000,live\n{index}.ts\n")
+            })
+            .collect();
+        let long = hls::parse_media(&format!("#EXTM3U\n{long}"), "https://example.com/");
+        assert_eq!(new_segments(&long, None).len(), 2);
     }
 
     #[test]

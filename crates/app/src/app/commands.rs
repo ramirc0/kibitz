@@ -1,21 +1,29 @@
 //! What the keys do.
 
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{ClipboardItem, Context, Entity, KeyDownEvent, SharedString, Window};
 
 use super::{App, BRIEF, Mode};
-use crate::channel::Screen;
+use crate::channel::{DELAY, SHORT_DELAY, Screen};
 use crate::keys::{Command, Order, Reading, name_of};
 use crate::moment::Moment;
+use crate::record::RATE;
 use crate::room::Room;
+use crate::segment::Arrived;
 
 /// Messages that `Ctrl-d` skips.
 const HALF_A_PAGE: isize = 12;
 
 /// Seconds between a message and what it is about.
 const REACTION: f64 = 10.0;
+
+/// Seconds that a clip has when nobody says how long it is.
+const CLIP: f64 = 30.0;
+
+/// Time after which the keys that can follow show.
+const MENU: Duration = Duration::from_millis(400);
 
 impl App {
     /// Watches the channel at `index`.
@@ -25,7 +33,11 @@ impl App {
         }
         let is_pinned = self.pinned.is_some();
         self.keep_draft(cx);
-        self.previous = Some(self.tabs[self.current].name.clone());
+        let left = self.tabs[self.current].name.clone();
+        if self.second.as_ref() == Some(&self.tabs[index].name) {
+            self.second = Some(left.clone());
+        }
+        self.previous = Some(left);
         self.current = index;
         self.tabs[index].mentions = 0;
         self.arrive(is_pinned);
@@ -115,6 +127,7 @@ impl App {
         cx.stop_propagation();
         window.prevent_default();
         self.typed.push(name);
+        self.typed_at = Instant::now();
         let reading = self.setup.keys.reading(&self.typed);
         if reading != Reading::Waiting {
             self.typed.clear();
@@ -124,6 +137,24 @@ impl App {
             let channel = self.tabs.get(self.current).map(|tab| &tab.name);
             log::debug!("{order:?} led to {channel:?}, {:?}, layout {:?}", self.mode, self.layout);
         }
+        cx.notify();
+    }
+
+    /// Whether it is time to show the keys that can follow.
+    pub(super) fn is_menu_due(&self, now: Instant) -> bool {
+        let passed = now - self.typed_at;
+        !self.typed.is_empty() && passed >= MENU && passed < 2 * MENU
+    }
+
+    /// The keys that can follow what was typed, once the viewer hesitates.
+    pub(super) fn menu(&self) -> Vec<(String, String)> {
+        let hesitates = !self.typed.is_empty() && self.typed_at.elapsed() >= MENU;
+        if hesitates { self.setup.keys.following(&self.typed) } else { Vec::new() }
+    }
+
+    /// Does what a button stands for.
+    pub(super) fn do_now(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        self.carry_out(&Order { command, count: None, copies: false, letter: None }, window, cx);
         cx.notify();
     }
 
@@ -217,6 +248,27 @@ impl App {
                 };
                 self.say(note, cx);
             }
+            Command::Mark => {
+                let Some((letter, moment)) = order.letter.zip(self.screen().map(|screen| screen.moment())) else {
+                    return;
+                };
+                let watched = self.watched();
+                self.tabs[watched].marks.insert(letter, moment);
+                self.say(format!("Marked {letter}. '{letter} goes back here, y'{letter} saves a clip from here"), cx);
+            }
+            Command::GoToMark => match self.mark(order.letter) {
+                Some(moment) => self.on_screen(|screen| screen.go_to(moment)),
+                None => self.say("There is no such mark", cx),
+            },
+            Command::Clip => self.save_last(CLIP * seconds, cx),
+            Command::ShortDelay => {
+                self.delay = if self.delay == DELAY { SHORT_DELAY } else { DELAY };
+                let delay = self.delay;
+                self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.stay_behind(delay));
+                self.say(format!("{delay:.0} seconds behind what is live"), cx);
+            }
+            Command::SecondPicture => self.toggle_second(cx),
+            Command::ChannelList => self.shows_list = !self.shows_list,
             Command::Copy => {}
         }
     }
@@ -226,8 +278,13 @@ impl App {
         self.tabs.get_mut(watched)?.screen.as_mut()
     }
 
+    /// The moment that was marked with this letter.
+    fn mark(&self, letter: Option<char>) -> Option<Moment> {
+        self.tabs.get(self.watched())?.marks.get(&letter?).copied()
+    }
+
     /// Changes what the watched channel shows.
-    fn on_screen(&mut self, change: impl FnOnce(&mut Screen)) {
+    pub(super) fn on_screen(&mut self, change: impl FnOnce(&mut Screen)) {
         if let Some(screen) = self.screen() {
             change(screen);
         }
@@ -262,7 +319,7 @@ impl App {
         }
     }
 
-    fn turn_to(&mut self, volume: f32, cx: &mut Context<Self>) {
+    pub(super) fn turn_to(&mut self, volume: f32, cx: &mut Context<Self>) {
         self.volume = volume.clamp(0.0, 1.0);
         if let Some(sound) = &self.sound {
             sound.turn_to(if self.is_muted { 0.0 } else { self.volume });
@@ -308,8 +365,8 @@ impl App {
         let place = self.current;
         let tab = self.tabs.remove(place);
         self.chat.leave(&tab.name);
-        if self.pinned.as_ref() == Some(&tab.name) {
-            self.pinned = None;
+        for shown in [&mut self.pinned, &mut self.second] {
+            shown.take_if(|name| *name == tab.name);
         }
         let note = match tab.recording {
             Some(_) => format!("{} is closed, and its recording is saved. u opens it again", tab.name),
@@ -369,9 +426,16 @@ impl App {
         let count = order.count.unwrap_or(1);
         let steps = isize::try_from(count).unwrap_or(isize::MAX);
         let steps = match order.command {
-            Command::Back => return self.save_clip(count as f64 * 5.0, cx),
-            Command::BackAMinute => return self.save_clip(count as f64 * 60.0, cx),
-            Command::OldestMoment => return self.save_clip(f64::from(u32::MAX), cx),
+            Command::Back => return self.save_last(count as f64 * 5.0, cx),
+            Command::BackAMinute => return self.save_last(count as f64 * 60.0, cx),
+            Command::OldestMoment => return self.save_last(f64::from(u32::MAX), cx),
+            Command::GoToMark => {
+                let (mark, now) = (self.mark(order.letter), self.screen().map(|screen| screen.moment()));
+                return match mark.zip(now) {
+                    Some((mark, now)) => self.save_clip(mark.min(now), mark.max(now), cx),
+                    None => self.say("There is no such mark", cx),
+                };
+            }
             Command::MessageDown => steps,
             Command::MessageUp => -steps,
             Command::MessagesDown => steps.saturating_mul(HALF_A_PAGE),
@@ -389,21 +453,29 @@ impl App {
         self.say(format!("{lines} {} copied", if lines == 1 { "message" } else { "messages" }), cx);
     }
 
-    fn save_clip(&mut self, seconds: f64, cx: &mut Context<Self>) {
+    /// Saves the seconds before the moment that shows.
+    fn save_last(&mut self, seconds: f64, cx: &mut Context<Self>) {
+        match self.screen().map(|screen| screen.moment()) {
+            Some(now) => self.save_clip(now + -seconds, now, cx),
+            None => self.say("There is nothing to save", cx),
+        }
+    }
+
+    fn save_clip(&mut self, from: Moment, to: Moment, cx: &mut Context<Self>) {
         let Some(library) = self.library.clone() else {
             return self.say("Start with --recordings FOLDER to save clips", cx);
         };
         let name = self.tabs[self.watched()].name.clone();
-        let segments = self.screen().map(|screen| screen.last_segments(seconds)).unwrap_or_default();
+        let segments = self.screen().map(|screen| screen.stretch(from, to)).unwrap_or_default();
         if segments.is_empty() {
             return self.say("There is nothing to save", cx);
         }
-        let length: f64 = segments.iter().map(|segment| segment.duration).sum();
-        let rate = segments.iter().map(|segment| segment.bytes.len()).sum::<usize>() as f64 / length;
+        let length: f64 = segments.iter().map(Arrived::duration).sum();
         thread::spawn(move || {
-            let mut clip = library.record(&format!("{name} clip"), rate);
+            let mut clip = library.record(&format!("{name} clip"), RATE);
             for segment in segments {
-                match clip.write(&segment.bytes, segment.duration) {
+                let written = segment.bytes().and_then(|bytes| Ok(clip.write(&bytes, segment.duration())?));
+                match written {
                     Ok(recorder::Outcome::Saved) => {}
                     other => return log::error!("the clip of {name} ended early: {other:?}"),
                 }

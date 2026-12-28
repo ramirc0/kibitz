@@ -1,15 +1,18 @@
 //! Measures decoding and changing channels without a window.
 
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use ffmpeg_next::codec::Parameters;
+use recorder::Rules;
 
-use crate::channel::{Channel, Screen};
+use crate::channel::{Channel, DELAY, PastFolder, Screen};
 use crate::decoder::Decoder;
 use crate::measure::Measurements;
 use crate::segment::Segment;
+use crate::setup::cache_folder;
 
 /// Seconds between two pictures of a display with 60 Hz.
 const REFRESH: f64 = 1.0 / 60.0;
@@ -18,8 +21,9 @@ const REFRESH: f64 = 1.0 / 60.0;
 const PATIENCE: f64 = 10.0;
 
 /// Decodes all channels at once for `seconds`, the first one in full quality. Then changes channels `changes` times.
-pub fn measure(names: &[String], seconds: f64, changes: u32) {
-    let channels: Vec<Channel> = names.iter().map(|name| Channel::open(name)).collect();
+pub fn measure(names: &[String], seconds: f64, changes: u32) -> Result<()> {
+    let past = Arc::new(PastFolder::open(&cache_folder(), Rules::default().floor)?);
+    let channels: Vec<Channel> = names.iter().map(|name| Channel::open(name, &past)).collect();
     thread::sleep(Duration::from_secs_f64(PATIENCE));
     for stream in channels.iter().filter_map(Channel::stream) {
         let Some(segment) = stream.warm_segment() else { continue };
@@ -32,7 +36,7 @@ pub fn measure(names: &[String], seconds: f64, changes: u32) {
             }
         }
     }
-    let screen = |channel: &Channel| channel.stream().and_then(Screen::open);
+    let screen = |channel: &Channel| channel.stream().and_then(|stream| Screen::open(stream, DELAY));
     let mut screens: Vec<_> = channels.iter().map(screen).collect();
     if let Some(Some(first)) = screens.first_mut() {
         first.sharpen();
@@ -61,6 +65,7 @@ pub fn measure(names: &[String], seconds: f64, changes: u32) {
         });
     }
     results.print();
+    Ok(())
 }
 
 /// Decodes a segment as fast as it goes. Returns milliseconds until the decoder was open, until the first picture and

@@ -1,7 +1,7 @@
 //! The folder with the files that shape the app. A saved file counts at once.
 
 use std::path::{Path, PathBuf};
-use std::{fs, thread};
+use std::{env, fs, thread};
 
 use anyhow::{Context, Result};
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
@@ -13,6 +13,17 @@ use crate::keys::Keys;
 use crate::layout::Layout;
 use crate::look::Look;
 
+/// The folder for files that can be deleted at any time.
+pub fn cache_folder() -> PathBuf {
+    system_folder("XDG_CACHE_HOME", if cfg!(target_os = "macos") { "Library/Caches" } else { ".cache" })
+}
+
+/// The folder of this app inside the one that `variable` names, or else inside `usual` in the home folder.
+fn system_folder(variable: &str, usual: &str) -> PathBuf {
+    let set = env::var_os(variable).map(PathBuf::from).filter(|folder| folder.is_absolute());
+    set.unwrap_or_else(|| env::home_dir().unwrap_or_default().join(usual)).join(env!("CARGO_PKG_NAME"))
+}
+
 /// The layouts, looks and keys.
 #[derive(Clone)]
 pub struct Setup {
@@ -22,6 +33,8 @@ pub struct Setup {
     pub layouts: Vec<(SharedString, Layout)>,
     /// Looks by the name of their file.
     pub looks: Vec<(SharedString, Look)>,
+    /// The layout of a window that fills the screen.
+    pub fullscreen: Layout,
     /// The keys.
     pub keys: Keys,
     /// What is wrong with files. What they said before still counts.
@@ -33,7 +46,9 @@ impl Setup {
     pub fn open(folder: &Path, fallbacks: FontFallbacks) -> Result<Self> {
         let folder = folder.canonicalize().with_context(|| folder.display().to_string())?;
         let keys = Keys::read(&fs::read_to_string(folder.join("keys.kdl"))?).context("keys.kdl")?;
-        let mut setup = Self { folder, fallbacks, layouts: Vec::new(), looks: Vec::new(), keys, mistakes: Vec::new() };
+        let fullscreen = Layout::read(&fs::read_to_string(folder.join("fullscreen.kdl"))?).context("fullscreen.kdl")?;
+        let (layouts, looks, mistakes) = Default::default();
+        let mut setup = Self { folder, fallbacks, layouts, looks, fullscreen, keys, mistakes };
         setup.reload();
         Ok(setup)
     }
@@ -44,11 +59,8 @@ impl Setup {
         let fallbacks = &self.fallbacks;
         self.layouts = reread(&self.folder.join("layouts"), &self.layouts, Layout::read, &mut mistakes);
         self.looks = reread(&self.folder.join("looks"), &self.looks, |text| Look::read(text, fallbacks), &mut mistakes);
-        match fs::read_to_string(self.folder.join("keys.kdl")).map(|text| Keys::read(&text)) {
-            Ok(Ok(keys)) => self.keys = keys,
-            Ok(Err(mistake)) => mistakes.push(format!("keys.kdl, {mistake}").into()),
-            Err(error) => mistakes.push(format!("keys.kdl: {error}").into()),
-        }
+        reread_one(&self.folder, "keys.kdl", &mut self.keys, Keys::read, &mut mistakes);
+        reread_one(&self.folder, "fullscreen.kdl", &mut self.fullscreen, Layout::read, &mut mistakes);
         self.mistakes = mistakes;
     }
 
@@ -68,6 +80,21 @@ impl Setup {
             }
         });
         Ok(receiver)
+    }
+}
+
+/// Reads a single file. With a mistake in it, `value` stays as it is.
+fn reread_one<T>(
+    folder: &Path,
+    name: &str,
+    value: &mut T,
+    read: impl Fn(&str) -> Result<T, Mistake>,
+    mistakes: &mut Vec<SharedString>,
+) {
+    match fs::read_to_string(folder.join(name)).map(|text| read(&text)) {
+        Ok(Ok(one)) => *value = one,
+        Ok(Err(mistake)) => mistakes.push(format!("{name}, {mistake}").into()),
+        Err(error) => mistakes.push(format!("{name}: {error}").into()),
     }
 }
 
@@ -110,6 +137,7 @@ mod tests {
             fs::create_dir_all(folder.join(name)).expect("a folder");
         }
         fs::write(folder.join("keys.kdl"), "\"q\" \"record\"").expect("a file");
+        fs::write(folder.join("fullscreen.kdl"), "about \"\"\npanes {\n  picture\n}").expect("a file");
         let layout = folder.join("layouts/mine.kdl");
         fs::write(&layout, "about \"\"\npanes {\n  tabs\n}").expect("a file");
         let mut setup = Setup::open(&folder, FontFallbacks::from_fonts(Vec::new())).expect("a setup");

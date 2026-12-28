@@ -1,14 +1,15 @@
 //! Draws the panes of a layout.
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    Render, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div, px,
-    relative,
+    AnyElement, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Render, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement,
+    Styled, Window, canvas, div, px, relative,
 };
 use gpui_component::input::Input;
 
 use super::{App, Mode};
 use crate::info::{duration, short};
+use crate::keys::Command;
 use crate::layout::{Chatters, Length, Pane, Place, Side};
 use crate::look::Look;
 use crate::picture::Picture;
@@ -28,7 +29,7 @@ enum Around {
 }
 
 /// Draws a picture, or nothing while there is none.
-fn screen(picture: Option<Picture>) -> gpui::Canvas<()> {
+pub(super) fn screen(picture: Option<Picture>) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window, _| {
@@ -95,7 +96,8 @@ impl App {
                 _ => is_busy,
             };
             let is_chat = matches!(place.pane, Pane::Chat(_) | Pane::Mentions);
-            if (place.is_brief && !shows) || (is_chat && !self.shows_chat) {
+            let is_list = place.pane == Pane::Channels;
+            if (place.is_brief && !shows) || (is_chat && !self.shows_chat) || (is_list && !self.shows_list) {
                 continue;
             }
             let is_first = index == 0;
@@ -107,7 +109,15 @@ impl App {
 
     fn pane(&self, place: &Place, around: Around, is_first: bool, is_over: bool, cx: &mut Context<Self>) -> AnyElement {
         let look = cx.global::<Look>().clone();
-        let area = sized(div(), place, around, is_first).overflow_hidden();
+        let floats = around == Around::Layers && matches!(place.pane, Pane::Chat(_));
+        let area = match self.floating.chat.filter(|_| floats) {
+            Some(Bounds { origin, size }) => {
+                let area = div().absolute().left(relative(origin.x)).top(relative(origin.y));
+                area.w(relative(size.width)).h(relative(size.height))
+            }
+            None => sized(div(), place, around, is_first),
+        };
+        let area = area.overflow_hidden();
         let (behind, text) = if is_over { (look.over, look.over_text) } else { (look.panel, look.text) };
         let panel = |area: Div| area.bg(behind).text_color(text);
         match &place.pane {
@@ -121,7 +131,7 @@ impl App {
             Pane::Layers(inner) => {
                 area.min_h_0().relative().children(self.panes(inner, Around::Layers, is_over, cx)).into_any_element()
             }
-            Pane::Picture => self.picture(place, around, is_first, &look).into_any_element(),
+            Pane::Picture => self.picture(place, around, is_first, &look, cx).into_any_element(),
             Pane::Wall => area.min_h_0().child(self.wall(&look, cx)).into_any_element(),
             Pane::Tabs => {
                 panel(area.flex_none().h(look.bar_height)).bg(look.bar).child(self.tabs(&look, cx)).into_any_element()
@@ -134,7 +144,9 @@ impl App {
                 panel(area).child(names.child(self.channels(&look, cx))).into_any_element()
             }
             Pane::Chat(chatters) => {
-                panel(area.min_h(px(120.0))).child(self.chat(*chatters, &look, is_over, cx)).into_any_element()
+                let handle = (floats && self.shows_controls()).then(|| self.handle(&look, cx));
+                let chat = div().flex_1().min_h_0().child(self.chat(*chatters, &look, is_over, cx));
+                panel(area.min_h(px(120.0))).flex().flex_col().children(handle).child(chat).into_any_element()
             }
             Pane::Mentions => {
                 let room = self.mentions.clone().cached(StyleRefinement::default().size_full());
@@ -150,7 +162,7 @@ impl App {
         }
     }
 
-    fn picture(&self, place: &Place, around: Around, is_first: bool, look: &Look) -> Div {
+    fn picture(&self, place: &Place, around: Around, is_first: bool, look: &Look, cx: &mut Context<Self>) -> Div {
         let area = match around {
             // It is as high as its width asks for, and gives way when that is too much.
             Around::Column if place.height.is_none() => {
@@ -159,9 +171,25 @@ impl App {
             Around::Layers => sized(div(), place, around, is_first),
             _ => sized(div(), place, around, is_first).relative(),
         };
-        let area = area.overflow_hidden().bg(look.void);
-        let area = area.child(screen(self.last.clone()).size_full());
-        if self.shows_stats { area.child(self.stats(look)) } else { area }
+        self.with_controls(area.overflow_hidden().bg(look.void), look, cx)
+    }
+
+    /// Puts the watched picture into `area`, and over it what belongs there.
+    fn with_controls(&self, area: Div, look: &Look, cx: &mut Context<Self>) -> Div {
+        area.child(screen(self.last.clone()).size_full())
+            .children(self.over_picture(look, cx))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, event: &MouseDownEvent, window, cx| {
+                    if event.click_count == 2 {
+                        app.do_now(Command::Fullscreen, window, cx);
+                    }
+                }),
+            )
+            .on_scroll(cx.listener(|app, event: &ScrollEvent, window, cx| {
+                let up = event.delta.pixel_delta(window.line_height()).y;
+                app.do_now(if up > px(0.0) { Command::Louder } else { Command::Quieter }, window, cx);
+            }))
     }
 
     /// One picture with its name. A click goes to its channel.
@@ -195,16 +223,13 @@ impl App {
         let others: Vec<usize> = (0..self.tabs.len()).filter(|index| *index != watched).collect();
         let area = div().size_full().bg(look.void);
         if others.is_empty() {
-            return area.child(screen(self.last.clone()).size_full());
+            return self.with_controls(area.relative(), look, cx);
         }
         let count = cells(others.len());
         let cell = relative(1.0 / count as f32);
         let at = |place: usize| relative(place as f32 / count as f32);
         let mut large = div().absolute().left_0().top_0().w(at(count - 1)).h(at(count - 1)).p_px();
-        large = large.child(screen(self.last.clone()).size_full());
-        if self.shows_stats {
-            large = large.child(self.stats(look));
-        }
+        large = self.with_controls(large, look, cx);
         let small = others.into_iter().enumerate().map(|(place, index)| {
             // First down the right side, then along the bottom from the left.
             let (column, row) = if place < count { (count - 1, place) } else { (place - count, count - 1) };
@@ -435,7 +460,7 @@ impl App {
     }
 
     /// What a player for nerds says about itself.
-    fn stats(&self, look: &Look) -> Div {
+    pub(super) fn stats(&self, look: &Look) -> Div {
         let mut lines = Vec::new();
         if let Some(tab) = self.tabs.get(self.watched())
             && let Some(screen) = &tab.screen
@@ -488,6 +513,17 @@ impl App {
             if place == picked { row.bg(look.picked) } else { row }
         });
         self.page(look).w(px(420.0)).child(self.text()).children(rows.collect::<Vec<_>>())
+    }
+
+    /// The keys that can follow the ones that were typed.
+    fn key_menu(&self, look: &Look) -> Option<Div> {
+        let keys = self.menu();
+        let rows = keys.iter().map(|(key, does)| {
+            let key = div().w(px(64.0)).font(look.name_font.clone()).child(key.clone());
+            div().w(px(220.0)).flex().child(key).child(div().text_color(look.dim).child(does.replace('-', " ")))
+        });
+        let rows = div().flex().flex_wrap().children(rows.collect::<Vec<_>>());
+        (!keys.is_empty()).then(|| self.page(look).p_2().max_w(px(700.0)).child(rows))
     }
 
     fn help(&self, look: &Look) -> Div {
@@ -547,11 +583,16 @@ impl Render for App {
             _ if self.layout().is_none() => Some(self.question(&look, cx)),
             _ => None,
         };
+        let menu = self.key_menu(&look).map(|menu| {
+            div().absolute().left_0().right_0().bottom(look.status_height * 2.0).flex().justify_center().child(menu)
+        });
         let page = page.map(|page| div().absolute().inset_0().p_4().flex().items_center().justify_center().child(page));
         div()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::press_early))
             .on_key_down(cx.listener(Self::press))
+            .on_mouse_move(cx.listener(Self::move_mouse))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::release_mouse))
             .relative()
             .size_full()
             .flex()
@@ -561,6 +602,7 @@ impl Render for App {
             .font(look.font.clone())
             .text_color(look.text)
             .children(panes)
+            .children(menu)
             .children(page)
     }
 }

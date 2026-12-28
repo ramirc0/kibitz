@@ -5,6 +5,7 @@ mod channel;
 mod chat;
 mod decoder;
 mod file;
+mod icons;
 mod info;
 mod keys;
 mod layout;
@@ -33,6 +34,7 @@ use gpui::{AnyWindowHandle, AppContext, AsyncApp, Keystroke, Modifiers, SharedSt
 
 use app::{App, Start};
 use chat::{Event, Line};
+use icons::Icons;
 use room::Images;
 use setup::Setup;
 
@@ -90,11 +92,10 @@ fn main() -> Result<()> {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     return_large_blocks();
     if arguments.windowless {
-        windowless::measure(&arguments.channels, arguments.seconds.unwrap_or(20.0), arguments.changes);
-        return Ok(());
+        return windowless::measure(&arguments.channels, arguments.seconds.unwrap_or(20.0), arguments.changes);
     }
     let setup = Setup::open(&arguments.files, script::fallback_fonts())?;
-    gpui_platform::application().run(move |cx| {
+    gpui_platform::application().with_assets(Icons).run(move |cx| {
         gpui_component::init(cx);
         cx.set_global(Images::default());
         cx.spawn(async move |cx| {

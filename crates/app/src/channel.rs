@@ -1,29 +1,85 @@
 //! Open channels, which stay warm in the background, and the screens that show them.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use recorder::Rewind;
 
 use crate::moment::{Clock, Moment};
 use crate::picture::Picture;
 use crate::playback::{Playback, Punctuality};
-use crate::segment::{Segment, Shelf};
+use crate::segment::{Arrived, Segment, Shelf};
 use crate::source::{Quality, Source};
 
-/// Seconds between the newest segment and the picture. Segments arrive every two seconds.
-const DELAY: f64 = 4.0;
+/// Seconds between the newest segment and the picture. Copies without ads come in pieces of ten seconds.
+pub const DELAY: f64 = 12.0;
+
+/// The same for somebody who talks with the streamer. Most ad breaks stop the picture then.
+pub const SHORT_DELAY: f64 = 4.0;
+
+/// Seconds behind the usual delay that nobody has to know about. Segments arrive a little early or late.
+const NEARLY_LIVE: f64 = 2.5;
 
 /// Seconds of a stream that stay in memory.
-const KEPT: f64 = 120.0;
+const KEPT: f64 = 30.0;
+
+/// Seconds of a stream that stay on disk.
+const REWIND: f64 = 1800.0;
 
 /// Seconds of the first segment in full quality that must still be ahead, so that the second one arrives in time.
 const HEAD_START: f64 = 0.75;
 
 /// How long an offline channel is left alone.
 const RETRY: Duration = Duration::from_secs(30);
+
+/// The folder in which open channels keep their past.
+pub struct PastFolder {
+    folder: PathBuf,
+    /// Bytes that stay free on the disk.
+    floor: u64,
+    count: AtomicU32,
+}
+
+impl PastFolder {
+    /// A folder of its own for this run, inside `cache`. What runs that crashed have left there goes away.
+    pub fn open(cache: &Path, floor: u64) -> Result<Self> {
+        let parent = cache.join("rewind");
+        fs::create_dir_all(&parent)?;
+        for left in fs::read_dir(&parent)?.flatten() {
+            let process = left.file_name().to_string_lossy().parse::<u32>();
+            if process.is_ok_and(|process| !is_running(process)) {
+                fs::remove_dir_all(left.path())?;
+            }
+        }
+        let folder = parent.join(std::process::id().to_string());
+        fs::create_dir(&folder)?;
+        Ok(Self { folder, floor, count: AtomicU32::new(0) })
+    }
+
+    fn rewind(&self) -> Option<Rewind<Moment>> {
+        let number = self.count.fetch_add(1, Ordering::Relaxed);
+        Rewind::open(&self.folder.join(number.to_string()), self.floor, REWIND)
+            .inspect_err(|error| log::warn!("going back is short: {error}"))
+            .ok()
+    }
+}
+
+impl Drop for PastFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn is_running(process: u32) -> bool {
+    let answer = Command::new("kill").args(["-0", &process.to_string()]).stderr(Stdio::null()).status();
+    answer.is_ok_and(|status| status.success())
+}
 
 /// Sets a flag when it is dropped, to end the threads that watch it.
 #[derive(Default)]
@@ -40,10 +96,16 @@ pub struct Stream {
     /// Where its segments come from.
     pub source: Source,
     warm: Arc<Shelf>,
+    past: Arc<PastFolder>,
 }
 
 impl Stream {
-    /// The oldest segment in warm quality that is in memory.
+    /// The moment that is `delay` seconds behind the newest one.
+    pub fn live(&self, delay: f64) -> Option<Moment> {
+        self.warm.clock(delay).map(|clock| clock.due(Instant::now()))
+    }
+
+    /// The oldest segment in warm quality.
     pub fn warm_segment(&self) -> Option<Arc<Segment>> {
         self.warm.at(Moment(0), Duration::ZERO)
     }
@@ -59,12 +121,13 @@ pub struct Channel {
 
 impl Channel {
     /// Opens a channel in the background and keeps it warm.
-    pub fn open(name: &str) -> Self {
+    pub fn open(name: &str, past: &Arc<PastFolder>) -> Self {
+        let past = past.clone();
         let channel = Self { name: name.to_owned(), stream: Arc::default(), _end: EndOnDrop::default() };
         let (name, stream, ended) = (channel.name.clone(), channel.stream.clone(), channel._end.0.clone());
         thread::spawn(move || {
             while !ended.load(Ordering::Relaxed) {
-                if let Err(error) = keep_warm(&name, &stream, &ended) {
+                if let Err(error) = keep_warm(&name, &past, &stream, &ended) {
                     log::warn!("{name}: {error:#}");
                 }
                 thread::sleep(RETRY);
@@ -80,9 +143,10 @@ impl Channel {
 }
 
 /// Follows a channel in warm quality until its stream ends.
-fn keep_warm(name: &str, slot: &Mutex<Option<Arc<Stream>>>, ended: &AtomicBool) -> Result<()> {
-    let stream =
-        Arc::new(Stream { source: Source::open(name)?, warm: Arc::new(Shelf::new(KEPT, format!("{name}, warm,"))) });
+fn keep_warm(name: &str, past: &Arc<PastFolder>, slot: &Mutex<Option<Arc<Stream>>>, ended: &AtomicBool) -> Result<()> {
+    let source = Source::open(name)?;
+    let warm = Arc::new(Shelf::new(KEPT, past.rewind(), format!("{name}, warm,")));
+    let stream = Arc::new(Stream { source, warm, past: past.clone() });
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(stream.clone());
     let result = stream.source.follow(Quality::Warm, &stream.warm, None, ended);
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -103,6 +167,8 @@ pub struct Screen {
     sharper: Option<Playback>,
     full: Option<Full>,
     is_sharp: bool,
+    /// Seconds between the newest segment and the picture.
+    delay: f64,
 }
 
 /// The best quality of a stream, which loads while somebody watches.
@@ -113,10 +179,11 @@ struct Full {
 
 impl Screen {
     /// Starts to decode what is in memory. There is no screen before the first segment.
-    pub fn open(stream: Arc<Stream>) -> Option<Self> {
-        let clock = Arc::new(stream.warm.clock(DELAY)?);
+    pub fn open(stream: Arc<Stream>, delay: f64) -> Option<Self> {
+        let clock = Arc::new(stream.warm.clock(delay)?);
+        clock.shift((stream.warm.oldest()? - clock.due(Instant::now())).max(0.0));
         let playback = Playback::start(stream.warm.clone(), clock.clone());
-        Some(Self { stream, clock, playback, sharper: None, full: None, is_sharp: false })
+        Some(Self { stream, clock, playback, sharper: None, full: None, is_sharp: false, delay })
     }
 
     /// The stream that it shows.
@@ -124,12 +191,32 @@ impl Screen {
         &self.stream
     }
 
+    /// Changes how far behind it is. A picture that is live stays live.
+    pub fn stay_behind(&mut self, delay: f64) {
+        let was_live = self.is_live();
+        self.delay = delay;
+        if was_live {
+            self.go_live();
+        }
+    }
+
+    /// Whether it shows the newest picture that it can.
+    pub fn is_live(&self) -> bool {
+        self.behind() < NEARLY_LIVE
+    }
+
+    /// The oldest and the newest moment that it can show.
+    pub fn range(&self) -> Option<(Moment, Moment)> {
+        Some((self.stream.warm.oldest()?, self.stream.live(self.delay)?))
+    }
+
     /// Starts to download the best quality. It takes over by itself.
     pub fn sharpen(&mut self) {
         if self.full.is_some() {
             return;
         }
-        let shelf = Arc::new(Shelf::new(KEPT, self.stream.warm.name.replace("warm", "full")));
+        let shelf =
+            Arc::new(Shelf::new(KEPT, self.stream.past.rewind(), self.stream.warm.name.replace("warm", "full")));
         let end = EndOnDrop::default();
         let from = self.clock.due(Instant::now()) + HEAD_START;
         let (stream, ended) = (self.stream.clone(), end.0.clone());
@@ -165,8 +252,8 @@ impl Screen {
     /// Goes to a moment, or to the closest one in memory.
     pub fn go_to(&mut self, moment: Moment) {
         let now = Instant::now();
-        let (Some(live), Some(oldest)) = (self.stream.warm.clock(DELAY), self.stream.warm.oldest()) else { return };
-        let moment = moment.min(live.due(now)).max(oldest);
+        let Some((oldest, live)) = self.range() else { return };
+        let moment = moment.min(live).max(oldest);
         self.clock.shift(moment - self.clock.due(now));
         let full = self.full.as_ref().map(|full| &full.shelf);
         let sharp = full.filter(|shelf| shelf.holds(moment));
@@ -198,8 +285,7 @@ impl Screen {
 
     /// Seconds behind the newest picture that could show.
     pub fn behind(&self) -> f64 {
-        let now = Instant::now();
-        self.stream.warm.clock(DELAY).map_or(0.0, |live| live.due(now) - self.clock.due(now))
+        self.stream.live(self.delay).map_or(0.0, |live| live - self.moment())
     }
 
     /// The moment that shows.
@@ -212,13 +298,10 @@ impl Screen {
         (self.stream.warm.clone(), self.clock.clone())
     }
 
-    /// The last `seconds` before the moment that shows, in the best quality that is in memory.
-    pub fn last_segments(&self, seconds: f64) -> Vec<Arc<Segment>> {
-        let (end, start) = (self.moment(), self.moment() + -seconds);
-        let full = self.full.as_ref().map(|full| &full.shelf).filter(|shelf| shelf.holds(start));
-        let mut segments = full.unwrap_or(&self.stream.warm).since(start);
-        segments.retain(|segment| segment.start < end);
-        segments
+    /// What arrived between two moments, in the best quality that is there for all of it.
+    pub fn stretch(&self, from: Moment, to: Moment) -> Vec<Arrived> {
+        let full = self.full.as_ref().map(|full| &full.shelf).filter(|shelf| shelf.holds(from));
+        full.unwrap_or(&self.stream.warm).stretch(from, to)
     }
 
     /// The format, size and bitrate of what shows, with a name for each.

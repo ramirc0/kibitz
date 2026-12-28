@@ -1,5 +1,6 @@
 // Keys as they are typed in a row, and what they do. A number before them counts.
-// `y` takes a motion after it: `yy` copies a message, `y5k` five of them, and `y2b` saves the last two minutes.
+// `y` takes a motion after it: `yy` copies a message, `y5k` five of them, `y2b` saves the last two
+// minutes, and `y'a` everything since the mark `a`.
 
 "g t" "next-channel"
 "g T" "previous-channel"
@@ -8,6 +9,7 @@
 "Ctrl-^" "last-channel"
 "Ctrl-6" "last-channel"
 "Space Space" "pick-channel"
+"Space e" "channel-list"
 "g m" "next-mention"
 "g p" "pin-picture"
 "g v" "picture-here"
@@ -37,6 +39,11 @@
 "w" "ahead-a-minute"
 "0" "oldest-moment"
 "$" "live"
+"m" "mark"
+"'" "go-to-mark"
+"Y" "clip"
+"D" "short-delay"
+"s" "second-picture"
 "Enter" "play-from-message"
 "p" "pause"
 "M" "mute"

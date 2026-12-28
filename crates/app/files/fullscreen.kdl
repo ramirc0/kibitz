@@ -1,0 +1,10 @@
+about "The picture fills the screen. Chat lies over it and can be moved."
+
+panes {
+    layers {
+        picture
+        chat side="right" width=340
+        names side="left" width=300 brief=#true
+        status brief=#true
+    }
+}
