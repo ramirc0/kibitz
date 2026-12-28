@@ -308,7 +308,7 @@ impl App {
                 }
                 if let Some(Row::Filter(place)) = row {
                     if let Err(error) = self.setup.remove_filter(place) {
-                        self.say(format!("{error:#}"), cx);
+                        self.refuse(format!("{error:#}"), cx);
                     }
                     self.follow_settings(window, cx);
                 }
@@ -569,7 +569,7 @@ impl App {
     pub(super) fn add_filter(&mut self, line: &str, cx: &mut Context<Self>) {
         match self.setup.add_filter(line) {
             Ok(()) => self.say("Filter added", cx),
-            Err(error) => self.say(format!("{error:#}"), cx),
+            Err(error) => self.refuse(format!("{error:#}"), cx),
         }
         self.judge_again(cx);
     }
@@ -983,7 +983,7 @@ impl App {
 
     pub(super) fn delete_filter(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = self.setup.remove_filter(place) {
-            self.say(format!("{error:#}"), cx);
+            self.refuse(format!("{error:#}"), cx);
         }
         self.follow_settings(window, cx);
     }

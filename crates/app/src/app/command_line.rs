@@ -201,7 +201,7 @@ impl App {
                     _ if text.is_empty() => None,
                     settings::Kind::Amount(..) => match setting.typed_amount(text) {
                         Ok(amount) => Some(amount),
-                        Err(problem) => return self.say(format!("{} {problem}", setting.name), cx),
+                        Err(problem) => return self.refuse(format!("{} {problem}", setting.name), cx),
                     },
                     settings::Kind::Words(_) => Some(Value::Words(
                         text.to_lowercase().split_whitespace().map(|word| word.to_owned().into()).collect(),

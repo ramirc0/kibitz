@@ -355,7 +355,7 @@ impl App {
                 let after = (1..tabs).map(|step| (self.current + step) % tabs);
                 match after.into_iter().find(|place| self.tabs[*place].mentions > 0) {
                     Some(place) => self.watch(place, window, cx),
-                    None => self.say("Nobody mentioned you", cx),
+                    None => self.refuse("Nobody mentioned you", cx),
                 }
             }
             Command::PinPicture => self.pin(cx),
@@ -409,7 +409,7 @@ impl App {
             }
             Command::OpenLink => match self.room().and_then(|room| room.read(cx).nearest_link()) {
                 Some(address) => cx.open_url(&address),
-                None => self.say("No link", cx),
+                None => self.refuse("No link", cx),
             },
             Command::OpenOnTwitch => {
                 cx.open_url(&format!("https://www.twitch.tv/{}", self.tabs[self.current].channel_name()))
@@ -448,7 +448,7 @@ impl App {
             }
             Command::GoToMark => match self.mark(order.letter) {
                 Some(moment) => self.on_screen(|screen| screen.go_to(moment)),
-                None => self.say("No such mark", cx),
+                None => self.refuse("No such mark", cx),
             },
             Command::Clip => self.save_last(self.setup.settings.amount(&CLIP_LENGTH) * seconds, cx),
             Command::ShortDelay => {
@@ -514,7 +514,7 @@ impl App {
         let panes = self.chat_panes();
         let place = panes.iter().position(|pane| *pane == self.focused).map_or(0, |place| place + 1);
         match panes.get(place).or(panes.first()) {
-            Some(_) if panes.len() < 2 => self.say("Only one chat", cx),
+            Some(_) if panes.len() < 2 => self.refuse("Only one chat", cx),
             Some(pane) => self.focused = *pane,
             None => {}
         }
@@ -538,7 +538,7 @@ impl App {
     fn go_to_picked_message(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(SharedString, i64)> {
         let line = self.room().and_then(|room| room.read(cx).picked().cloned());
         let Some(line) = line else {
-            self.say("No message selected", cx);
+            self.refuse("No message selected", cx);
             return None;
         };
         if let Some(place) = self.tabs.iter().position(|tab| Some(&tab.name) == line.origin.as_ref()) {
@@ -578,7 +578,7 @@ impl App {
             self.ask_for_channel(window, cx);
             cx.notify();
         } else {
-            self.say(format!("There is no layout {name}"), cx);
+            self.refuse(format!("There is no layout {name}"), cx);
         }
     }
 
@@ -652,7 +652,7 @@ impl App {
     }
 
     fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((place, name)) = self.closed.pop() else { return self.say("Nothing to reopen", cx) };
+        let Some((place, name)) = self.closed.pop() else { return self.refuse("Nothing to reopen", cx) };
         let place = place.min(self.tabs.len());
         self.open_channel_at(place, &name, cx);
         self.note = None;
@@ -684,7 +684,7 @@ impl App {
     fn play_from_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, sent)) = self.go_to_picked_message(window, cx) else { return };
         if self.watched() != self.current {
-            return self.say("Video is pinned", cx);
+            return self.refuse("Video is pinned", cx);
         }
         self.on_screen(|screen| screen.go_to(Moment(sent * 1000) + -REACTION));
     }
@@ -701,7 +701,7 @@ impl App {
                 let (mark, now) = (self.mark(order.letter), self.screen().map(|screen| screen.moment()));
                 return match mark.zip(now) {
                     Some((mark, now)) => self.save_clip(mark.min(now), mark.max(now), cx),
-                    None => self.say("No such mark", cx),
+                    None => self.refuse("No such mark", cx),
                 };
             }
             Command::MessageDown => steps,
@@ -719,7 +719,7 @@ impl App {
     }
 
     fn copy_text(&mut self, text: Option<String>, cx: &mut Context<Self>) {
-        let Some(text) = text else { return self.say("Nothing to copy", cx) };
+        let Some(text) = text else { return self.refuse("Nothing to copy", cx) };
         let lines = text.lines().count();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.say(format!("{lines} {} copied", if lines == 1 { "message" } else { "messages" }), cx);
@@ -729,7 +729,7 @@ impl App {
     fn save_last(&mut self, seconds: f64, cx: &mut Context<Self>) {
         match self.screen().map(|screen| screen.moment()) {
             Some(now) => self.save_clip(now + -seconds, now, cx),
-            None => self.say("Nothing to save", cx),
+            None => self.refuse("Nothing to save", cx),
         }
     }
 

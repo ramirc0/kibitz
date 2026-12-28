@@ -258,7 +258,8 @@ impl App {
     /// What the icon in the tray has to tell.
     pub(super) fn shown_in_tray(&self) -> Shown {
         let recorded = self.desk.running.keys().map(|name| (name.clone(), self.display_name(name).to_string()));
-        Shown { recorded: recorded.collect(), has_window: self.has_window }
+        let waits = !self.setup.settings.words(&ALWAYS).is_empty();
+        Shown { recorded: recorded.collect(), has_window: self.has_window, waits }
     }
 
     /// Lets the icon in the tray show what goes on now.
@@ -394,7 +395,7 @@ impl App {
             self.look_at_library(cx);
         }
         let is_done = self.desk.has_worked && !self.desk.is_busy();
-        if is_done && !self.has_window && self.setup.settings.words(&ALWAYS).is_empty() {
+        if is_done && !self.has_window && !self.keeps_running() {
             return cx.quit();
         }
         self.tell_tray();
@@ -514,7 +515,7 @@ impl App {
             Err(error) => return self.refuse(format!("{error:#}"), cx),
         };
         if mp4::saved_in(&saved.folder).is_some() {
-            return self.say("Exported already", cx);
+            return self.refuse("Exported already", cx);
         }
         self.desk.begin_to_save();
         self.say(format!("Exporting {}", self.display_name(&saved.name)), cx);

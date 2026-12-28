@@ -35,7 +35,7 @@ impl App {
     /// Opens the card of who wrote this message.
     pub(super) fn show_card(&mut self, line: Option<Line>, cx: &mut Context<Self>) {
         let Some(line) = line.filter(|line| !line.login.is_empty()) else {
-            return self.say("No message selected", cx);
+            return self.refuse("No message selected", cx);
         };
         self.chat.ask_about(&line.login);
         self.page = Some(Page::Card(Box::new(Card { line, person: None })));

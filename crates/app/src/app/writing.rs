@@ -102,7 +102,7 @@ impl App {
         let text = self.input().read(cx).value().trim().to_owned();
         let Some(tab) = self.tabs.get_mut(self.current).filter(|_| !text.is_empty()) else { return };
         if self.account.is_none() {
-            return self.say("Sign in to write", cx);
+            return self.refuse("Sign in to write", cx);
         }
         match self.chat.send(&tab.name, &text, tab.answers.clone()) {
             Ok(()) => {
@@ -111,7 +111,7 @@ impl App {
                 self.input().clone().update(cx, |input, cx| input.set_value("", window, cx));
                 self.in_room(cx, crate::room::Room::follow);
             }
-            Err(seconds) => self.say(format!("Too fast, wait {seconds} s"), cx),
+            Err(seconds) => self.refuse(format!("Too fast, wait {seconds} s"), cx),
         }
     }
 

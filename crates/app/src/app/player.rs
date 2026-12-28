@@ -644,7 +644,7 @@ impl App {
             None => others().find(|name| Some(*name) == self.previous.as_ref()).or_else(|| others().next()).cloned(),
         };
         if self.second.is_none() && self.tabs.len() < 2 {
-            self.say("Only one channel", cx);
+            self.refuse("Only one channel", cx);
         }
     }
 

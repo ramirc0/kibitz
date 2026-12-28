@@ -122,7 +122,7 @@ impl App {
             return self.close_page(cx);
         }
         if let Err(error) = self.library() {
-            return self.say(format!("{error:#}"), cx);
+            return self.refuse(format!("{error:#}"), cx);
         }
         self.page = Some(Page::Recordings(Box::default()));
         self.look_at_library(cx);
@@ -246,7 +246,7 @@ impl App {
             "/" => return self.ask(Ask::Recordings, SharedString::default(), window, cx),
             "u" => match page.deleted.pop() {
                 Some(folder) => self.change_library(cx, move |library| library.restore(&folder)),
-                None => self.say("Nothing to restore", cx),
+                None => self.refuse("Nothing to restore", cx),
             },
             "X" if !page.beyond.is_empty() => self.change_library(cx, Library::trim),
             _ => {
@@ -300,7 +300,7 @@ impl App {
                 self.say("Path copied", cx);
             }
             "o" => cx.reveal_path(&mp4::saved_in(&folder).unwrap_or(folder)),
-            "e" if saved.is_running => self.say("Still recording", cx),
+            "e" if saved.is_running => self.refuse("Still recording", cx),
             "e" => self.save_mp4(saved, cx),
             _ => {}
         }
@@ -341,11 +341,11 @@ impl App {
     fn play(&mut self, saved: &Saved, window: &mut Window, cx: &mut Context<Self>) {
         let library = match self.library() {
             Ok(library) => library,
-            Err(error) => return self.say(format!("{error:#}"), cx),
+            Err(error) => return self.refuse(format!("{error:#}"), cx),
         };
         let pieces = library.pieces::<Moment>(&saved.folder).unwrap_or_default();
         if pieces.is_empty() {
-            return self.say("Cannot be played", cx);
+            return self.refuse("Cannot be played", cx);
         }
         let name: SharedString = format!("{}, {}", saved.name, day(saved)).into();
         self.close_page(cx);

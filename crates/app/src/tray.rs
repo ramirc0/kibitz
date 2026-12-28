@@ -20,6 +20,8 @@ pub struct Shown {
     pub recorded: Vec<(String, String)>,
     /// Whether the app has a window.
     pub has_window: bool,
+    /// Whether channels are recorded as soon as they are live.
+    pub waits: bool,
 }
 
 impl Shown {
@@ -31,7 +33,8 @@ impl Shown {
     /// What goes on, in a few words.
     pub fn in_words(&self) -> String {
         match self.recorded.as_slice() {
-            [] => "Waiting to record".to_owned(),
+            [] if self.waits => "Waiting to record".to_owned(),
+            [] => String::new(),
             recorded => {
                 let names: Vec<&str> = recorded.iter().map(|(_, name)| name.as_str()).collect();
                 format!("Recording {}", names.join(", "))
@@ -129,7 +132,7 @@ mod linux {
         }
 
         fn tool_tip(&self) -> ToolTip {
-            ToolTip { title: self.shown.in_words(), ..ToolTip::default() }
+            ToolTip { title: self.title(), description: self.shown.in_words(), ..ToolTip::default() }
         }
 
         fn icon_pixmap(&self) -> Vec<Icon> {
@@ -217,11 +220,12 @@ mod tests {
     #[test]
     fn the_icon_shows_what_could_be_overlooked() {
         let recorded = vec![("nightferry".to_owned(), "NightFerry".to_owned())];
-        let hidden = Shown { recorded: Vec::new(), has_window: false };
-        assert!(hidden.matters());
-        assert!(Shown { recorded: recorded.clone(), has_window: true }.matters());
-        assert!(!Shown { recorded: Vec::new(), has_window: true }.matters());
-        assert_eq!(hidden.in_words(), "Waiting to record");
-        assert_eq!(Shown { recorded, has_window: false }.in_words(), "Recording NightFerry");
+        let hidden = Shown::default();
+        let open = Shown { has_window: true, ..Shown::default() };
+        assert!(hidden.matters() && !open.matters());
+        assert!(Shown { recorded: recorded.clone(), ..open }.matters());
+        assert_eq!(hidden.in_words(), "");
+        assert_eq!(Shown { waits: true, ..Shown::default() }.in_words(), "Waiting to record");
+        assert_eq!(Shown { recorded, waits: true, has_window: false }.in_words(), "Recording NightFerry");
     }
 }

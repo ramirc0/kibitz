@@ -29,7 +29,12 @@ impl App {
     /// Lists the recordings.
     pub fn answer_recordings(&mut self) -> Answer {
         let library = self.library().map_err(|error| format!("{error:#}"))?;
-        let recordings = recordings_in(&library).map_err(|error| error.to_string())?;
+        let mut recordings = recordings_in(&library).map_err(|error| error.to_string())?;
+        for recording in recordings.iter_mut().filter(|recording| recording.running) {
+            // The library counts the room that a running one has booked.
+            recording.bytes =
+                self.desk.figures(&recording.channel).map_or(recording.bytes, |so_far| so_far.bytes as u64);
+        }
         serde_json::to_value(recordings).map_err(|error| error.to_string())
     }
 

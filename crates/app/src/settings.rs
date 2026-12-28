@@ -58,6 +58,9 @@ const fn advanced(path: &'static str, name: &'static str, kind: Kind) -> Setting
     Setting { path, name, kind, is_advanced: true }
 }
 
+/// What the desktop calls it when the app goes on without a window.
+const IN_THE_TRAY: &str = if cfg!(target_os = "linux") { "Close to tray" } else { "Keep running when closed" };
+
 /// What a value is called that comes from the theme until the viewer changes it.
 pub const AS_THE_THEME: &str = "from theme";
 
@@ -113,7 +116,10 @@ pages! {
             CHAT_OPACITY = setting("chat.opacity", "Overlay chat opacity", Kind::Amount(0.0, "%", [0.0, 100.0, 5.0]));
             CHAT_SIDE = setting("chat.side", "Chat side", Kind::Choice(AS_THE_LAYOUT, &[AS_THE_LAYOUT, "left", "right"]));
             STATUS_LINE = setting("layout.status-line", "Status line", Kind::Choice(AS_THE_LAYOUT, &[AS_THE_LAYOUT, "always", "on key press", "never"]));
+        }
+        "Window" {
             REMEMBER_TABS = setting("layout.restore-tabs", "Restore tabs on startup", Kind::Switch(true));
+            KEEP_RUNNING = setting("window.keep-running", IN_THE_TRAY, Kind::Switch(true));
         }
     }
     "Chat" {

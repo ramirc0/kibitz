@@ -66,7 +66,7 @@ impl App {
             }
             None => {
                 self.shown_alert = None;
-                self.say("No notifications", cx);
+                self.refuse("No notifications", cx);
             }
         }
     }

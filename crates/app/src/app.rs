@@ -53,9 +53,9 @@ use crate::room::{Click, Images, Kind, Room, kept_messages};
 use crate::scheme::Scheme;
 use crate::script::warm_up;
 use crate::settings::{
-    self, ALWAYS, DELAY, FLOOR, LIMIT, LOW_LATENCY, NIGHT_THEME, NONE, PALETTE, QUALITY, REMEMBER_TABS, REWIND,
-    SHARED_LIMIT, SHARPEN_AFTER, SMALL_LAYOUT, Setting, TALL_LAYOUT, THEME, VERY_WIDE_LAYOUT, VOLUME, WARM, WHEN_FULL,
-    WIDE_LAYOUT,
+    self, ALWAYS, AUTOSTART, DELAY, FLOOR, KEEP_RUNNING, LIMIT, LOW_LATENCY, NIGHT_THEME, NONE, PALETTE, QUALITY,
+    REMEMBER_TABS, REWIND, SHARED_LIMIT, SHARPEN_AFTER, SMALL_LAYOUT, Setting, TALL_LAYOUT, THEME, VERY_WIDE_LAYOUT,
+    VOLUME, WARM, WHEN_FULL, WIDE_LAYOUT,
 };
 use crate::setup::{Setup, cache_folder};
 use crate::sound::Sound;
@@ -310,6 +310,10 @@ pub struct App {
     is_active: bool,
     /// Whether anything shows. Recording goes on without a window.
     has_window: bool,
+    /// Whether there was ever a window.
+    had_window: bool,
+    /// Whether a notification said that the app still runs.
+    has_told: bool,
     sound: Option<Sound>,
     volume: f32,
     is_muted: bool,
@@ -415,6 +419,8 @@ impl App {
             known: HashMap::new(),
             is_active: false,
             has_window: false,
+            had_window: false,
+            has_told: false,
             sound: sound.inspect_err(|error| log::warn!("no sound: {error:#}")).ok(),
             volume,
             is_muted: start.is_muted,
@@ -434,7 +440,7 @@ impl App {
 
     /// Shows everything in a window, which can be the first one or one after another.
     pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.has_window = true;
+        (self.has_window, self.had_window) = (true, true);
         self.title = SharedString::default();
         self.size = window.viewport_size();
         self.since = Instant::now();
@@ -486,12 +492,21 @@ impl App {
         sender
     }
 
-    /// Goes on without a window while there is something to record, or else ends the app.
+    /// Whether the app goes on without a window and without a recording.
+    ///
+    /// Without the setting, it ends. It also ends if it only started for a recording that a shell asked for.
+    fn keeps_running(&self) -> bool {
+        let settings = &self.setup.settings;
+        let is_usual = self.had_window || settings.is_on(&AUTOSTART);
+        !settings.words(&ALWAYS).is_empty() || settings.is_on(&KEEP_RUNNING) && is_usual
+    }
+
+    /// Goes on without a window, or else ends the app.
     fn detach(&mut self, cx: &mut Context<Self>) {
         self.keep_draft(cx);
         self.close_page(cx);
         (self.has_window, self.is_active) = (false, false);
-        if !self.desk.is_busy() && self.setup.settings.words(&ALWAYS).is_empty() {
+        if !self.desk.is_busy() && !self.keeps_running() {
             return cx.quit();
         }
         for tab in &mut self.tabs {
@@ -503,8 +518,11 @@ impl App {
         }
         self.choose_warm();
         self.tell_tray();
-        let title = "Still running".to_owned();
-        self.desktop.show(Alert { title, text: self.shown_in_tray().in_words(), channel: None });
+        let text = self.shown_in_tray().in_words();
+        if !text.is_empty() || !self.has_told {
+            self.desktop.show(Alert { title: "Still running".to_owned(), text, channel: None });
+        }
+        self.has_told = true;
     }
 
     /// The line for text. It exists while there is a window.
