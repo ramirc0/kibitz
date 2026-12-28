@@ -8,15 +8,22 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1"
+chrono = "0.4"
 clap = { version = "4.6", features = ["derive"] }
 env_logger = "0.11"
 ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "format"] }
 gpui = "0.3.0"
 gpui-component = { path = "../../../references/longbridge-gpui-kit/crates/component" }
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "runtime_shaders"] }
+futures = "0.3"
+kdl = "6.7"
 log = "0.4"
 player = { path = "../../../references/serumtoxin-other-place/crates/player" }
+recorder = { path = "../recorder" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "gzip", "rustls-tls"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+twitch = { path = "../../../references/serumtoxin-other-place/crates/twitch" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = "0.3.2"

@@ -1,0 +1,29 @@
+// Light, with serif names and thin lines.
+
+font "Hanken Grotesk"
+name-font "Libertinus Serif"
+size 13.5
+line-height 20
+gap 3
+emote 28
+padding 13
+bar-height 38
+status-height 26
+timestamps #false
+
+void "#e4dfd2"
+panel "#f8f5ed"
+bar "#f8f5ed"
+picked "#ebe6d9"
+stripe "#f8f5ed"
+line "#cdc6b5"
+text "#25221c"
+dim "#6f695d"
+faint "#978f80"
+current "#25221c"
+alert "#ad3417"
+alert-fill "#f6e0d6"
+recording "#ad3417"
+over "#f8f5edeb"
+over-text "#25221c"
+over-dim "#6f695d"

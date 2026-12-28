@@ -15,6 +15,8 @@ pub struct Measurements {
     pub copied: bool,
     /// Each visible channel, whether it has the best quality, and how punctual it was.
     pub punctuality: Vec<(String, bool, Punctuality)>,
+    /// Each channel, and how many messages its chat brought.
+    pub messages: Vec<(String, usize)>,
     /// The hops so far.
     pub hops: Vec<Hop>,
 }
@@ -62,6 +64,9 @@ impl Measurements {
         for (name, sharp, count) in &self.punctuality {
             let quality = if *sharp { "full" } else { "warm" };
             println!("{name} ({quality}): {} of {} pictures late", count.late, count.due);
+        }
+        for (name, count) in &self.messages {
+            println!("{name}: {count} messages");
         }
         if !self.hops.is_empty() {
             let count = self.hops.len();

@@ -1,0 +1,29 @@
+// Wide spacing, larger emotes, and every other message tinted.
+
+font "Hanken Grotesk"
+name-font "Hanken Grotesk"
+size 15
+line-height 23
+gap 6
+emote 34
+padding 16
+bar-height 46
+status-height 30
+timestamps #false
+
+void "#12101b"
+panel "#191724"
+bar "#191724"
+picked "#26233a"
+stripe "#1f1d2e"
+line "#191724"
+text "#e0def4"
+dim "#908caa"
+faint "#6e6a86"
+current "#c4a7e7"
+alert "#f6c177"
+alert-fill "#33291f"
+recording "#eb6f92"
+over "#191724d9"
+over-text "#e0def4"
+over-dim "#b3b0ca"

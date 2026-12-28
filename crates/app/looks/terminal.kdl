@@ -1,0 +1,29 @@
+// One font for everything, framed panes and tight rows.
+
+font "CommitMono Nerd Font"
+name-font "CommitMono Nerd Font"
+size 12
+line-height 17
+gap 1
+emote 22
+padding 9
+bar-height 32
+status-height 24
+timestamps #true
+
+void "#000000"
+panel "#000000"
+bar "#000000"
+picked "#1e1d1f"
+stripe "#000000"
+line "#3a393d"
+text "#f7f1ff"
+dim "#88858c"
+faint "#69676c"
+current "#47cfff"
+alert "#ffd84c"
+alert-fill "#262008"
+recording "#ff4c8b"
+over "#000000d9"
+over-text "#f7f1ff"
+over-dim "#a9a6ad"

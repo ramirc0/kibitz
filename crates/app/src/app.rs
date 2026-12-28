@@ -1,23 +1,39 @@
 //! The window: which channels are open, which one is watched, and what the keys do.
 
-use std::time::Instant;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use futures::channel::mpsc::UnboundedReceiver;
 
 use gpui::{
-    Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
-    SharedString, Styled, Window, black, canvas, div, white,
+    AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    Pixels, Render, SharedString, StyleRefinement, Styled, Window, black, canvas, div, px, white,
 };
 
-use crate::channel::{Channel, Screen};
+use recorder::{Library, Rules};
+
+use crate::channel::{Channel, EndOnDrop, Screen};
+use crate::chat::{Chat, Event};
 use crate::measure::Measurements;
 use crate::picture::Picture;
+use crate::record::record;
+use crate::room::{Images, Room};
 
 /// Seconds on a channel after which its best quality is worth the download.
 const STAY: f64 = 0.3;
+
+/// Time between two looks at chat. Busy channels bring several messages in it, and they are drawn together.
+const CHAT_INTERVAL: Duration = Duration::from_millis(50);
 
 /// An open channel, and its screen while it is visible.
 struct Tab {
     channel: Channel,
     screen: Option<Screen>,
+    room: Entity<Room>,
+    recording: Option<EndOnDrop>,
 }
 
 /// Everything in the window.
@@ -32,6 +48,8 @@ pub struct App {
     wall: bool,
     refresh: Refresh,
     focus: FocusHandle,
+    chat: Chat,
+    library: Option<Arc<Library>>,
     /// What a measurement has collected, if one runs.
     pub measurements: Measurements,
 }
@@ -53,20 +71,94 @@ impl Refresh {
 }
 
 impl App {
-    /// Opens these channels and watches the first one.
-    pub fn new(names: &[String], wall: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Opens these channels and watches the first one. Recordings go to the folder `recordings`.
+    pub fn open(
+        names: &[String],
+        wall: bool,
+        recordings: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Self> {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let tabs = names.iter().map(|name| Tab { channel: Channel::open(name), screen: None }).collect();
-        Self {
-            tabs,
+        let (chat, events) = Chat::open(names)?;
+        Self::follow_chat(events, cx);
+        let library = recordings.map(|folder| Library::open(&folder, Rules::default())).transpose()?;
+        let mut app = Self {
+            tabs: Vec::new(),
             current: 0,
             since: Instant::now(),
             last: None,
             wall,
             refresh: Refresh { last: Instant::now(), seconds: 1.0 / 60.0 },
             focus,
+            chat,
+            library,
             measurements: Measurements::default(),
+        };
+        for name in names {
+            app.open_channel(name, cx);
+        }
+        Ok(app)
+    }
+
+    /// Opens one more channel.
+    pub fn open_channel(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.chat.join(name);
+        let room = cx.new(|_| Room::new());
+        self.tabs.push(Tab { channel: Channel::open(name), screen: None, room, recording: None });
+    }
+
+    /// Starts or stops the recording of a channel.
+    pub fn record(&mut self, name: &str) {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.channel.name == name) else { return };
+        tab.recording = match (&tab.recording, tab.channel.stream(), &self.library) {
+            (None, Some(stream), Some(library)) => Some(record(stream, name, library)),
+            _ => None,
+        };
+    }
+
+    /// Hands messages to their rooms.
+    fn follow_chat(mut events: UnboundedReceiver<Event>, cx: &mut Context<Self>) {
+        cx.spawn(async move |app, cx| {
+            loop {
+                cx.background_executor().timer(CHAT_INTERVAL).await;
+                let mut arrived = Vec::new();
+                while let Ok(event) = events.try_recv() {
+                    arrived.push(event);
+                }
+                if app.update(cx, |app, cx| app.hear(arrived, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn hear(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
+        let rooms: HashMap<_, _> = self.tabs.iter().map(|tab| (tab.channel.name.as_str(), &tab.room)).collect();
+        for event in events {
+            let (channel, change): (_, Box<dyn FnOnce(&mut Room)>) = match event {
+                Event::Message(channel, line) => (channel, Box::new(|room| room.add(line))),
+                Event::Removed(channel, id) => (channel, Box::new(move |room| room.remove(|line| line.id == id))),
+                Event::Cleared(channel, chatter) => (
+                    channel,
+                    Box::new(move |room| {
+                        room.remove(|line| chatter.as_ref().is_none_or(|chatter| line.chatter == *chatter))
+                    }),
+                ),
+                Event::Emote(url, image) => {
+                    cx.global_mut::<Images>().0.insert(url, image);
+                    self.tabs[self.current].room.update(cx, |_, cx| cx.notify());
+                    continue;
+                }
+            };
+            if let Some(room) = rooms.get(channel.as_str()) {
+                room.update(cx, |room, cx| {
+                    change(room);
+                    cx.notify();
+                });
+            }
         }
     }
 
@@ -123,7 +215,7 @@ impl App {
     }
 
     /// Writes down what the screens have shown so far.
-    pub fn collect(&mut self, window: &Window) {
+    pub fn collect(&mut self, window: &Window, cx: &gpui::App) {
         self.measurements.refresh = self.refresh.seconds;
         self.measurements.copied = window.gpu_frames_failed();
         self.measurements.punctuality = self
@@ -134,6 +226,8 @@ impl App {
                 Some((tab.channel.name.clone(), screen.is_sharp(), screen.punctuality()))
             })
             .collect();
+        self.measurements.messages =
+            self.tabs.iter().map(|tab| (tab.channel.name.clone(), tab.room.read(cx).count())).collect();
     }
 }
 
@@ -152,6 +246,7 @@ fn screen(picture: Option<Picture>) -> gpui::Canvas<()> {
 impl Render for App {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (now, refresh, current) = (self.refresh.last, self.refresh.seconds, self.current);
+        let room = self.tabs[current].room.clone();
         let mut large = None;
         let mut small = Vec::new();
         for (index, tab) in self.tabs.iter_mut().enumerate() {
@@ -179,7 +274,19 @@ impl Render for App {
             .flex_col()
             .bg(black())
             .child(div().flex().children(names))
-            .child(screen(self.last.clone()).flex_1())
-            .child(div().h(gpui::relative(if self.wall { 0.25 } else { 0.0 })).flex().children(small))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(screen(self.last.clone()).flex_1())
+                            .child(div().h(gpui::relative(if self.wall { 0.25 } else { 0.0 })).flex().children(small)),
+                    )
+                    .child(div().w(px(340.0)).h_full().child(room.cached(StyleRefinement::default().size_full()))),
+            )
     }
 }

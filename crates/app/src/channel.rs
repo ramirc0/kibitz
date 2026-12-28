@@ -19,12 +19,15 @@ const DELAY: f64 = 4.0;
 /// Seconds of a stream that stay in memory.
 const KEPT: f64 = 20.0;
 
+/// Seconds of the first segment in full quality that must still be ahead, so that the second one arrives in time.
+const HEAD_START: f64 = 0.75;
+
 /// How long an offline channel is left alone.
 const RETRY: Duration = Duration::from_secs(30);
 
 /// Sets a flag when it is dropped, to end the threads that watch it.
 #[derive(Default)]
-struct EndOnDrop(Arc<AtomicBool>);
+pub struct EndOnDrop(pub Arc<AtomicBool>);
 
 impl Drop for EndOnDrop {
     fn drop(&mut self) {
@@ -34,7 +37,8 @@ impl Drop for EndOnDrop {
 
 /// A stream that runs right now, with its warm quality in memory.
 pub struct Stream {
-    source: Source,
+    /// Where its segments come from.
+    pub source: Source,
     warm: Arc<Shelf>,
 }
 
@@ -102,7 +106,8 @@ impl Screen {
         }
         let shelf = Arc::new(Shelf::new(KEPT));
         let end = EndOnDrop::default();
-        let (stream, ended, from) = (self.stream.clone(), end.0.clone(), self.clock.due(Instant::now()));
+        let from = self.clock.due(Instant::now()) + HEAD_START;
+        let (stream, ended) = (self.stream.clone(), end.0.clone());
         self.sharper = Some(Playback::start(shelf.clone(), self.clock.clone()));
         self.full = Some(end);
         thread::spawn(move || {

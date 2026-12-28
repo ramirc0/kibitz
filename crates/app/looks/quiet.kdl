@@ -1,0 +1,29 @@
+// No lines. Areas differ by tone.
+
+font "Hanken Grotesk"
+name-font "Hanken Grotesk"
+size 13
+line-height 19
+gap 2.5
+emote 26
+padding 12
+bar-height 32
+status-height 24
+timestamps #false
+
+void "#050506"
+panel "#111113"
+bar "#111113"
+picked "#212124"
+stripe "#111113"
+line "#111113"
+text "#eceae6"
+dim "#96938d"
+faint "#64625e"
+current "#eceae6"
+alert "#ff8a5c"
+alert-fill "#2b1a14"
+recording "#ff5a5a"
+over "#0a0a0bcc"
+over-text "#f4f2ee"
+over-dim "#b9b6b0"
