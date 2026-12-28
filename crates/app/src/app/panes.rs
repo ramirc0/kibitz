@@ -18,7 +18,7 @@ use crate::layout::{Chatters, Length, Pane, Place, Side};
 use crate::look::Look;
 use crate::picture::Picture;
 use crate::room::Images;
-use crate::settings::{self, CHAT_SIDE, CHAT_WIDTH, STATUS_LINE};
+use crate::settings::{self, CHAT_SIDE, CHAT_WIDTH, QUALITY, STATUS_LINE};
 
 /// Width divided by height of most streams.
 const ASPECT: f32 = 16.0 / 9.0;
@@ -532,10 +532,8 @@ impl App {
                         self.trouble.as_ref().map_or("live".to_owned(), |(title, _)| title.to_lowercase())
                     }
                 };
-                let quality = if screen.is_sharp() { "full" } else { "360p" };
-                line = line
-                    .child(part(quality.into()).text_color(look.dim))
-                    .child(part(place.into()).text_color(look.dim));
+                let quality = if screen.is_sharp() { self.setup.settings.text(&QUALITY) } else { "360p".into() };
+                line = line.child(part(quality).text_color(look.dim)).child(part(place.into()).text_color(look.dim));
             }
         }
         let recordings = self.desk.count();
