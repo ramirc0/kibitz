@@ -1,11 +1,12 @@
 //! Writing messages: completing emotes and names, answering somebody, and sending.
 
 use gpui::{
-    Context, Div, InteractiveElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, img, px,
+    Context, Div, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    img, px,
 };
 
 use super::elements::raised;
+use super::panes::keeping_focus;
 use super::player::remember;
 use super::{App, Mode};
 use crate::room::Images;
@@ -154,16 +155,10 @@ impl App {
                 .child(div().flex_1())
                 .child(div().text_color(theme.dim).child(completion.from));
             let row = if place == picked { row.bg(theme.picked) } else { row.hover(|row| row.bg(theme.key)) };
-            row.id(("completion", place))
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(cx.listener(move |app, _, window, cx| {
-                    app.picked = place;
-                    app.complete(window, cx);
-                }))
+            keeping_focus(row.id(("completion", place))).on_click(cx.listener(move |app, _, window, cx| {
+                app.picked = place;
+                app.complete(window, cx);
+            }))
         });
         let list = raised(theme).p(px(5.0)).children(rows.collect::<Vec<_>>());
         Some(list.child(remember(&self.areas.completions)))

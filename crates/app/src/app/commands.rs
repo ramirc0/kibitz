@@ -6,7 +6,7 @@ use gpui::{ClipboardItem, Context, Entity, KeyDownEvent, SharedString, Window};
 
 use super::command_line::is_channel;
 use super::player::CARD;
-use super::{App, BRIEF, ChatPane, Mode, Page};
+use super::{App, Ask, BRIEF, ChatPane, Mode, Page};
 use crate::channel::Screen;
 use crate::keys::{Command, Order, Reading, name_of};
 use crate::layout::{Chatters, Pane};
@@ -118,6 +118,11 @@ impl App {
             }
             "Down" | "Ctrl-n" if self.has_choices(cx) => self.picked += 1,
             "Up" | "Ctrl-p" if self.has_choices(cx) => self.picked = self.picked.saturating_sub(1),
+            key @ ("Tab" | "Shift-Tab") if matches!(self.ask, Some(Ask::Filter)) => {
+                if let Some(Page::Options(options)) = &mut self.page {
+                    options.turn_filter(key == "Tab");
+                }
+            }
             "Tab" if self.mode == Mode::Writing => drop(self.complete(window, cx)),
             "Tab" if self.mode == Mode::Commanding => self.complete_command(window, cx),
             "Ctrl-s" if self.mode == Mode::Picking => self.show_picked_beside(window, cx),

@@ -21,7 +21,7 @@ pub enum Verdict {
 }
 
 /// The verdicts by their names in the file.
-const VERDICTS: [(&str, Verdict); 3] =
+pub const VERDICTS: [(&str, Verdict); 3] =
     [("highlight", Verdict::Highlight), ("mention", Verdict::Mention), ("hide", Verdict::Hide)];
 
 fn name_of(verdict: Verdict) -> &'static str {
@@ -158,11 +158,15 @@ impl Filters {
     }
 }
 
-/// The line of a rule about a chatter.
-pub fn about_chatter(verdict: Verdict, login: &str) -> String {
+/// What a rule can be about, as the file and as people say it, if a text says the rest.
+pub const SUBJECTS: [(&str, &str); 4] =
+    [("word", "Word"), ("chatter", "User"), ("badge", "Badge"), ("pattern", "Regex")];
+
+/// The line for a rule about `text`, which is one of the `SUBJECTS`.
+pub fn rule(verdict: Verdict, subject: &str, text: &str) -> String {
     let mut node = KdlNode::new(name_of(verdict));
-    node.push(KdlEntry::new("chatter"));
-    node.push(KdlEntry::new(login));
+    node.push(KdlEntry::new(subject));
+    node.push(KdlEntry::new(text));
     node.autoformat();
     node.to_string().trim().to_owned()
 }
@@ -227,7 +231,7 @@ mod tests {
         assert_eq!(Filters::read(USUAL).expect("the usual rules").0.len(), 1);
         assert_eq!(Filters::read("hide\n").expect_err("a mistake").line, 1);
         assert_eq!(Filters::read("mention name\nhide pattern \"(\"").expect_err("a mistake").line, 2);
-        let rule = about_chatter(Verdict::Hide, "some_bot");
+        let rule = rule(Verdict::Hide, "chatter", "some_bot");
         assert_eq!(Filters::read(&rule).expect("a rule").0[0].in_words(), "@some_bot");
         assert_eq!(without("mention name\nhide word a\n", 0).expect("the rest"), "hide word a\n");
     }

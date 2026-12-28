@@ -2,7 +2,7 @@
 
 use gpui::{Context, SharedString, Window};
 
-use super::{App, Ask, Mode};
+use super::{App, Ask, Mode, Page};
 use crate::keys::Command;
 use crate::settings::{self, Settings, Value};
 
@@ -72,7 +72,7 @@ impl App {
         let placeholder = match &ask {
             Ask::Setting(setting) => setting.name,
             Ask::Option => "Search",
-            Ask::Filter => "hide word \"spoiler\"",
+            Ask::Filter => "",
             Ask::Note(_) => "Note",
             Ask::Recordings => "Search",
             Ask::WebsiteToken => "Website token",
@@ -122,7 +122,12 @@ impl App {
             }
             Some(Ask::WebsiteToken) => self.use_website_token(text, cx),
             Some(Ask::Recordings) => self.search_library(text, cx),
-            Some(Ask::Filter) if !text.is_empty() => self.add_filter(text, cx),
+            Some(Ask::Filter) if !text.is_empty() => {
+                if let Some(Page::Options(options)) = &self.page {
+                    let line = options.filter_about(text);
+                    self.add_filter(&line, cx);
+                }
+            }
             Some(Ask::Note(chatter)) => {
                 let notes = &mut self.memory.now.notes;
                 if text.is_empty() {

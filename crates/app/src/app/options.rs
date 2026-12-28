@@ -7,9 +7,13 @@ use gpui::{
 
 use gpui_component::scroll::ScrollableElement;
 
-use super::elements::{capitalized, choice, face, field, heading, key, name, search_field, small_push, switch};
+use super::elements::{
+    capitalized, choice, face, field, heading, key, name, search_field, small_push, switch, typed_text,
+};
+use super::panes::keeping_focus;
 use super::player::{Area, share_along, slider};
 use super::{App, Ask, Page};
+use crate::filter::{SUBJECTS, VERDICTS, rule};
 use crate::hint;
 use crate::icons::{Icon, icon};
 use crate::keys::{Command, GROUPS};
@@ -69,6 +73,8 @@ pub struct Options {
     wanted: String,
     scroll: gpui::ScrollHandle,
     new_keys: Option<NewKeys>,
+    /// What the next filter does, and the place of what it is about.
+    new_filter: (usize, usize),
 }
 
 /// Keys that the viewer presses for a command.
@@ -124,6 +130,21 @@ impl Options {
     /// Whether every key belongs to a command that gets new ones.
     pub fn takes_keys(&self) -> bool {
         self.new_keys.is_some()
+    }
+
+    /// The line for a filter about `text`, with what the viewer chose beside it.
+    pub fn filter_about(&self, text: &str) -> String {
+        rule(VERDICTS[self.new_filter.0].1, SUBJECTS[self.new_filter.1].0, text)
+    }
+
+    /// Goes to the next thing that the new filter can do, or can be about.
+    pub fn turn_filter(&mut self, is_about: bool) {
+        let (verdict, subject) = &mut self.new_filter;
+        if is_about {
+            *subject = (*subject + 1) % SUBJECTS.len();
+        } else {
+            *verdict = (*verdict + 1) % VERDICTS.len();
+        }
     }
 
     /// Whether the page has a line for what is asked.
@@ -371,6 +392,31 @@ impl App {
             self.say(format!("Not saved: {error:#}"), cx);
         }
         self.follow_settings(window, cx);
+    }
+
+    /// The new filter: what it does, what it is about, and the text.
+    fn filter_line(&self, options: &Options, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let (verdict, subject) = options.new_filter;
+        let choices = |names: Vec<SharedString>, chosen: usize, choose: fn(&mut Options, usize)| {
+            let choices = names.into_iter().enumerate().map(|(place, name)| {
+                let choice = choice(name.clone(), place == chosen, theme).id(name);
+                keeping_focus(choice).on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some(Page::Options(options)) = &mut app.page {
+                        choose(options, place);
+                    }
+                    cx.notify();
+                }))
+            });
+            div().flex().flex_none().gap(px(4.0)).children(choices.collect::<Vec<_>>())
+        };
+        let verdicts = VERDICTS.iter().map(|(name, _)| capitalized(name)).collect();
+        let subjects = SUBJECTS.iter().map(|(_, name)| (*name).into()).collect();
+        let verdicts = choices(verdicts, verdict, |options, place| options.new_filter.0 = place);
+        let subjects = choices(subjects, subject, |options, place| options.new_filter.1 = place);
+        let text = field(theme).flex_1().min_w(px(160.0)).border_color(theme.current);
+        let text = text.child(typed_text(self.input(), theme.size, theme.line_height));
+        let line = div().flex().flex_wrap().items_center().gap(px(14.0)).child(verdicts).child(subjects).child(text);
+        self.left_by_a_click(line, cx)
     }
 
     /// The keys of a command, or those that the viewer presses for it.
@@ -680,12 +726,11 @@ impl App {
                     cx.stop_propagation();
                     app.delete_filter(place, window, cx);
                 }));
-                let count = div().text_color(theme.dim).child(count.to_string());
+                let count = format!("{count} {}", if count == 1 { "match" } else { "matches" });
+                let count = div().text_color(theme.dim).child(count);
                 (title, div().flex().items_center().gap(px(14.0)).child(count).child(delete))
             }
-            Row::AddFilter if matches!(self.ask, Some(Ask::Filter)) => {
-                (field(theme).child(self.text(theme, cx)), div())
-            }
+            Row::AddFilter if matches!(self.ask, Some(Ask::Filter)) => (self.filter_line(options, theme, cx), div()),
             Row::AddFilter => {
                 let title = div().flex().items_center().gap(px(8.0)).text_color(theme.dim);
                 (title.child(icon(Icon::Add, px(15.0))).child("Add filter"), key("o", theme))
@@ -779,7 +824,9 @@ impl App {
                     } else {
                         words.push(choice.clone())
                     }
-                    button(choice, is_chosen, Value::Words(words))
+                    let is_channel = !matches!(setting.kind, Kind::Words(known) if known.contains(&choice.as_ref()));
+                    let shown = if is_channel { self.display_name(&choice) } else { choice };
+                    button(shown, is_chosen, Value::Words(words))
                 });
                 let row = row.children(choices.collect::<Vec<_>>());
                 if self.asks_for(setting) {
@@ -832,6 +879,9 @@ impl App {
             Kind::Text(_) if self.asks_for(setting) => row.child(field(theme).child(self.text(theme, cx).w(px(220.0)))),
             Kind::Text(_) => {
                 let text = Some(settings.text(setting)).filter(|text| !text.is_empty());
+                let is_word =
+                    settings.chosen(setting).is_none() && !text.as_ref().is_some_and(|text| text.contains('/'));
+                let text = if is_word { text.map(|text| capitalized(&text)) } else { text };
                 row.min_w_0().child(field(theme).truncate().child(text.unwrap_or_else(|| "None".into())))
             }
         }

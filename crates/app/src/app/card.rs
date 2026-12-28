@@ -9,7 +9,7 @@ use super::elements::{action, heading, key, raised, tips};
 use super::{App, Ask, Page};
 use crate::badges::is_shown;
 use crate::chat::{Line, Person};
-use crate::filter::{Verdict, about_chatter};
+use crate::filter::{Verdict, rule};
 use crate::icons::{Icon, icon};
 use crate::keys::Command;
 use crate::room::{Images, time_of_day};
@@ -79,7 +79,7 @@ impl App {
                 let verdict = if key == "h" { Verdict::Highlight } else { Verdict::Hide };
                 let rules = self.setup.filters.about(&login, verdict);
                 if rules.is_empty() {
-                    self.add_filter(&about_chatter(verdict, &login), cx);
+                    self.add_filter(&rule(verdict, "chatter", &login), cx);
                 }
                 // From the last one, because each place counts from the first.
                 for place in rules.into_iter().rev() {

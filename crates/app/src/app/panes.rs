@@ -382,6 +382,14 @@ impl Render for App {
     }
 }
 
+/// A part that can be clicked while something is typed elsewhere.
+pub(super) fn keeping_focus(part: Stateful<Div>) -> Stateful<Div> {
+    part.cursor_pointer().on_mouse_down(MouseButton::Left, |_, window, cx| {
+        window.prevent_default();
+        cx.stop_propagation();
+    })
+}
+
 /// A part that does something when it is clicked.
 pub(super) fn button(id: impl Into<ElementId>, part: Div, does: Command, cx: &mut Context<App>) -> Stateful<Div> {
     part.id(id)

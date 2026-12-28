@@ -1,7 +1,7 @@
 //! Boxes with a list: channels to go to, commands, the keys that can follow, and all keys.
 
 use gpui::{
-    Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, Stateful,
+    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, black, div, px, relative,
 };
 
@@ -9,7 +9,7 @@ use super::command_line::matching_commands;
 use super::elements::{
     capitalized, face, fact, heading, key, name, over_window, raised, tip, tips, typed_text, viewers,
 };
-use super::panes::screen;
+use super::panes::{keeping_focus, screen};
 use super::{App, Mode};
 use crate::icons::{Icon, icon};
 use crate::info::{Info, duration};
@@ -181,22 +181,16 @@ impl App {
             let row = line("").rounded(theme.radius).child(name).children(value);
             let row = row.children(keys.map(|keys| key(keys, theme)));
             let row = if place == picked { row.bg(theme.picked) } else { row.hover(|row| row.bg(theme.key)) };
-            row.id(("command", place))
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(cx.listener(move |app, _, window, cx| match &does {
-                    Some(command) => {
-                        app.enter(Mode::Normal, window, cx);
-                        app.do_now(command.clone(), window, cx);
-                    }
-                    None => {
-                        app.picked = place;
-                        app.complete_command(window, cx);
-                    }
-                }))
+            keeping_focus(row.id(("command", place))).on_click(cx.listener(move |app, _, window, cx| match &does {
+                Some(command) => {
+                    app.enter(Mode::Normal, window, cx);
+                    app.do_now(command.clone(), window, cx);
+                }
+                None => {
+                    app.picked = place;
+                    app.complete_command(window, cx);
+                }
+            }))
         });
         let rows = div().p(px(6.0)).children(rows.collect::<Vec<_>>());
         let typed = typed_text(self.input(), theme.size, theme.line_height);

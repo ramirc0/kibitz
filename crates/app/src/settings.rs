@@ -170,7 +170,7 @@ pages! {
         "Playback" {
             QUALITY = setting("video.quality", "Quality", Kind::Choice("best", &["best", "1080p", "720p", "480p"]));
             WARM = setting("video.preload", "Preloaded channels", Kind::Amount(5.0, "", [0.0, 8.0, 1.0]));
-            SHARPEN_AFTER = setting("video.quality-delay", "Full quality delay", Kind::Amount(300.0, "ms", [0.0, 2000.0, 100.0]));
+            SHARPEN_AFTER = advanced("video.quality-delay", "Full quality delay", Kind::Amount(300.0, "ms", [0.0, 2000.0, 100.0]));
             LOW_LATENCY = setting("video.low-latency", "Low latency", Kind::Switch(false));
             DELAY = advanced("video.delay", "Buffer", Kind::Amount(12.0, "s", [4.0, 30.0, 1.0]));
             REWIND = setting("video.rewind", "Rewind buffer", Kind::Amount(30.0, "min", [0.0, 120.0, 10.0]));
