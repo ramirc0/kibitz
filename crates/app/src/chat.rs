@@ -23,7 +23,7 @@ use crate::account::{self, Code};
 use crate::badges::{self, Badges};
 use crate::emoji;
 use crate::filter::Verdict;
-use crate::info::{Info, about};
+use crate::info::{Info, about, usual_length};
 use crate::live;
 
 /// Time between two questions about what is on.
@@ -187,6 +187,8 @@ pub struct Person {
 pub enum Event {
     /// Somebody wrote in a channel.
     Message(String, Line),
+    /// How many seconds a stream of a channel usually takes.
+    UsualLength(String, f64),
     /// What was written in a channel before the viewer came.
     Past(String, Vec<Line>),
     /// A moderator removed one message of a channel.
@@ -289,6 +291,18 @@ impl Chat {
         self.channels.lock().unwrap_or_else(PoisonError::into_inner).push(channel.to_owned());
         let (http, channel, sender) = (self.http.clone(), channel.to_owned(), self.sender.clone());
         self.runtime.spawn(async move { ask(&http, &[channel], &sender).await });
+    }
+
+    /// Asks Twitch how long the streams of a channel usually are.
+    pub fn ask_for_usual_length(&self, channel: &str) {
+        let (http, channel, sender) = (self.http.clone(), channel.to_owned(), self.sender.clone());
+        self.runtime.spawn(async move {
+            match usual_length(&http, &channel).await {
+                Ok(Some(seconds)) => drop(sender.unbounded_send(Event::UsualLength(channel, seconds))),
+                Ok(None) => {}
+                Err(error) => log::info!("how long {channel} streams: {error:#}"),
+            }
+        });
     }
 
     /// Leaves a channel.

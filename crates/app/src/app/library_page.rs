@@ -332,12 +332,15 @@ impl App {
                 .child(div().w(px(72.0)).text_right().child(duration(saved.seconds)))
                 .child(div().w(px(72.0)).text_right().child(size(saved.size)));
             let categories: Vec<&str> = about.categories.iter().map(SharedString::as_ref).collect();
+            let outlook = self.desk.outlook(&saved.name, saved.seconds).filter(|_| saved.is_running);
+            let outlook = outlook.map(|outlook| div().text_color(look.recording).child(outlook));
             let second = format!("{}  {}", categories.join(", "), about.title);
             let row = div()
                 .id(("recording", place))
                 .px_3()
                 .py_1()
                 .child(first)
+                .children(outlook)
                 .child(div().truncate().text_color(look.dim).child(second))
                 .on_click(cx.listener(move |app, event: &gpui::ClickEvent, window, cx| {
                     if let Some(Page::Recordings(page)) = &mut app.page {

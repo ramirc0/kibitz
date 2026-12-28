@@ -1,4 +1,4 @@
-//! Keeps the computer awake while it records on mains power.
+//! Keeps the computer awake while it records on mains power, and the screen on while a picture plays.
 
 use std::process::{Child, Command, Stdio};
 
@@ -8,17 +8,24 @@ pub struct Awake(Child);
 impl Awake {
     /// Asks the system to stay awake. Nothing happens on battery power, or where the system has no such tool.
     pub fn stay() -> Option<Self> {
-        if !has_mains() {
-            return None;
-        }
+        has_mains().then(|| Self::ask(&["-i", "-s"], "sleep:idle", "A recording runs")).flatten()
+    }
+
+    /// Asks the system to leave the screen on. Nothing happens where the system has no such tool.
+    pub fn show() -> Option<Self> {
+        Self::ask(&["-d"], "idle", "A picture plays")
+    }
+
+    /// Runs the tool of the system. macOS wants `flags`, and Linux wants to know `what` must not happen.
+    fn ask(flags: &[&str], what: &str, why: &str) -> Option<Self> {
         let mut command = if cfg!(target_os = "macos") {
             let mut command = Command::new("caffeinate");
-            command.args(["-i", "-s", "-w", &std::process::id().to_string()]);
+            command.args(flags).args(["-w", &std::process::id().to_string()]);
             command
         } else {
             let mut command = Command::new("systemd-inhibit");
             // It ends with this process, because its input does.
-            command.args(["--what=sleep:idle", "--mode=block", "--why=A recording runs", "cat"]);
+            command.args([&format!("--what={what}"), "--mode=block", &format!("--why={why}"), "cat"]);
             command
         };
         let child = command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();

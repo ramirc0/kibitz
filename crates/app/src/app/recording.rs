@@ -6,10 +6,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
+use chrono::{DateTime, Utc};
 use gpui::{Context, SharedString};
 use recorder::{Library, Outcome, Room, Saved};
 
-use super::{App, Page, rules};
+use super::{App, Page, Tab, rules};
 use crate::alerts::Alert;
 use crate::autostart::start_with_computer;
 use crate::awake::Awake;
@@ -28,6 +29,9 @@ const LOOK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Time between two looks at how much room is left.
 const ROOM_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Time without a refresh of the display after which nobody can see the window.
+const HIDDEN_AFTER: Duration = Duration::from_secs(3);
 
 /// Milliseconds of a stream that Twitch still has when a recording starts.
 const HEAD_START: i64 = 30_000;
@@ -48,6 +52,8 @@ pub struct Desk {
     /// Whether the viewer was told that the room ends soon.
     has_warned: bool,
     awake: Option<Awake>,
+    /// Leaves the screen on.
+    showing: Option<Awake>,
 }
 
 struct Running {
@@ -56,6 +62,21 @@ struct Running {
     state: State,
     /// What the channel said last about its stream.
     about: Option<(SharedString, SharedString)>,
+    /// When the stream began.
+    since: Option<DateTime<Utc>>,
+    /// Seconds that a stream of this channel usually takes.
+    usual_length: Option<f64>,
+    /// Whether the viewer knows by now that it may not fit.
+    is_judged: bool,
+}
+
+impl Running {
+    /// Bytes that it probably still takes. Nobody knows for a stream that is longer than usual.
+    fn likely_rest(&self) -> Option<f64> {
+        let passed = (Utc::now() - self.since?).as_seconds_f64();
+        let rest = Some(self.usual_length? - passed).filter(|rest| *rest > 0.0)?;
+        Some(rest * self.recorder.progress().rate)
+    }
 }
 
 impl Desk {
@@ -71,6 +92,7 @@ impl Desk {
             looked_at_room: now,
             has_warned: false,
             awake: None,
+            showing: None,
         }
     }
 
@@ -110,12 +132,49 @@ impl Desk {
         if info.since.is_none() {
             self.stopped.retain(|name| name != channel);
         } else if let Some(running) = self.running.get_mut(channel) {
+            running.since = info.since;
             let about = Some((info.title.clone(), info.category.clone()));
             if running.about != about {
                 running.about = about;
                 running.recorder.note_about(info.clone());
             }
         }
+    }
+}
+
+impl Desk {
+    /// Notes how many seconds a stream of a channel usually takes.
+    pub fn note_usual_length(&mut self, channel: &str, seconds: f64) {
+        if let Some(running) = self.running.get_mut(channel) {
+            running.usual_length = Some(seconds);
+        }
+    }
+
+    /// What a running recording takes that has `seconds` so far.
+    pub fn outlook(&self, name: &str, seconds: f64) -> Option<String> {
+        let running = self.running.get(name)?;
+        let rate = running.recorder.progress().rate;
+        let per_hour = format!("{:.1} GB per hour", rate * 3600.0 / 1e9);
+        Some(match running.likely_rest() {
+            Some(rest) => format!("{per_hour}, likely {:.1} GB in all", (seconds * rate + rest) / 1e9),
+            None => per_hour,
+        })
+    }
+
+    /// Recordings that have just turned out not to fit: their names, what all of them still take, and what is left.
+    fn newly_too_large(&mut self) -> Option<(String, f64, f64)> {
+        let left = self.room?.left as f64;
+        let rest: f64 = self.running.values().filter_map(Running::likely_rest).sum();
+        let is_new =
+            |running: &Running| running.state == State::Running && !running.is_judged && running.usual_length.is_some();
+        let new = self.running.iter_mut().filter(|(_, running)| is_new(running));
+        let names: Vec<String> = new
+            .map(|(name, running)| {
+                running.is_judged = true;
+                name.clone()
+            })
+            .collect();
+        (!names.is_empty() && rest > left).then(|| (names.join(", "), rest, left))
     }
 }
 
@@ -186,7 +245,10 @@ impl App {
             Some(_) => {}
             None => self.chat.join(name),
         }
-        self.desk.running.insert(name.to_owned(), Running { recorder, state: State::Waiting, about: None });
+        let running =
+            Running { recorder, state: State::Waiting, about: None, since: None, usual_length: None, is_judged: false };
+        self.desk.running.insert(name.to_owned(), running);
+        self.chat.ask_for_usual_length(name);
         if let Some(info) = info {
             self.desk.note_about(name, &info);
         }
@@ -272,6 +334,13 @@ impl App {
             (true, None) => self.desk.awake = Awake::stay(),
             _ => {}
         }
+        let is_seen = self.refresh.last.elapsed() < HIDDEN_AFTER;
+        let plays = is_seen && self.tabs.get(self.watched()).is_some_and(is_playing);
+        match (plays, &self.desk.showing) {
+            (false, Some(_)) => self.desk.showing = None,
+            (true, None) => self.desk.showing = Awake::show(),
+            _ => {}
+        }
         let shows_library = matches!(self.page, Some(Page::Recordings(_)));
         if now - self.desk.looked_at_room >= ROOM_INTERVAL && (shows_library || !self.desk.running.is_empty()) {
             self.desk.looked_at_room = now;
@@ -302,6 +371,15 @@ impl App {
 
     fn warn_about_room(&mut self, cx: &mut Context<Self>) {
         let deletes = self.setup.settings.text(&WHEN_FULL) != "stop";
+        if let Some((names, rest, left)) = self.desk.newly_too_large().filter(|_| !deletes) {
+            let title = format!("The recording of {names} will probably not fit");
+            let text = format!(
+                "What runs still takes about {:.0} GB, and there is room for {:.0} GB. Delete a recording, or raise the limit.",
+                rest / 1e9,
+                left / 1e9
+            );
+            self.tell(Alert { title, text, channel: None }, cx);
+        }
         let Some(left) = self.seconds_left().filter(|_| !deletes && !self.desk.running.is_empty()) else { return };
         if left > self.setup.settings.amount(&WARN) * 60.0 {
             self.desk.has_warned = false;
@@ -388,6 +466,11 @@ impl App {
         })
         .detach();
     }
+}
+
+/// Whether the picture of a tab moves.
+fn is_playing(tab: &Tab) -> bool {
+    tab.screen.as_ref().is_some_and(|screen| !screen.is_paused())
 }
 
 /// Says what an MP4 lacks.

@@ -25,9 +25,7 @@ pub struct Info {
 pub async fn about(http: &reqwest::Client, channels: &[String]) -> Result<Vec<(String, Info)>> {
     let query = "query($logins: [String!]) { users(logins: $logins) { login displayName \
                  stream { title viewersCount createdAt game { displayName } } } }";
-    let body = json!({ "query": query, "variables": { "logins": channels } });
-    let answer = http.post("https://gql.twitch.tv/gql").header("Client-ID", WEB_CLIENT_ID).json(&body).send().await?;
-    let answer: Value = answer.error_for_status()?.json().await?;
+    let answer = ask(http, query, json!({ "logins": channels })).await?;
     let users = answer["data"]["users"].as_array().context("Twitch says nothing about these channels")?;
     let text = |value: &Value| SharedString::from(value.as_str().unwrap_or_default().to_owned());
     Ok(users
@@ -44,6 +42,28 @@ pub async fn about(http: &reqwest::Client, channels: &[String]) -> Result<Vec<(S
             Some((user["login"].as_str()?.to_owned(), info))
         })
         .collect())
+}
+
+/// Seconds that a stream of this channel usually takes. Nothing if the channel does not keep its streams.
+pub async fn usual_length(http: &reqwest::Client, channel: &str) -> Result<Option<f64>> {
+    let query = "query($login: String!) { user(login: $login) { \
+                 videos(first: 11, type: ARCHIVE, sort: TIME) { edges { node { lengthSeconds status } } } } }";
+    let answer = ask(http, query, json!({ "login": channel })).await?;
+    let videos = answer["data"]["user"]["videos"]["edges"].as_array().context("Twitch says nothing about streams")?;
+    let whole = videos.iter().map(|video| &video["node"]).filter(|video| video["status"] == "RECORDED");
+    Ok(median(whole.filter_map(|video| video["lengthSeconds"].as_f64()).collect()))
+}
+
+fn median(mut numbers: Vec<f64>) -> Option<f64> {
+    numbers.sort_by(f64::total_cmp);
+    numbers.get(numbers.len() / 2).copied()
+}
+
+/// Asks Twitch what its website asks, signed out.
+async fn ask(http: &reqwest::Client, query: &str, variables: Value) -> Result<Value> {
+    let body = json!({ "query": query, "variables": variables });
+    let answer = http.post("https://gql.twitch.tv/gql").header("Client-ID", WEB_CLIENT_ID).json(&body).send().await?;
+    Ok(answer.error_for_status()?.json().await?)
 }
 
 /// A number in a few characters, such as 36K.
@@ -70,6 +90,7 @@ mod tests {
 
     #[test]
     fn numbers_and_times_are_short() {
+        assert_eq!((median(vec![]), median(vec![5.0, 90.0, 6.0])), (None, Some(6.0)));
         assert_eq!(short(987), "987");
         assert_eq!(short(5_430), "5.4K");
         assert_eq!(short(35_987), "35K");

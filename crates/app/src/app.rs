@@ -863,6 +863,10 @@ impl App {
                     self.hear_info(&channel, info, cx);
                     continue;
                 }
+                Event::UsualLength(channel, seconds) => {
+                    self.desk.note_usual_length(&channel, seconds);
+                    continue;
+                }
                 Event::Image(url, image) => {
                     cx.global_mut::<Images>().0.insert(url, image);
                     let rooms = [&self.everyone, &self.mentions];
