@@ -5,7 +5,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use rustix::fs::{FallocateFlags, fallocate, statvfs};
+use rustix::fs::statvfs;
 use rustix::io::Errno;
 
 /// The disk that a path is on. It tells an unplugged disk from the empty folder that stays behind.
@@ -48,7 +48,7 @@ pub fn book(file: &File, wanted: u64, step: u64) -> io::Result<Booked> {
     let mut booked = 0;
     while booked < wanted {
         let size = step.min(wanted - booked);
-        match fallocate(file, FallocateFlags::KEEP_SIZE, booked, size) {
+        match book_step(file, booked, size) {
             Ok(()) => booked += size,
             Err(Errno::INTR) => {}
             Err(Errno::NOSPC | Errno::DQUOT) => break,
@@ -57,4 +57,29 @@ pub fn book(file: &File, wanted: u64, step: u64) -> io::Result<Booked> {
         }
     }
     Ok(Booked::Bytes(booked))
+}
+
+/// Books `size` bytes behind the first `booked` ones. The length of the file stays the same.
+#[cfg(target_os = "linux")]
+fn book_step(file: &File, booked: u64, size: u64) -> rustix::io::Result<()> {
+    rustix::fs::fallocate(file, rustix::fs::FallocateFlags::KEEP_SIZE, booked, size)
+}
+
+/// Books `size` bytes behind everything that the file has booked. The length of the file stays the same.
+#[cfg(target_os = "macos")]
+fn book_step(file: &File, _: u64, size: u64) -> rustix::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let mut request = libc::fstore_t {
+        fst_flags: libc::F_ALLOCATEALL,
+        fst_posmode: libc::F_PEOFPOSMODE,
+        fst_offset: 0,
+        fst_length: size as libc::off_t,
+        fst_bytesalloc: 0,
+    };
+    // SAFETY: the file is open, and the request outlives the call.
+    match unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PREALLOCATE, &mut request) } {
+        -1 => Err(Errno::from_io_error(&io::Error::last_os_error()).unwrap_or(Errno::IO)),
+        _ => Ok(()),
+    }
 }
