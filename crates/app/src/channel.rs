@@ -15,7 +15,7 @@ use crate::info::duration;
 use crate::moment::{Clock, Moment};
 use crate::picture::Picture;
 use crate::playback::{Playback, Punctuality};
-use crate::segment::{Arrived, Segment, Shelf};
+use crate::segment::{Arrived, Segment, Shelf, Trouble};
 use crate::source::{Quality, Source};
 
 /// Seconds between the newest segment and the picture. Copies without ads come in pieces of ten seconds.
@@ -104,10 +104,7 @@ pub struct Stream {
 impl Stream {
     /// The moment that is `delay` seconds behind the newest one, or the end of a recording.
     pub fn live(&self, delay: f64) -> Option<Moment> {
-        if let Some(end) = self.warm.saved_until() {
-            return Some(end);
-        }
-        self.warm.clock(delay).map(|clock| clock.due(Instant::now()))
+        self.warm.live(delay)
     }
 
     /// The oldest segment in warm quality.
@@ -321,7 +318,9 @@ impl Screen {
 
     /// Goes back by `seconds`, or ahead if they are negative, as far as memory reaches.
     pub fn go_back(&mut self, seconds: f64) {
-        self.go_to(self.clock.due(Instant::now()) + -seconds);
+        // Without new segments, the clock runs past the last picture.
+        let shown = self.stream.live(self.delay).map_or(self.moment(), |live| live.min(self.moment()));
+        self.go_to(shown + -seconds);
     }
 
     /// Goes to a moment, or to the closest one in memory.
@@ -361,6 +360,12 @@ impl Screen {
     /// Seconds behind the newest picture that could show.
     pub fn behind(&self) -> f64 {
         self.stream.live(self.delay).map_or(0.0, |live| live - self.moment())
+    }
+
+    /// What keeps the stream from going on as usual.
+    pub fn trouble(&self) -> Option<Trouble> {
+        let full = self.full.as_ref().and_then(|full| full.shelf.trouble());
+        full.or_else(|| self.stream.warm.trouble())
     }
 
     /// The moment that shows.

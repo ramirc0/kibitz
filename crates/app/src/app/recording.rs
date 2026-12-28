@@ -207,7 +207,10 @@ impl App {
             return;
         }
         match self.start_to_record(name, cx) {
-            Ok(()) => self.say(format!("{name} is live and recorded"), cx),
+            Ok(()) => {
+                let title = format!("{} is recorded", info.name);
+                self.tell(Alert { title, text: info.title.to_string(), channel: Some(name.to_owned().into()) }, cx);
+            }
             Err(error) => {
                 self.desk.stopped.push(name.to_owned());
                 let title = format!("{name} is not recorded");

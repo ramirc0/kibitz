@@ -18,9 +18,13 @@ use crate::info::duration;
 use crate::keys::Command;
 use crate::look::Look;
 use crate::moment::Moment;
+use crate::segment::Trouble;
 
 /// How long the controls stay after the mouse has moved.
 const CONTROLS: Duration = Duration::from_millis(2500);
+
+/// How long a picture may be missing before the viewer is told why.
+const PATIENCE: Duration = Duration::from_secs(4);
 
 /// The width of the second picture, as a share of the large one.
 const SECOND: f32 = 0.28;
@@ -101,6 +105,20 @@ fn slider(share: f32, area: &Area, look: &Look) -> Div {
         .child(remember(area))
 }
 
+/// A note over the picture: a few words, and what follows from them.
+fn trouble_note((title, text): &(String, String), look: &Look) -> Div {
+    let note = div()
+        .max_w_full()
+        .px_3()
+        .py_1()
+        .bg(look.over)
+        .text_color(look.over_text)
+        .text_size(look.size)
+        .child(div().font(look.name_font.clone()).child(title.clone()))
+        .child(div().text_color(look.over_dim).child(text.clone()));
+    div().absolute().left_2().right_2().top_2().flex().justify_center().child(note)
+}
+
 impl App {
     /// Whether the controls show.
     pub(super) fn shows_controls(&self) -> bool {
@@ -129,7 +147,46 @@ impl App {
         if self.shows_stats {
             parts.push(self.stats(look).into_any_element());
         }
+        parts.extend(self.trouble.as_ref().map(|trouble| trouble_note(trouble, look).into_any_element()));
         parts
+    }
+
+    /// Why there is no new picture, or a worse one, and what the viewer can do.
+    pub(super) fn find_trouble(&self) -> Option<(String, String)> {
+        let tab = self.tabs.get(self.watched())?;
+        let is_offline = tab.info.as_ref().is_some_and(|info| info.since.is_none());
+        let back = self.key_of(&Command::Back);
+        let others = self.key_of(&Command::PickChannel);
+        let Some(screen) = &tab.screen else {
+            let (title, text) = if is_offline {
+                (format!("{} is offline", tab.name), format!("The picture comes by itself. {others} goes elsewhere."))
+            } else {
+                (format!("Waiting for {}", tab.name), "The app tries again by itself.".to_owned())
+            };
+            return (is_offline || self.since.elapsed() > PATIENCE).then_some((title, text));
+        };
+        let saved = format!("{back} goes back in what is saved.");
+        let (title, text) = match screen.trouble()? {
+            Trouble::Lost(since) if !is_offline => {
+                let lost = since.elapsed();
+                if lost < PATIENCE {
+                    return None;
+                }
+                let title = format!("No connection for {}", duration(lost.as_secs_f64()));
+                (title, format!("The app tries again by itself. {saved}"))
+            }
+            // Twitch refuses the last requests of a stream that ends.
+            Trouble::Over | Trouble::Lost(_) => {
+                ("The stream is over".to_owned(), format!("{saved} {others} goes elsewhere."))
+            }
+            Trouble::SmallCopy => {
+                ("Ad break".to_owned(), "This copy has no ad, but fewer pixels. The better one comes back.".to_owned())
+            }
+            Trouble::NoCopy => {
+                ("Ad break".to_owned(), "Every copy has the ad. The picture goes on after it.".to_owned())
+            }
+        };
+        Some((title, text))
     }
 
     fn button(

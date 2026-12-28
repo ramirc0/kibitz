@@ -241,6 +241,19 @@ impl Past {
     }
 }
 
+/// What keeps a stream from going on as usual.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// There is an ad break. The copy without the ad has fewer pixels.
+    SmallCopy,
+    /// There is an ad break, and every copy has the ad.
+    NoCopy,
+    /// There is no connection since then.
+    Lost(Instant),
+    /// The stream is over.
+    Over,
+}
+
 /// Keeps the segments of one quality: the newest in memory, and the older ones on disk.
 pub struct Shelf {
     segments: Mutex<VecDeque<Arc<Segment>>>,
@@ -252,6 +265,7 @@ pub struct Shelf {
     past: Mutex<Option<Past>>,
     /// Whether everything that was there when it began to load has arrived.
     has_begun: AtomicBool,
+    trouble: Mutex<Option<Trouble>>,
     /// The channel and quality, for the log.
     pub name: String,
 }
@@ -266,6 +280,7 @@ impl Shelf {
             kept,
             past: Mutex::new(past.map(Past::Rolling)),
             has_begun: AtomicBool::new(false),
+            trouble: Mutex::default(),
             name,
         }
     }
@@ -366,6 +381,24 @@ impl Shelf {
             .map(|newest| Clock::new(arrived, newest.end() + -delay))
     }
 
+    /// The moment that is `delay` seconds behind the newest one, or the end if nothing follows.
+    pub fn live(&self, delay: f64) -> Option<Moment> {
+        if let Some(end) = self.saved_until() {
+            return Some(end);
+        }
+        Some(self.clock(delay)?.due(Instant::now()).min(self.newest()?))
+    }
+
+    /// What keeps the stream from going on as usual.
+    pub fn trouble(&self) -> Option<Trouble> {
+        *self.trouble.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes what keeps the stream from going on as usual, or that nothing does.
+    pub fn note_trouble(&self, trouble: Option<Trouble>) {
+        *self.trouble.lock().unwrap_or_else(PoisonError::into_inner) = trouble;
+    }
+
     /// The segment that holds `moment`, or else the first one after it. Waits up to `patience` for it to arrive.
     pub fn at(&self, moment: Moment, patience: Duration) -> Option<Arc<Segment>> {
         if self.segments().front().is_none_or(|oldest| oldest.start > moment)
@@ -392,5 +425,21 @@ impl Drop for Shelf {
         // Deleting many files takes a moment, and the window may be waiting.
         let past = self.past.lock().unwrap_or_else(PoisonError::into_inner).take();
         thread::spawn(move || drop(past));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_live_ends_with_the_last_segment() {
+        let shelf = Shelf::new(60.0, None, String::new());
+        let video = Track { parameters: codec::Parameters::new(), packets: Vec::new() };
+        shelf.put(Segment { start: Moment(0), duration: 2.0, video, audio: None, bytes: Vec::new() });
+        shelf.begin();
+        // The segment arrived just now, so the clock is past its end already.
+        assert_eq!(shelf.live(-5.0), Some(Moment(2_000_000)));
+        assert!(shelf.live(1.0) < Some(Moment(1_900_000)));
     }
 }

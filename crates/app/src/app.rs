@@ -273,6 +273,8 @@ pub struct App {
     desktop: Desktop,
     /// The last alerts, the newest one at the end.
     alerts: Vec<Alert>,
+    /// Why there is no new picture, in a few words and at length.
+    trouble: Option<(String, String)>,
     /// What channels said last about their streams, open or not.
     known: HashMap<String, Info>,
     /// Whether the window has the focus.
@@ -368,6 +370,7 @@ impl App {
             desk: Desk::new(),
             desktop: Desktop::new(start.requests),
             alerts: Vec::new(),
+            trouble: None,
             known: HashMap::new(),
             is_active: false,
             has_window: false,
@@ -705,6 +708,11 @@ impl App {
                     app.move_chat(cx);
                     app.move_saved_chat(cx);
                     app.look_after_recordings(cx);
+                    let trouble = app.find_trouble();
+                    if trouble != app.trouble {
+                        app.trouble = trouble;
+                        cx.notify();
+                    }
                 };
                 if app.update(cx, hear).is_err() {
                     return;
@@ -952,7 +960,8 @@ impl App {
             if index == watched {
                 let sharp = tab.screen.as_ref().is_some_and(Screen::is_sharp);
                 self.measurements.show(picture.as_ref(), sharp, now);
-                if picture.is_some() {
+                // The picture of the last channel stays until the next one is there, unless none will come.
+                if picture.is_some() || tab.screen.is_none() {
                     self.last.clone_from(&picture);
                 }
             }
@@ -986,9 +995,6 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let text = input.read(cx).value();
-        if matches!(event, InputEvent::Change) {
-            log::debug!("text {text:?} in {:?}", self.mode);
-        }
         match (event, self.mode) {
             // The viewer clicked on the line for messages.
             (InputEvent::Focus, Mode::Normal) => self.enter(Mode::Writing, window, cx),

@@ -12,14 +12,17 @@ use player::hls::{self, MediaPlaylist, Variant};
 use reqwest::blocking::Client;
 
 use crate::moment::Moment;
-use crate::segment::{Segment, Shelf};
+use crate::segment::{Segment, Shelf, Trouble};
 use crate::source::Quality;
 
 /// Seconds between two looks at a playlist. Twitch adds a segment every two seconds.
 const PLAYLIST_INTERVAL: f64 = 1.0;
 
-/// Failed requests in a row after which a stream counts as over.
+/// Refused requests in a row after which a stream counts as over.
 const PATIENCE: u32 = 5;
+
+/// Height of the copies without ads that Twitch gives to small players.
+const SMALL_COPY: u32 = 360;
 
 /// Seconds by which two segments may overlap, because dates are rounded and ad breaks shift them.
 const OVERLAP: f64 = 0.25;
@@ -80,7 +83,7 @@ impl Session {
         let player = if account.is_some() { "site" } else { "embed" };
         let token = access::live_access_token(&client, &device, channel, player, account.as_slice())?;
         let url = access::live_master_url(channel, &parameters, &token);
-        let answer = client.get(&url).send()?;
+        let answer = client.get(&url).send().map_err(reqwest::Error::without_url)?;
         if !answer.status().is_success() {
             bail!("Twitch answered {}", answer.status());
         }
@@ -135,18 +138,25 @@ struct Feed<'a> {
 
 impl Feed<'_> {
     fn run(mut self) -> Result<()> {
-        let mut failures = 0;
+        let mut refusals = 0;
+        let mut lost = None;
         while !self.ended.load(Ordering::Relaxed) {
             let started = Instant::now();
             match self.catch_up() {
-                Ok(true) => return Ok(()),
+                Ok(true) => {
+                    self.shelf.note_trouble(Some(Trouble::Over));
+                    return Ok(());
+                }
                 Ok(false) => {
-                    failures = 0;
+                    (refusals, lost) = (0, None);
+                    self.shelf.note_trouble(self.ad_trouble());
                     self.shelf.begin();
                 }
-                Err(error) if failures == PATIENCE => return Err(error),
+                Err(error) if refusals == PATIENCE => return Err(error),
                 Err(error) => {
-                    failures += 1;
+                    // Without a connection, the stream may well go on.
+                    refusals += u32::from(!is_unreachable(&error));
+                    self.shelf.note_trouble(Some(Trouble::Lost(*lost.get_or_insert(started))));
                     log::info!("{} in {}: {error:#}", self.session.channel, self.variant.name);
                 }
             }
@@ -181,17 +191,29 @@ impl Feed<'_> {
 
     /// The playlist as it is now, without ads.
     fn playlist(&mut self) -> Result<MediaPlaylist> {
-        let text = self.session.client.get(&self.variant.url).send()?.error_for_status()?.text()?;
+        let text = String::from_utf8(self.fetch(&self.variant.url)?)?;
         let before = self.blocker.status.clone();
         let text = self.blocker.process(&self.session.client, text);
         self.note_ads(&before);
         let mut playlist = hls::parse_media(&text, &self.variant.url);
         if self.blocker.status.using_archive {
             let (folder, _) = playlist.segments.last().and_then(|last| last.url.rsplit_once('/')).context("no copy")?;
-            let archive = self.session.client.get(format!("{folder}/index-dvr.m3u8")).send()?;
-            date_archive(&mut playlist, &archive.error_for_status()?.text()?);
+            let archive = self.fetch(&format!("{folder}/index-dvr.m3u8"))?;
+            date_archive(&mut playlist, &String::from_utf8(archive)?);
         }
         Ok(playlist)
+    }
+
+    /// What the viewer has to know about an ad break.
+    fn ad_trouble(&self) -> Option<Trouble> {
+        let AdStatus { showing_ad, backup_player_type, using_archive, .. } = &self.blocker.status;
+        let is_large = self.variant.resolution.is_some_and(|(_, height)| height > SMALL_COPY);
+        match backup_player_type.as_deref() {
+            _ if !showing_ad || *using_archive => None,
+            None => Some(Trouble::NoCopy),
+            Some("autoplay" | "picture-by-picture") if is_large => Some(Trouble::SmallCopy),
+            Some(_) => None,
+        }
     }
 
     /// Logs how late a segment came, and how long its playlist and the segment itself took to load.
@@ -226,8 +248,15 @@ impl Feed<'_> {
     }
 
     fn fetch(&self, url: &str) -> Result<Vec<u8>> {
-        Ok(self.session.client.get(url).send()?.error_for_status()?.bytes()?.to_vec())
+        let answer = self.session.client.get(url).send().and_then(|answer| answer.error_for_status()?.bytes());
+        // The addresses are signed, so they stay out of the log.
+        Ok(answer.map_err(reqwest::Error::without_url)?.to_vec())
     }
+}
+
+/// Whether a request got no answer at all.
+fn is_unreachable(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<reqwest::Error>().is_some_and(|error| error.status().is_none())
 }
 
 /// Gives the segments of an ad-free copy their dates back, which the ad blocker takes away.
@@ -309,6 +338,14 @@ mod tests {
         let mut copy = hls::parse_media(copy, "https://example.com/");
         date_archive(&mut copy, &archive);
         new_segments(&copy, Some(Moment(0))).iter().map(|(start, _)| start.0 / 1_000_000).collect()
+    }
+
+    #[test]
+    fn a_missing_connection_is_no_refusal() {
+        // Nothing listens on this port.
+        let error = access::http_client().get("http://127.0.0.1:9/").send().expect_err("no answer");
+        assert!(is_unreachable(&error.into()));
+        assert!(!is_unreachable(&anyhow::anyhow!("no copy")));
     }
 
     #[test]

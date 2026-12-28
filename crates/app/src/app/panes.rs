@@ -482,7 +482,9 @@ impl App {
                     _ if screen.is_saved() => screen.place().unwrap_or_default(),
                     (true, _) => format!("paused, {} behind live", duration(behind)),
                     (false, true) => format!("{} behind live", duration(behind)),
-                    (false, false) => "live".to_owned(),
+                    (false, false) => {
+                        self.trouble.as_ref().map_or("live".to_owned(), |(title, _)| title.to_lowercase())
+                    }
                 };
                 let quality = if screen.is_sharp() { "full" } else { "360p" };
                 line = line
