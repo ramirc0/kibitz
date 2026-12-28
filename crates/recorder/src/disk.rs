@@ -19,6 +19,11 @@ pub fn device_of(path: &Path) -> io::Result<u64> {
 pub fn free_space(folder: &Path) -> io::Result<u64> {
     #[cfg(target_os = "linux")]
     rustix::fs::syncfs(File::open(folder)?)?;
+    free_space_lately(folder)
+}
+
+/// Bytes that are free on the disk of `folder`, as the system last counted them. That can be 30 seconds ago.
+pub fn free_space_lately(folder: &Path) -> io::Result<u64> {
     let disk = statvfs(folder)?;
     Ok(disk.f_bavail * disk.f_frsize)
 }
