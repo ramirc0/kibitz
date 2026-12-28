@@ -123,7 +123,7 @@ impl App {
             }
             None => match self.setup.settings.chosen_amount(&CHAT_WIDTH) {
                 Some(width) if matches!(place.pane, Pane::Chat(_)) && place.width.is_some() => {
-                    let width = Some(Length::Pixels(width as f32));
+                    let width = Some(Length::Pixels(width));
                     sized(div(), &Place { width, ..place.clone() }, around, is_first)
                 }
                 _ => sized(div(), place, around, is_first),

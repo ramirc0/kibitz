@@ -51,15 +51,18 @@ impl App {
             ("f", "familiar", "The keys of Twitch and Chatterino."),
         ];
         let key_sets = key_sets.map(|(key, set, about)| {
-            choice(set.into(), key.into(), settings.text(&KEY_SET) == set)
-                .child(name(set))
-                .child(about)
-                .on_click(cx.listener(move |app, _, window, cx| drop(app.press_on_first_page(key, window, cx))))
+            choice(set.into(), key.into(), settings.text(&KEY_SET) == set).child(name(set)).child(about).on_click(
+                cx.listener(move |app, _, window, cx| {
+                    app.press_on_first_page(key, window, cx);
+                }),
+            )
         });
         let past = choice("past".into(), "r".into(), settings.is_on(&HISTORY))
             .child(name(if settings.is_on(&HISTORY) { "yes" } else { "no" }))
             .child(div().flex_1().min_w_0().child(HISTORY.about))
-            .on_click(cx.listener(|app, _, window, cx| drop(app.press_on_first_page("r", window, cx))));
+            .on_click(cx.listener(|app, _, window, cx| {
+                app.press_on_first_page("r", window, cx);
+            }));
 
         let title = div().text_size(look.size * 1.4).font(look.name_font.clone()).child("How do you want to watch?");
         let page = self
