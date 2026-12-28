@@ -11,6 +11,7 @@ mod recording;
 mod rewind;
 
 pub use added::Added;
+pub use disk::free_space_lately;
 pub use library::{Library, Playing, Room, Rules, Saved, WhenFull};
 pub use recording::{Outcome, Recording};
 pub use rewind::{Piece, Rewind};

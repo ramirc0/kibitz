@@ -11,6 +11,7 @@ use crate::settings::{
     ALERT_GAME, ALERT_LIVE, ALWAYS, CHAT_OPACITY, CHAT_WIDTH, EMOTE_SIZE, Kind, LOOK, NIGHT_LOOK, PAGES, ROW_GAP,
     SMALL_LAYOUT, Setting, TALL_LAYOUT, TEXT_SIZE, VERY_WIDE_LAYOUT, Value, WIDE_LAYOUT,
 };
+use crate::setup::log_path;
 
 /// The width below which the names of the pages go above the options.
 const NARROW: f32 = 800.0;
@@ -39,6 +40,7 @@ enum Row {
     WebsiteToken,
     /// A file or folder of the viewer, with its name.
     File(&'static str, &'static str),
+    Log,
     WriteExamples,
 }
 
@@ -57,6 +59,7 @@ impl Options {
                 Row::File("Filters", "filters.kdl"),
                 Row::File("Layouts", "layouts"),
                 Row::File("Looks", "looks"),
+                Row::Log,
                 Row::WriteExamples,
             ],
             _ => Vec::new(),
@@ -163,6 +166,7 @@ impl App {
             Some(Row::Account) => self.sign_in_or_out(window, cx),
             Some(Row::WebsiteToken) => self.ask(Ask::WebsiteToken, "", window, cx),
             Some(Row::File(_, name)) => cx.reveal_path(&self.setup.folder.join(name)),
+            Some(Row::Log) => cx.reveal_path(&log_path()),
             Some(Row::WriteExamples) => {
                 let note = match self.setup.write_examples() {
                     Ok(()) => format!("They are in {}", self.setup.folder.display()),
@@ -332,6 +336,7 @@ impl App {
                 None,
             ),
             Row::File(name, file) => (name.into(), self.setup.folder.join(file).display().to_string().into(), None),
+            Row::Log => ("Log".into(), log_path().display().to_string().into(), None),
             Row::WriteExamples => (
                 "Put the layouts, looks and rules that ship there".into(),
                 "To change them. What is there already stays.".into(),

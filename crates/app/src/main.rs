@@ -18,6 +18,7 @@ mod instance;
 mod keys;
 mod layout;
 mod live;
+mod log_file;
 mod look;
 mod measure;
 mod media;
@@ -49,13 +50,14 @@ use gpui::{
     WindowOptions,
 };
 
-use app::{App, Start};
+use app::{App, Start, rules};
 use chat::{Event, Line};
 use icons::Icons;
 use instance::{Instance, Request};
+use log_file::Log;
 use memory::Memory;
 use room::Images;
-use setup::{Setup, config_folder, state_folder};
+use setup::{Setup, config_folder, log_path, state_folder};
 
 /// A Twitch client that changes channels as fast as an editor changes buffers.
 #[derive(Parser)]
@@ -104,7 +106,7 @@ impl Arguments {
 }
 
 fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,app=info")).init();
+    let log = Log::start();
     ffmpeg_next::init()?;
     let arguments = Arguments::parse();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -123,6 +125,12 @@ fn main() -> Result<()> {
         }
     };
     let setup = Setup::open(&config_folder(), script::fallback_fonts())?;
+    if !arguments.is_measurement() {
+        if let Err(error) = log.save_to(log_path(), rules(&setup.settings).floor) {
+            log::warn!("the log is not saved: {error}");
+        }
+        log::info!("version {} starts", env!("CARGO_PKG_VERSION"));
+    }
     let application = gpui_platform::application().with_assets(Icons).with_quit_mode(QuitMode::Explicit);
     application.run(move |cx| {
         gpui_component::init(cx);

@@ -22,7 +22,19 @@ pub fn free_space(folder: &Path) -> io::Result<u64> {
     free_space_lately(folder)
 }
 
-/// Bytes that are free on the disk of `folder`, as the system last counted them. That can be 30 seconds ago.
+/// Bytes that are free on the disk of `folder`, as the system last counted them. On Btrfs, that can be 30 seconds ago.
+///
+/// # Errors
+///
+/// Fails if the folder is missing or its disk cannot be asked.
+///
+/// # Examples
+///
+/// ```
+/// let free = recorder::free_space_lately(&std::env::temp_dir())?;
+/// println!("{free} bytes are free");
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub fn free_space_lately(folder: &Path) -> io::Result<u64> {
     let disk = statvfs(folder)?;
     Ok(disk.f_bavail * disk.f_frsize)

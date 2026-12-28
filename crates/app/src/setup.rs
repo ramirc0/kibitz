@@ -56,6 +56,12 @@ pub fn state_folder() -> PathBuf {
     system_folder("XDG_STATE_HOME", usual)
 }
 
+/// The file for the log.
+pub fn log_path() -> PathBuf {
+    let usual = if cfg!(target_os = "macos") { "Library/Logs" } else { ".local/state" };
+    system_folder("XDG_STATE_HOME", usual).join("app.log")
+}
+
 /// The folder for the files of the viewer.
 pub fn config_folder() -> PathBuf {
     system_folder("XDG_CONFIG_HOME", ".config")

@@ -1069,7 +1069,7 @@ fn show_until(room: &Entity<Room>, until: Option<i64>, cx: &mut Context<App>) {
 }
 
 /// How much room recordings may take, as the settings say.
-fn rules(settings: &settings::Settings) -> Rules {
+pub fn rules(settings: &settings::Settings) -> Rules {
     let gigabytes = |setting| (settings.amount(setting) * 1e9) as u64;
     let when_full = match settings.text(&WHEN_FULL).as_ref() {
         "delete the oldest" => WhenFull::DeleteOldest,
