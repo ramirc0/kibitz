@@ -3,7 +3,6 @@
 use gpui::{Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px, relative};
 
 use super::elements::{face, field, heading, key, name, switch, typed_text, viewers};
-use super::panes::button;
 use super::{App, Mode};
 use crate::icons::{Icon, icon};
 use crate::keys::Command;
@@ -82,7 +81,7 @@ impl App {
         let entry = |id, sign: Icon, text: &'static str, does: Command, cx: &mut Context<Self>| {
             let entry = div().flex().items_center().gap(px(8.0)).px(px(14.0)).py(px(6.0)).rounded(theme.radius);
             let entry = entry.bg(theme.key).child(icon(sign, px(16.0))).child(text);
-            button(id, entry, does, cx).hover(|entry| entry.bg(theme.edge))
+            self.button(id, entry, does, cx).hover(|entry| entry.bg(theme.edge))
         };
         let is_signed_in = self.account.is_some();
         let sign_in = (!is_signed_in).then(|| {

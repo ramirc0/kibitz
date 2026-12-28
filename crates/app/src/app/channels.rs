@@ -8,7 +8,7 @@ use gpui::{
 
 use super::elements::{card, chip, dot, face, fact, heading, name, push, quiet_key, ringed_face, small, viewers};
 use super::labels::{Target, clickable};
-use super::panes::{button, screen};
+use super::panes::screen;
 use super::{App, Tab};
 use crate::chat::Piece;
 use crate::emoji;
@@ -188,8 +188,7 @@ impl App {
             })
             .collect();
         let signs_in = self.account.is_none().then(|| {
-            div()
-                .id("sign-in-from-list")
+            let sign_in = div()
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -197,27 +196,23 @@ impl App {
                 .px(px(12.0))
                 .py(px(2.0))
                 .text_color(theme.dim)
-                .cursor_pointer()
-                .hover(|hint| hint.text_color(theme.text))
                 .child(icon(Icon::SignIn, px(14.0)))
                 .child("Sign in")
-                .child(quiet_key(self.key_of(&Command::SignIn), theme))
-                .on_click(cx.listener(|app, _, window, cx| app.do_now(Command::SignIn, window, cx)))
+                .child(quiet_key(self.key_of(&Command::SignIn), theme));
+            self.button("sign-in-from-list", sign_in, Command::SignIn, cx).hover(|row| row.text_color(theme.text))
         });
         let more = div()
-            .id("more-channels")
             .flex()
             .items_center()
             .gap(px(6.0))
             .px(px(12.0))
             .py(px(6.0))
             .text_color(theme.faint)
-            .cursor_pointer()
-            .hover(|more| more.text_color(theme.text))
             .child(icon(Icon::Add, px(14.0)))
             .child("Open")
-            .child(quiet_key(self.key_of(&Command::PickChannel), theme))
-            .on_click(cx.listener(|app, _, window, cx| app.do_now(Command::PickChannel, window, cx)));
+            .child(quiet_key(self.key_of(&Command::PickChannel), theme));
+        let more =
+            self.button("more-channels", more, Command::PickChannel, cx).hover(|more| more.text_color(theme.text));
         div()
             .id("channels")
             .size_full()
@@ -228,6 +223,11 @@ impl App {
             .child(title("Open", Some(self.tabs.len())))
             .children(open)
             .child(more)
+            .child(title("Live now", self.account.is_some().then_some(count)))
+            .children(signs_in)
+            .children(follows)
+    }
+
     /// The faces of the open channels, for a narrow window.
     pub(super) fn channel_faces(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let row = || div().relative().flex_none().w_full().h(px(44.0)).flex().items_center().justify_center();
@@ -244,11 +244,6 @@ impl App {
         let more =
             row().text_color(theme.dim).child(self.icon_button(Icon::Add, px(18.0), Command::PickChannel, theme, cx));
         div().id("channel-faces").size_full().overflow_y_scroll().py(px(4.0)).children(faces).child(more)
-    }
-
-            .child(title("Live now", self.account.is_some().then_some(count)))
-            .children(signs_in)
-            .children(follows)
     }
 
     /// A channel with its face, its name, what it does and how many watch.
@@ -556,10 +551,9 @@ impl App {
         let is_recorded = self.desk.records(&tab.name);
         let has_alert = self.setup.settings.words(&ALERT_LIVE).contains(&tab.name);
         let mut pressable = |part: Div, does: Command| {
-            let part = part.relative().child(clickable(&self.areas.clickable, Target::Command(does.clone())));
             let hint = hint::with_key(does.does(), self.key_of(&does));
             let id = SharedString::from(format!("header {}", does.name()));
-            button(id, part, does, cx).hover(|part| part.bg(theme.edge)).tooltip(hint)
+            self.button(id, part, does, cx).hover(|part| part.bg(theme.edge)).tooltip(hint)
         };
         let record = match is_recorded {
             true => push(Icon::Stop, Some("Stop"), theme).text_color(theme.recording).border_color(theme.recording),

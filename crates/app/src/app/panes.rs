@@ -303,6 +303,22 @@ impl App {
         }))
     }
 
+    /// A part that does something when it is clicked, or when its label is typed.
+    pub(super) fn button(
+        &self,
+        id: impl Into<ElementId>,
+        part: Div,
+        does: Command,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        part.relative()
+            .child(clickable(&self.areas.clickable, Target::Command(does.clone())))
+            .id(id)
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |app, _, window, cx| app.do_now(does.clone(), window, cx)))
+    }
+
     /// An icon that does something when it is clicked. What that is shows when the mouse rests on it.
     pub(super) fn icon_button(
         &self,
@@ -312,10 +328,10 @@ impl App {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let part = div().relative().flex().flex_none().items_center().justify_center().rounded(theme.radius);
-        let part = part.child(clickable(&self.areas.clickable, Target::Command(does.clone()))).child(icon(sign, size));
+        let part = div().flex().flex_none().items_center().justify_center().rounded(theme.radius);
+        let part = part.child(icon(sign, size));
         let hint = hint::with_key(does.does(), self.key_of(&does));
-        button(SharedString::from(does.name()), part, does, cx).tooltip(hint)
+        self.button(SharedString::from(does.name()), part, does, cx).tooltip(hint)
     }
 
     /// The keys for a command, or its name if it has none.
@@ -365,6 +381,7 @@ impl Render for App {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.collect_pictures();
         self.areas.clickable.borrow_mut().clear();
+        self.areas.chats.borrow_mut().clear();
         let theme = cx.global::<Theme>().clone();
         let frame = div()
             .track_focus(&self.focus)
@@ -407,12 +424,4 @@ pub(super) fn keeping_focus(part: Stateful<Div>) -> Stateful<Div> {
         window.prevent_default();
         cx.stop_propagation();
     })
-}
-
-/// A part that does something when it is clicked.
-pub(super) fn button(id: impl Into<ElementId>, part: Div, does: Command, cx: &mut Context<App>) -> Stateful<Div> {
-    part.id(id)
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |app, _, window, cx| app.do_now(does.clone(), window, cx)))
 }

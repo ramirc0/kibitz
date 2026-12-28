@@ -1,9 +1,10 @@
 //! The line at the bottom: what the keys do now, what plays, and what records.
 
-use gpui::{Context, Div, FontWeight, InteractiveElement, ParentElement, Pixels, SharedString, Styled, div, px};
+use gpui::{
+    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled, div, px,
+};
 
 use super::elements::{dot, quiet_key, typed_text};
-use super::panes::button;
 use super::{App, Mode, Page};
 use crate::icons::{Icon, icon};
 use crate::info::duration;
@@ -63,7 +64,10 @@ impl App {
             .text_color(theme.dim)
             .text_size(text_size(theme))
             .line_height(line_height(theme))
-            .child(button("mode", mode.child(name), Command::Normal, cx));
+            .child(match (self.mode, &self.page) {
+                (Mode::Normal, None) => mode.child(name).into_any_element(),
+                _ => self.button("mode", mode.child(name), Command::Normal, cx).into_any_element(),
+            });
         line = match self.mode {
             Mode::Searching => line.children(self.search_facts(theme, cx)),
             _ if self.is_searching(cx) => line.children(self.search_facts(theme, cx)),
@@ -86,7 +90,7 @@ impl App {
         if self.account.is_none() {
             let sign_in = div().flex().flex_none().items_center().gap(px(5.0)).text_color(theme.current);
             let sign_in = sign_in.child(icon(Icon::SignIn, px(14.0))).child("Sign in");
-            line = line.child(button("status-sign-in", sign_in, Command::SignIn, cx));
+            line = line.child(self.button("status-sign-in", sign_in, Command::SignIn, cx));
         }
         let pages = [(Icon::Recordings, Command::Recordings), (Icon::Settings, Command::Settings)];
         line.children(pages.map(|(sign, does)| {

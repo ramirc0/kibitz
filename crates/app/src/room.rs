@@ -63,6 +63,8 @@ pub struct Room {
     count: usize,
     /// The number of the message that keys act on. Chat stands still while there is one.
     cursor: Option<usize>,
+    /// Whether new messages wait.
+    is_held: bool,
     /// How many messages there were when chat began to stand still.
     read: usize,
     /// The number of the message at the other end, while the viewer picks several.
@@ -92,6 +94,7 @@ impl Room {
             list: ListState::new(0, ListAlignment::Bottom, px(200.0)),
             count: 0,
             cursor: None,
+            is_held: false,
             read: 0,
             anchor: None,
             left_at: None,
@@ -163,6 +166,9 @@ impl Room {
     /// Shows only messages that were sent up to `until`, in milliseconds since 1970. Returns whether that changed any.
     pub fn show_until(&mut self, until: Option<i64>) -> bool {
         self.until = until;
+        if self.is_held {
+            return false;
+        }
         let is_due = |line: &Line| until.is_none_or(|until| line.sent <= until);
         let before = self.shown;
         while self.shown > 0 && !is_due(&self.lines[self.shown - 1]) {
@@ -343,6 +349,17 @@ impl Room {
         self.anchor = None;
         self.wanted.clear();
         self.list.scroll_to_end();
+    }
+
+    /// Lets new messages wait until `release`, so that nothing on screen moves.
+    pub fn hold(&mut self) {
+        self.is_held = true;
+    }
+
+    /// Shows the messages that waited.
+    pub fn release(&mut self) {
+        self.is_held = false;
+        self.show_until(self.until);
     }
 
     /// Searches for a text. The cursor goes to the newest message with it.
@@ -776,6 +793,16 @@ mod tests {
         assert_eq!(room.text(0).expect("a text"), "nightferry: c");
         assert_eq!(room.text(-1).expect("a text"), "nightferry: b\nnightferry: c");
         assert_eq!(room.text(-9).expect("a text").lines().count(), 3);
+    }
+
+    #[test]
+    fn new_messages_wait_while_a_chat_is_held() {
+        let mut room = room(["a"].map(str::to_owned));
+        room.hold();
+        room.add(line("b".to_owned()), KEPT);
+        assert_eq!(room.end(), 1);
+        room.release();
+        assert_eq!(room.end(), 2);
     }
 
     #[gpui::test]

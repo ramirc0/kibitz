@@ -1,13 +1,13 @@
 //! What lies over the picture: controls, the rewind bar, a second picture and a chat that can be moved.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use gpui::{
-    AnyElement, Bounds, Context, CursorStyle, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString, Stateful,
+    AnyElement, Bounds, Context, CursorStyle, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, black, canvas, div, point, px, relative,
 };
 
@@ -15,7 +15,7 @@ use souvlaki::MediaControlEvent;
 
 use super::elements::{bar, dot, face, heading, key, name, raised};
 use super::labels::Clickable;
-use super::panes::{button, screen};
+use super::panes::screen;
 use super::{App, Tab};
 use crate::icons::Icon;
 use crate::info::duration;
@@ -24,6 +24,7 @@ use crate::layout::Pane;
 use crate::layout::arrangement::ASPECT;
 use crate::media::{MediaKeys, Showing};
 use crate::moment::Moment;
+use crate::room::Room;
 use crate::segment::Trouble;
 use crate::settings::{LIMIT, LOUDNESS, MEDIA_KEYS};
 use crate::theme::Theme;
@@ -57,6 +58,8 @@ pub type Area = Rc<Cell<Bounds<Pixels>>>;
 pub struct Areas {
     /// What can be clicked, for the labels.
     pub clickable: Clickable,
+    /// The chats that show, which know themselves what can be clicked in them.
+    pub chats: RefCell<Vec<Entity<Room>>>,
     pub picture: Area,
     /// The list of what the last word can become.
     pub completions: Area,
@@ -278,7 +281,7 @@ impl App {
                 .child(div().truncate().text_color(theme.over_dim).child(alert.text.clone()));
             let row = card().flex().items_center().gap(px(14.0)).px(px(16.0)).py(px(14.0));
             let row = row.border_l(px(3.0)).border_color(theme.alert).children(face).child(text);
-            return Some(button("alert", row, Command::LatestAlert, cx).into_any_element());
+            return Some(self.button("alert", row, Command::LatestAlert, cx).into_any_element());
         }
         let (channel, _) = self.recorded_lately.as_ref()?;
         let figures = self.desk.figures(channel)?;
@@ -317,7 +320,7 @@ impl App {
         let ways = ways.into_iter().map(|(id, does)| {
             let way = div().flex().items_center().gap(px(12.0)).px(px(8.0)).py(px(3.0)).rounded(theme.radius);
             let way = way.child(key(self.key_of(&does), theme)).child(does.does());
-            button(id, way, does, cx).hover(|way| way.bg(theme.picked))
+            self.button(id, way, does, cx).hover(|way| way.bg(theme.picked))
         });
         let ways = div().mt(px(12.0)).ml(px(-8.0)).children(ways.collect::<Vec<_>>());
         let ended = raised(theme).w(px(400.0)).max_w(relative(0.94)).px(px(28.0)).py(px(24.0));
@@ -390,7 +393,7 @@ impl App {
         };
         let place =
             div().flex().flex_none().items_center().gap(px(7.0)).children(is_live.then(|| dot(theme))).child(place);
-        let place = button("live", place, Command::Live, cx).hover(|place| place.text_color(theme.over_dim));
+        let place = self.button("live", place, Command::Live, cx).hover(|place| place.text_color(theme.over_dim));
         let quality =
             screen.filter(|_| !is_narrow).map(|screen| div().text_color(theme.over_dim).child(screen.quality()));
         let loud = if self.is_muted { 0.0 } else { self.volume };

@@ -6,8 +6,6 @@ use gpui::{
 };
 
 use super::elements::quiet_key;
-use super::labels::{Target, clickable};
-use super::panes::button;
 use super::{App, ChatPane, Mode, Page, Tab};
 use crate::icons::{Icon, icon};
 use crate::info::{duration, short};
@@ -25,14 +23,14 @@ struct Head {
     /// Whether the note says that the messages are not those of now.
     is_away: bool,
 }
+
+impl App {
     /// The channel that was watched before this one, or else the first one beside it.
     pub(super) fn other_tab(&self) -> Option<&Tab> {
         let others = || self.tabs.iter().enumerate().filter(|(place, _)| *place != self.current).map(|(_, tab)| tab);
         others().find(|tab| Some(&tab.name) == self.previous.as_ref()).or_else(|| others().next())
     }
 
-
-impl App {
     /// A chat and the line below it.
     pub(super) fn chat(
         &self,
@@ -166,6 +164,7 @@ impl App {
             room.lie_over(is_over, cx);
             room.know_channels(channels, cx);
         });
+        self.areas.chats.borrow_mut().push(room.clone());
         room.cached(StyleRefinement::default().size_full())
     }
 
@@ -182,7 +181,7 @@ impl App {
             .text_color(theme.on_current)
             .child(div().font(theme.code_font.clone()).text_size(px(11.5)).child(self.key_of(&Command::NewestMessage)))
             .child(format!("{newer} newer"));
-        let note = button("newer", note, Command::NewestMessage, cx);
+        let note = self.button("newer", note, Command::NewestMessage, cx);
         div().absolute().left_0().right_0().bottom(px(8.0)).flex().justify_center().child(note)
     }
 
@@ -237,12 +236,10 @@ impl App {
             _ => "Write".into(),
         };
         let line = line
-            .relative()
-            .child(clickable(&self.areas.clickable, Target::Command(does.clone())))
             .child(icon(if self.account.is_some() { Icon::Chat } else { Icon::SignIn }, px(15.0)))
             .child(div().flex_1().min_w_0().truncate().child(text))
             .child(quiet_key(self.key_of(&does), theme));
-        button("write", line, does, cx).hover(|line| line.text_color(theme.text)).into_any_element()
+        self.button("write", line, does, cx).hover(|line| line.text_color(theme.text)).into_any_element()
     }
 
     /// The box in which the viewer writes, with what it answers and what the last word can become.

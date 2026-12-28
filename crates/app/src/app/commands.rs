@@ -173,7 +173,7 @@ impl App {
     fn press_on_top(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.labels.is_some() {
             if name == "Escape" {
-                self.labels = None
+                self.hide_labels(cx)
             } else {
                 self.press_label(name, window, cx)
             }
