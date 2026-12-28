@@ -138,10 +138,11 @@ fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) -> Result<()> {
             continue;
         };
         // After an ad break, a segment can begin before the end of the last one.
-        let behind = clock.due(Instant::now()) - segment.start.max(from);
-        if next.is_some() && behind > 0.0 && queue.showing.load(Ordering::Relaxed) {
-            log::warn!("the stream stood still for {behind:.2} s");
-            clock.shift(-behind);
+        if next.is_some()
+            && queue.showing.load(Ordering::Relaxed)
+            && let Some(late) = clock.go_on_from(segment.start.max(from), Instant::now())
+        {
+            log::warn!("{} stood still, because a segment came {late:.2} s late", shelf.name);
         }
         let decoder = match &mut decoder {
             Some(decoder) => decoder,

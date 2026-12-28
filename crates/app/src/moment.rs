@@ -2,7 +2,10 @@
 
 use std::ops::{Add, Sub};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// Seconds that the picture waits after a stop, so that the next small delay does not stop it again.
+const RESERVE: f64 = 2.0;
 
 /// A moment in a stream: the date that its playlist gives, in microseconds since 1970.
 ///
@@ -29,7 +32,7 @@ impl Sub for Moment {
 /// Says which moment of a stream is due now.
 pub struct Clock(Mutex<Reading>);
 
-/// The moment that was due at some time.
+/// The moment that is due at `time`, and also before it.
 struct Reading {
     time: Instant,
     moment: Moment,
@@ -49,13 +52,25 @@ impl Clock {
     /// The moment that is due at `time`.
     pub fn due(&self, time: Instant) -> Moment {
         let Reading { time: start, moment, is_paused } = *self.reading();
-        if is_paused {
-            moment
-        } else if time >= start {
-            moment + (time - start).as_secs_f64()
-        } else {
-            moment + -(start - time).as_secs_f64()
+        if is_paused { moment } else { moment + time.saturating_duration_since(start).as_secs_f64() }
+    }
+
+    /// Goes on with what begins at `moment` and is here at `now`.
+    ///
+    /// If that was due before, it says how many seconds ago. The clock then stands still for a while, as a reserve.
+    pub fn go_on_from(&self, moment: Moment, now: Instant) -> Option<f64> {
+        let late = self.due(now) - moment;
+        if late <= 0.0 {
+            return None;
         }
+        *self.reading() = Reading { time: now + Duration::from_secs_f64(RESERVE), moment, is_paused: false };
+        Some(late)
+    }
+
+    /// Whether the clock is paused, or waits after a stop.
+    pub fn stands_still(&self, now: Instant) -> bool {
+        let reading = self.reading();
+        reading.is_paused || now < reading.time
     }
 
     /// Moves the clock ahead by `seconds`, or back if they are negative.
@@ -79,8 +94,6 @@ impl Clock {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     #[test]
@@ -90,6 +103,20 @@ mod tests {
         assert_eq!(clock.due(now + Duration::from_millis(500)), Moment(1_500_000));
         clock.shift(-0.25);
         assert_eq!(clock.due(now), Moment(750_000));
+    }
+
+    #[test]
+    fn after_a_stop_there_is_time_for_the_next_delay() {
+        let now = Instant::now();
+        let after = |milliseconds| now + Duration::from_millis(milliseconds);
+        let clock = Clock::new(now, Moment(0));
+        assert_eq!(clock.go_on_from(Moment(2_000_000), after(1_000)), None);
+        assert_eq!(clock.go_on_from(Moment(2_000_000), after(5_000)), Some(3.0));
+        assert_eq!(clock.due(after(6_000)), Moment(2_000_000));
+        assert!(clock.stands_still(after(6_000)));
+        // The next segment comes after 3.5 s and not after 2 s.
+        assert_eq!(clock.go_on_from(Moment(4_000_000), after(8_500)), None);
+        assert_eq!(clock.due(after(9_000)), Moment(4_000_000));
     }
 
     #[test]

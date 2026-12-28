@@ -110,7 +110,7 @@ impl Sound {
                     let delay = times.playback.duration_since(&times.callback).unwrap_or_default();
                     let clock = lock(&shared.playing).as_ref().map(|(_, clock)| clock.clone());
                     let (pairs, _) = out.as_chunks_mut::<2>();
-                    match clock.filter(|clock| !clock.is_paused()) {
+                    match clock.filter(|clock| !clock.stands_still(Instant::now())) {
                         Some(clock) => {
                             lock(&shared.waiting).fill(pairs, clock.due(Instant::now() + delay), f64::from(rate));
                         }
