@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
-use gpui::{AppContext, AsyncApp, Keystroke, WindowHandle, WindowOptions};
+use gpui::{AnyWindowHandle, AppContext, AsyncApp, Keystroke, WindowHandle, WindowOptions};
 
 use app::App;
 
@@ -43,7 +43,7 @@ fn main() -> Result<()> {
     let arguments = Arguments::parse();
     gpui_platform::application().run(move |cx| {
         let window = cx.open_window(WindowOptions::default(), move |window, cx| {
-            let app = cx.new(|cx| App::new(&arguments.channels, arguments.wall, cx));
+            let app = cx.new(|cx| App::new(&arguments.channels, arguments.wall, window, cx));
             App::follow_the_display(app.clone(), window);
             app
         });
@@ -72,8 +72,10 @@ async fn measure(window: WindowHandle<App>, seconds: f64, hops: u32, cx: &mut As
     // Every channel needs its first segments.
     pause(8.0).await;
     let next = Keystroke::parse("l")?;
+    // A typed handle would hold on to the app while the key reaches it.
+    let keyboard = AnyWindowHandle::from(window);
     for hop in 0..hops {
-        window.update(cx, |_, window, cx| window.dispatch_keystroke(next.clone(), cx))?;
+        keyboard.update(cx, |_, window, cx| window.dispatch_keystroke(next.clone(), cx))?;
         // Long enough for the best quality, but not in step with the segments.
         pause(1.9 + f64::from(hop % 7) * 0.13).await;
     }

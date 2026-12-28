@@ -54,7 +54,9 @@ impl Refresh {
 
 impl App {
     /// Opens these channels and watches the first one.
-    pub fn new(names: &[String], wall: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(names: &[String], wall: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         let tabs = names.iter().map(|name| Tab { channel: Channel::open(name), screen: None }).collect();
         Self {
             tabs,
@@ -63,7 +65,7 @@ impl App {
             last: None,
             wall,
             refresh: Refresh { last: Instant::now(), seconds: 1.0 / 60.0 },
-            focus: cx.focus_handle(),
+            focus,
             measurements: Measurements::default(),
         }
     }
