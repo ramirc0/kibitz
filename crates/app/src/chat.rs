@@ -97,12 +97,16 @@ pub enum Event {
 /// Emotes by the word that stands for them.
 type Emotes = HashMap<String, Emote>;
 
+/// The addresses of images that were asked for and are still on hand.
+type Asked = Arc<Mutex<HashSet<SharedString>>>;
+
 /// The connection to Twitch's chat, and to what Twitch says about channels.
 pub struct Chat {
     client: ChatClient,
     channels: Arc<Mutex<Vec<String>>>,
     http: reqwest::Client,
     sender: UnboundedSender<Event>,
+    asked: Asked,
     /// Runs the connection. It ends with this struct.
     runtime: Runtime,
 }
@@ -114,19 +118,20 @@ impl Chat {
         let (client, arriving) = ChatClient::start(runtime.handle(), None);
         let (sender, receiver) = mpsc::unbounded();
         let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
+        let asked = Asked::default();
         runtime.spawn(
             Reader {
                 http: http.clone(),
                 sender: sender.clone(),
                 everywhere: Emotes::new(),
                 here: HashMap::new(),
-                asked: HashSet::new(),
+                asked: asked.clone(),
             }
             .run(arriving),
         );
         let channels = Arc::new(Mutex::new(Vec::new()));
         runtime.spawn(ask_again(http.clone(), channels.clone(), sender.clone()));
-        Ok((Self { client, channels, http, sender, runtime }, receiver))
+        Ok((Self { client, channels, http, sender, asked, runtime }, receiver))
     }
 
     /// Joins one more channel.
@@ -141,6 +146,11 @@ impl Chat {
     pub fn leave(&self, channel: &str) {
         self.client.part(channel);
         self.channels.lock().unwrap_or_else(PoisonError::into_inner).retain(|joined| joined != channel);
+    }
+
+    /// Forgets that the image at `url` was here, so the next message with it fetches it again.
+    pub fn forget(&self, url: &SharedString) {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner).remove(url);
     }
 }
 
@@ -172,8 +182,7 @@ struct Reader {
     everywhere: Emotes,
     /// Emotes of single channels.
     here: HashMap<String, Emotes>,
-    /// Images that were asked for.
-    asked: HashSet<SharedString>,
+    asked: Asked,
 }
 
 impl Reader {
@@ -227,7 +236,7 @@ impl Reader {
     fn fetch_images(&mut self, pieces: &[Piece]) {
         for piece in pieces {
             let Piece::Emote { url, .. } = piece else { continue };
-            if !self.asked.insert(url.clone()) {
+            if !self.asked.lock().unwrap_or_else(PoisonError::into_inner).insert(url.clone()) {
                 continue;
             }
             let (http, url, sender) = (self.http.clone(), url.clone(), self.sender.clone());

@@ -37,6 +37,8 @@ const CHAT_INTERVAL: Duration = Duration::from_millis(50);
 /// Messages per second that a channel may add to the chat of all channels.
 const SHARE: u32 = 2;
 
+/// How often emotes without a message are dropped.
+const TIDY_INTERVAL: Duration = Duration::from_secs(60);
 /// How long a note stays, and how long names show after changing channels.
 const BRIEF: Duration = Duration::from_millis(2500);
 
@@ -168,6 +170,7 @@ impl App {
         let (chat, events) = Chat::open()?;
         Self::follow_chat(events, cx);
         Self::follow_files(setup.changes()?, window, cx);
+        Self::tidy_emotes(window, cx);
         let library = start.recordings.map(|folder| Library::open(&folder, Rules::default())).transpose()?;
         let volume = 0.5;
         let sound = Sound::open(if start.is_muted { 0.0 } else { volume });
@@ -294,6 +297,33 @@ impl App {
             }
         })
         .detach();
+    }
+
+    /// Drops the emotes that no message has any more, again and again.
+    fn tidy_emotes(window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |app, cx| {
+            loop {
+                cx.background_executor().timer(TIDY_INTERVAL).await;
+                if app.update_in(cx, |app, window, cx| app.drop_unused_emotes(window, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn drop_unused_emotes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut images = std::mem::take(cx.global_mut::<Images>());
+        let rooms = self.tabs.iter().map(|tab| &tab.room).chain([&self.everyone, &self.mentions]);
+        let unused = images.take_unused(rooms.map(|room| room.read(cx)));
+        cx.set_global(images);
+        for (url, image) in unused {
+            self.chat.forget(&url);
+            if let Some(decoded) = image.clone().get_render_image(window, cx) {
+                window.drop_image(decoded).ok();
+            }
+            image.remove_asset(cx);
+        }
     }
 
     /// Reads the files again when one is saved.

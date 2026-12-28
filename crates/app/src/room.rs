@@ -1,6 +1,6 @@
 //! The messages of a chat on screen, and the cursor that moves through them.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use gpui::{
@@ -14,11 +14,19 @@ use crate::look::Look;
 /// Messages that a room keeps.
 const KEPT: usize = 1000;
 
-/// The images of all emotes that were seen so far.
+/// The images of the emotes in all messages on hand, by their address.
 #[derive(Default)]
 pub struct Images(pub HashMap<SharedString, Arc<Image>>);
 
 impl Global for Images {}
+
+impl Images {
+    /// Takes out the images that none of `rooms` has a message for.
+    pub fn take_unused<'a>(&mut self, rooms: impl IntoIterator<Item = &'a Room>) -> Vec<(SharedString, Arc<Image>)> {
+        let used: HashSet<&SharedString> = rooms.into_iter().flat_map(Room::emotes).collect();
+        self.0.extract_if(|url, _| !used.contains(url)).collect()
+    }
+}
 
 /// The messages of one channel, or of several.
 pub struct Room {
@@ -61,6 +69,14 @@ impl Room {
             self.list.splice(0..1, 0);
             self.cursor = self.cursor.map(|cursor| cursor.max(self.first()));
         }
+    }
+
+    /// The addresses of the emotes in its messages.
+    fn emotes(&self) -> impl Iterator<Item = &SharedString> {
+        self.lines.iter().flat_map(|line| &line.pieces).filter_map(|piece| match piece {
+            Piece::Emote { url, .. } => Some(url),
+            Piece::Word(_) => None,
+        })
     }
 
     /// All messages so far, also those that are gone.
@@ -313,6 +329,23 @@ mod tests {
             sent: 0,
             is_deleted: false,
         }
+    }
+
+    #[test]
+    fn an_emote_goes_with_the_last_message_that_has_it() {
+        let emote = |url: &'static str| Piece::Emote { name: "wave".into(), url: url.into(), is_stacked: false };
+        let with = |url| Line { pieces: vec![emote(url)], ..line(String::new()) };
+        let image = || Arc::new(Image::from_bytes(gpui::ImageFormat::Png, Vec::new()));
+        let mut images = Images(["old", "new"].map(|url| (url.into(), image())).into());
+        let (mut first, mut second) = (Room::new(), Room::new());
+        first.add(with("old"));
+        second.add(with("new"));
+        assert!(images.take_unused([&first, &second]).is_empty());
+
+        (0..KEPT).for_each(|_| first.add(line(String::new())));
+        let unused = images.take_unused([&first, &second]);
+        assert_eq!(unused.iter().map(|(url, _)| url.as_ref()).collect::<Vec<_>>(), ["old"]);
+        assert!(images.0.contains_key("new"));
     }
 
     fn picked(room: &Room) -> &str {
