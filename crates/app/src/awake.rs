@@ -1,4 +1,4 @@
-//! Keeps the computer awake while it records on mains power, and the screen on while a picture plays.
+//! Keeps the computer awake while it records on mains power, also with its lid closed, and the screen on while a picture plays.
 
 use std::process::{Child, Command, Stdio};
 
@@ -6,9 +6,11 @@ use std::process::{Child, Command, Stdio};
 pub struct Awake(Child);
 
 impl Awake {
-    /// Asks the system to stay awake. Nothing happens on battery power, or where the system has no such tool.
+    /// Asks the system to stay awake. Nothing happens where the system has no such tool.
+    ///
+    /// Linux handles the lid apart from other reasons to sleep. A Mac sleeps with its lid closed, unless it has a screen.
     pub fn stay() -> Option<Self> {
-        has_mains().then(|| Self::ask(&["-i", "-s"], "sleep:idle", "A recording runs")).flatten()
+        Self::ask(&["-i", "-s"], "sleep:idle:handle-lid-switch", "A recording runs")
     }
 
     /// Asks the system to leave the screen on. Nothing happens where the system has no such tool.
@@ -42,7 +44,7 @@ impl Drop for Awake {
 }
 
 /// Whether the computer runs on mains power. Without a battery it does.
-fn has_mains() -> bool {
+pub fn has_mains() -> bool {
     let Ok(supplies) = std::fs::read_dir("/sys/class/power_supply") else { return true };
     let states = supplies.flatten().filter_map(|supply| std::fs::read_to_string(supply.path().join("online")).ok());
     let states: Vec<String> = states.collect();

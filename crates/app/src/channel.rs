@@ -237,6 +237,11 @@ impl Screen {
         Some(Self { stream, clock, playback, sharper: None, full: None, is_sharp: is_saved, delay })
     }
 
+    /// Notes what a recording that still runs has by now.
+    pub fn grow(&self, pieces: Vec<Piece<Moment>>) {
+        self.stream.warm.grow(pieces);
+    }
+
     /// Whether it shows a recording.
     pub fn is_saved(&self) -> bool {
         self.stream.warm.saved_until().is_some()
@@ -399,7 +404,7 @@ impl Screen {
         let rate = segment.video.packets.len() as f64 / segment.duration;
         vec![
             ("Format".to_owned(), segment.video.description()),
-            ("Pictures".to_owned(), format!("{rate:.0} per second")),
+            ("Frame rate".to_owned(), format!("{rate:.0} fps")),
             ("Bitrate".to_owned(), format!("{:.1} Mbps", bits / segment.duration / 1e6)),
         ]
     }

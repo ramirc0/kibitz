@@ -6,6 +6,7 @@ use gpui::{Keystroke, SharedString};
 use kdl::KdlValue;
 
 use crate::file::{File, Mistake};
+use crate::renamed;
 
 /// What a sequence of keys does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,8 +105,8 @@ pub enum Command {
     Stats,
     /// Shows or hides the list of keys.
     Help,
-    /// Changes to the next look.
-    NextLook,
+    /// Changes to the next theme.
+    NextTheme,
     /// Goes to the channel at this place, counted from one.
     Channel(usize),
     /// Shows the messages that mention the viewer.
@@ -150,68 +151,68 @@ pub enum Command {
 const COMMANDS: [(&str, Command, &str); 65] = [
     ("next-channel", Command::NextChannel, "Next channel"),
     ("previous-channel", Command::PreviousChannel, "Previous channel"),
-    ("last-channel", Command::LastChannel, "Last channel"),
-    ("pick-channel", Command::PickChannel, "Go to a channel"),
+    ("last-channel", Command::LastChannel, "Last used channel"),
+    ("go-to-channel", Command::PickChannel, "Go to channel"),
     ("next-mention", Command::NextMention, "Next mention"),
-    ("pin-picture", Command::PinPicture, "Pin the picture"),
-    ("picture-here", Command::PictureHere, "Picture here"),
-    ("close-channel", Command::CloseChannel, "Close"),
-    ("reopen-channel", Command::ReopenChannel, "Reopen"),
-    ("move-channel-left", Command::MoveChannelLeft, "Move tab left"),
-    ("move-channel-right", Command::MoveChannelRight, "Move tab right"),
-    ("message-down", Command::MessageDown, "Newer message"),
-    ("message-up", Command::MessageUp, "Older message"),
-    ("messages-down", Command::MessagesDown, "Half a page down"),
-    ("messages-up", Command::MessagesUp, "Half a page up"),
-    ("oldest-message", Command::OldestMessage, "Oldest message"),
-    ("newest-message", Command::NewestMessage, "Newest message"),
+    ("pin-video", Command::PinPicture, "Pin video"),
+    ("watch-here", Command::PictureHere, "Watch this channel"),
+    ("close-tab", Command::CloseChannel, "Close tab"),
+    ("reopen-tab", Command::ReopenChannel, "Reopen closed tab"),
+    ("move-tab-left", Command::MoveChannelLeft, "Move tab left"),
+    ("move-tab-right", Command::MoveChannelRight, "Move tab right"),
+    ("message-down", Command::MessageDown, "Next message"),
+    ("message-up", Command::MessageUp, "Previous message"),
+    ("half-page-down", Command::MessagesDown, "Half page down"),
+    ("half-page-up", Command::MessagesUp, "Half page up"),
+    ("first-message", Command::OldestMessage, "First message"),
+    ("latest-message", Command::NewestMessage, "Latest message"),
     ("search", Command::Search, "Search"),
     ("next-match", Command::NextMatch, "Next match"),
     ("previous-match", Command::PreviousMatch, "Previous match"),
-    ("same-chatter", Command::SameChatter, "Same chatter"),
+    ("next-by-user", Command::SameChatter, "Next message by user"),
     ("copy", Command::Copy, "Copy"),
-    ("write", Command::Write, "Write"),
+    ("write", Command::Write, "Write message"),
     ("reply", Command::Reply, "Reply"),
-    ("normal", Command::Normal, "Back to normal"),
-    ("back", Command::Back, "Back 5 s"),
-    ("ahead", Command::Ahead, "Ahead 5 s"),
-    ("back-a-minute", Command::BackAMinute, "Back 1 min"),
-    ("ahead-a-minute", Command::AheadAMinute, "Ahead 1 min"),
-    ("oldest-moment", Command::OldestMoment, "Oldest moment"),
-    ("live", Command::Live, "Live"),
-    ("mark", Command::Mark, "Mark"),
+    ("normal", Command::Normal, "Normal mode"),
+    ("rewind", Command::Back, "Rewind 5 s"),
+    ("forward", Command::Ahead, "Forward 5 s"),
+    ("rewind-minute", Command::BackAMinute, "Rewind 1 min"),
+    ("forward-minute", Command::AheadAMinute, "Forward 1 min"),
+    ("rewind-start", Command::OldestMoment, "Start of buffer"),
+    ("live", Command::Live, "Go to live"),
+    ("mark", Command::Mark, "Set mark"),
     ("go-to-mark", Command::GoToMark, "Go to mark"),
     ("clip", Command::Clip, "Clip"),
-    ("short-delay", Command::ShortDelay, "Short delay"),
-    ("second-picture", Command::SecondPicture, "Second picture"),
+    ("low-latency", Command::ShortDelay, "Low latency"),
+    ("picture-in-picture", Command::SecondPicture, "Picture-in-picture"),
     ("channel-list", Command::ChannelList, "Channel list"),
-    ("play-from-message", Command::PlayFromMessage, "Play from here"),
+    ("play-from-message", Command::PlayFromMessage, "Play from message"),
     ("pause", Command::Pause, "Pause"),
     ("mute", Command::Mute, "Mute"),
-    ("louder", Command::Louder, "Louder"),
-    ("quieter", Command::Quieter, "Quieter"),
+    ("volume-up", Command::Louder, "Volume up"),
+    ("volume-down", Command::Quieter, "Volume down"),
     ("record", Command::Record, "Record"),
     ("fullscreen", Command::Fullscreen, "Fullscreen"),
-    ("chat", Command::Chat, "Chat"),
-    ("stats", Command::Stats, "Stats"),
-    ("help", Command::Help, "All keys"),
-    ("next-look", Command::NextLook, "Next look"),
+    ("chat", Command::Chat, "Toggle chat"),
+    ("stats", Command::Stats, "Video stats"),
+    ("help", Command::Help, "Keyboard shortcuts"),
+    ("next-theme", Command::NextTheme, "Next theme"),
     ("mentions", Command::Mentions, "Mentions"),
     ("recordings", Command::Recordings, "Recordings"),
-    ("always-record", Command::AlwaysRecord, "Always record"),
-    ("alert-about", Command::AlertAbout, "Alert when live"),
+    ("auto-record", Command::AlwaysRecord, "Auto-record channel"),
+    ("notify-when-live", Command::AlertAbout, "Notify when live"),
     ("settings", Command::Settings, "Settings"),
     ("sign-in", Command::SignIn, "Sign in"),
     ("open-on-twitch", Command::OpenOnTwitch, "Open on Twitch"),
     ("open-link", Command::OpenLink, "Open link"),
-    ("latest-alert", Command::LatestAlert, "Last alert"),
-    ("pick-messages", Command::PickMessages, "Select messages"),
-    ("pick-moments", Command::PickMoments, "Select video"),
+    ("last-notification", Command::LatestAlert, "Last notification"),
+    ("select-messages", Command::PickMessages, "Select messages"),
+    ("select-clip", Command::PickMoments, "Select clip"),
     ("copy-message", Command::CopyMessage, "Copy message"),
-    ("chatter", Command::Chatter, "User card"),
-    ("labels", Command::Labels, "Labels"),
-    ("command-line", Command::ByName, "Command"),
-    ("next-chat", Command::NextChat, "Next chat"),
+    ("user-card", Command::Chatter, "User card"),
+    ("link-hints", Command::Labels, "Link hints"),
+    ("command-line", Command::ByName, "Command line"),
+    ("next-chat", Command::NextChat, "Next chat pane"),
     ("nothing", Command::Nothing, "Nothing"),
 ];
 
@@ -298,6 +299,7 @@ pub const GROUPS: [(&str, &[Command]); 4] = [
 impl Command {
     /// The command with this name, such as `record`, `layout rail` or `channel 3`.
     pub fn named(name: &str) -> Option<Self> {
+        let name = renamed::command(name);
         match name.split_once(' ') {
             Some(("layout", layout)) => return Some(Self::Layout(layout.to_owned().into())),
             Some(("channel", number)) => return number.parse().ok().map(Self::Channel),
@@ -398,8 +400,8 @@ impl Keys {
             if let Some(other) = keys.keys().find(|other| other.starts_with(&typed) || typed.starts_with(other)) {
                 return Err(file.mistake(node, format!("it collides with {:?}", other.join(" "))));
             }
-            if typed[0].starts_with(|first: char| ('1'..='9').contains(&first)) {
-                return Err(file.mistake(node, "a digit is always part of a count"));
+            if typed.len() > 1 && is_digit(&typed[0]) {
+                return Err(file.mistake(node, "a digit is a key of its own, or part of a count"));
             }
             keys.insert(typed, command);
         }
@@ -422,7 +424,7 @@ impl Keys {
 
     /// Says what the keys that were typed so far mean.
     pub fn reading(&self, typed: &[String]) -> Reading {
-        let (count, rest) = split_count(typed);
+        let (count, rest) = self.split_count(typed);
         let with_letter = self.0.iter().find(|(keys, command)| command.takes_letter() && rest.starts_with(keys));
         if let Some((keys, command)) = with_letter {
             let mut letters = rest[keys.len()..].iter().flat_map(|key| key.chars());
@@ -443,6 +445,14 @@ impl Keys {
         }
     }
 
+    /// Splits the number at the start from the keys after it. A digit with a command of its own starts no number.
+    fn split_count<'a>(&self, typed: &'a [String]) -> (Option<usize>, &'a [String]) {
+        if typed.first().is_some_and(|first| self.0.contains_key(std::slice::from_ref(first))) {
+            return (None, typed);
+        }
+        split_count(typed)
+    }
+
     /// Reads `y` with its motion. A count may stand before either of them.
     fn copied(&self, count: Option<usize>, typed: &[String]) -> Reading {
         let operator = self.0.iter().find(|(keys, command)| **command == Command::Copy && typed.starts_with(keys));
@@ -453,7 +463,7 @@ impl Keys {
         if own_keys == operator {
             return Reading::Complete(Order { command: Command::Copy, count, copies: true, letter: None });
         }
-        match self.reading(motion) {
+        match self.reading(own_keys) {
             Reading::Complete(order) if order.command.is_motion() => {
                 Reading::Complete(Order { count, copies: true, ..order })
             }
@@ -464,7 +474,7 @@ impl Keys {
 
     /// The keys that can come after those that were typed, and their commands.
     pub fn following(&self, typed: &[String]) -> Vec<(String, Command)> {
-        let (_, rest) = split_count(typed);
+        let (_, rest) = self.split_count(typed);
         let longer = self.0.iter().filter(|(keys, _)| !rest.is_empty() && keys.len() > rest.len());
         longer
             .filter(|(keys, _)| keys.starts_with(rest))
@@ -477,15 +487,21 @@ impl Keys {
         self.keys_for(wanted).next()
     }
 
-    /// All keys that lead to a command.
+    /// All keys that lead to a command, the shortest sequences first.
     pub fn keys_for(&self, wanted: &Command) -> impl Iterator<Item = String> {
-        self.0.iter().filter(move |(_, command)| *command == wanted).map(|(keys, _)| keys.join(" "))
+        let mut found: Vec<&Vec<String>> =
+            self.0.iter().filter(|(_, command)| *command == wanted).map(|(keys, _)| keys).collect();
+        found.sort_by_key(|keys| keys.len());
+        found.into_iter().map(|keys| keys.join(" "))
     }
+}
+
+fn is_digit(key: &String) -> bool {
+    key.len() == 1 && key.as_bytes()[0].is_ascii_digit()
 }
 
 /// Splits the number at the start from the keys after it.
 fn split_count(typed: &[String]) -> (Option<usize>, &[String]) {
-    let is_digit = |key: &String| key.len() == 1 && key.as_bytes()[0].is_ascii_digit();
     if typed.first().is_none_or(|key| key == "0") {
         return (None, typed);
     }
@@ -526,6 +542,12 @@ mod tests {
     }
 
     #[test]
+    fn a_command_answers_to_its_old_name() {
+        assert_eq!(Command::named("next-look"), Some(Command::NextTheme));
+        assert_eq!(Command::named("next-theme"), Some(Command::NextTheme));
+    }
+
+    #[test]
     fn sequences_wait_until_they_are_complete() {
         assert_eq!(reading("g"), Reading::Waiting);
         assert_eq!(reading("g t"), order(Command::NextChannel, None, false));
@@ -540,18 +562,41 @@ mod tests {
         assert_eq!(reading("3 g"), Reading::Waiting);
         assert_eq!(reading("3 g t"), order(Command::NextChannel, Some(3), false));
         assert_eq!(reading("1 0 j"), order(Command::MessageDown, Some(10), false));
-        assert_eq!(reading("0"), order(Command::OldestMoment, None, false));
+        assert_eq!(reading("3 0 j"), order(Command::MessageDown, Some(30), false));
+    }
+
+    #[test]
+    fn the_player_has_the_keys_of_mpv() {
+        let keys = [
+            ("9", Command::Quieter),
+            ("0", Command::Louder),
+            ("m", Command::Mute),
+            ("p", Command::Pause),
+            ("f", Command::Fullscreen),
+            ("I", Command::Stats),
+            ("Left", Command::Back),
+            ("Right", Command::Ahead),
+            ("Down", Command::BackAMinute),
+            ("Up", Command::AheadAMinute),
+            ("Home", Command::OldestMoment),
+        ];
+        for (typed, command) in keys {
+            assert_eq!(reading(typed), order(command, None, false), "{typed}");
+        }
+        assert_eq!(reading("y 9 k"), order(Command::MessageUp, Some(9), true));
+        let vim = Keys::read(include_str!("../files/keys/vim.kdl")).expect("the keys that ship");
+        assert_eq!(vim.key_for(&Command::Fullscreen).as_deref(), Some("f"));
     }
 
     #[test]
     fn a_mark_takes_a_letter() {
         let marked = |command, copies| Reading::Complete(Order { command, count: None, copies, letter: Some('a') });
-        assert_eq!(reading("m"), Reading::Waiting);
-        assert_eq!(reading("m a"), marked(Command::Mark, false));
+        assert_eq!(reading("M"), Reading::Waiting);
+        assert_eq!(reading("M a"), marked(Command::Mark, false));
         assert_eq!(reading("' a"), marked(Command::GoToMark, false));
         assert_eq!(reading("y '"), Reading::Waiting);
         assert_eq!(reading("y ' a"), marked(Command::GoToMark, true));
-        assert_eq!(reading("m Escape"), Reading::Unknown);
+        assert_eq!(reading("M Escape"), Reading::Unknown);
     }
 
     #[test]
@@ -615,8 +660,8 @@ mod tests {
     }
 
     #[test]
-    fn the_familiar_keys_can_be_read() {
-        let keys = Keys::read(include_str!("../files/keys/familiar.kdl")).expect("the keys that ship");
+    fn the_twitch_keys_can_be_read() {
+        let keys = Keys::read(include_str!("../files/keys/twitch.kdl")).expect("the keys that ship");
         assert_eq!(keys.key_for(&Command::Pause).as_deref(), Some("Space"));
         assert_eq!(keys.reading(&["Ctrl-3".to_owned()]), order(Command::Channel(3), None, false));
     }

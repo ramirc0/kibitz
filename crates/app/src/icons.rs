@@ -1,4 +1,4 @@
-//! The icons of the app. They are from Lucide, and part of the program.
+//! The icons of the app, which are part of the program. All but that of the viewers are from Lucide.
 
 use std::borrow::Cow;
 
@@ -31,13 +31,16 @@ icons! {
     Alerts "bell",
     Badges "badge-check",
     Browser "external-link",
+    Category "gamepad-2",
     Chat "message-square",
     Clip "scissors",
     Close "x",
     Copy "copy",
+    Day "calendar",
     Delete "trash",
     Filters "funnel",
     Folder "folder",
+    Forward "rotate-cw",
     Fullscreen "maximize",
     Hide "eye-off",
     Highlight "highlighter",
@@ -45,26 +48,30 @@ icons! {
     Keys "keyboard",
     Layout "layout-dashboard",
     LeaveFullscreen "minimize",
-    Look "palette",
+    Theme "palette",
     Muted "volume-x",
     NextOne "skip-forward",
     Note "pencil",
+    Offline "radio-off",
     Pause "pause",
+    PictureInPicture "picture-in-picture-2",
     Pin "pin",
     Play "play",
     Record "circle-dot",
     Recordings "film",
     Reply "reply",
     Restore "undo-2",
+    Rewind "rotate-ccw",
     Search "search",
     Settings "settings",
     SignIn "log-in",
     Sound "volume-2",
     Stats "gauge",
     Stop "circle-stop",
+    Uptime "clock",
     Video "monitor-play",
     VideoFile "file-video-camera",
-    Viewers "users",
+    Viewers "viewer",
 }
 
 /// Hands the icons to GPUI.

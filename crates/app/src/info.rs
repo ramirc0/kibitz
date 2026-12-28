@@ -15,6 +15,10 @@ pub struct Info {
     pub title: SharedString,
     /// The game, or what else it is about.
     pub category: SharedString,
+    /// Where the cover of the game comes from.
+    pub cover: Option<SharedString>,
+    /// The words that the channel describes its stream with.
+    pub tags: Vec<SharedString>,
     /// How many people watch.
     pub viewers: u64,
     /// When the stream began.
@@ -23,11 +27,19 @@ pub struct Info {
     pub face: Option<SharedString>,
 }
 
+impl Info {
+    /// Seconds since the stream began. Nothing while the channel is offline.
+    pub fn uptime(&self) -> Option<f64> {
+        self.since.map(|since| (Utc::now() - since).num_seconds() as f64)
+    }
+}
+
 /// Asks Twitch about these channels, signed out. Unknown channels are left out.
 pub async fn about(http: &reqwest::Client, channels: &[String]) -> Result<Vec<(String, Info)>> {
     let query = "query($logins: [String!]) { users(logins: $logins) { login displayName \
                  profileImageURL(width: 70) \
-                 stream { title viewersCount createdAt game { displayName } } } }";
+                 stream { title viewersCount createdAt freeformTags { name } \
+                 game { displayName boxArtURL(width: 78, height: 104) } } } }";
     let answer = ask(http, query, json!({ "logins": channels })).await?;
     let users = answer["data"]["users"].as_array().context("Twitch says nothing about these channels")?;
     let text = |value: &Value| SharedString::from(value.as_str().unwrap_or_default().to_owned());
@@ -39,6 +51,8 @@ pub async fn about(http: &reqwest::Client, channels: &[String]) -> Result<Vec<(S
                 name: text(&user["displayName"]),
                 title: text(&stream["title"]),
                 category: text(&stream["game"]["displayName"]),
+                cover: stream["game"]["boxArtURL"].as_str().map(|url| url.to_owned().into()),
+                tags: stream["freeformTags"].as_array().into_iter().flatten().map(|tag| text(&tag["name"])).collect(),
                 viewers: stream["viewersCount"].as_u64().unwrap_or(0),
                 since: stream["createdAt"].as_str().and_then(|time| time.parse().ok()),
                 face: user["profileImageURL"].as_str().map(|url| url.to_owned().into()),

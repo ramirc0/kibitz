@@ -4,8 +4,8 @@ use std::time::Instant;
 
 use gpui::{Context, SharedString, Window};
 
-use super::App;
 use super::player::CARD;
+use super::{App, Page};
 use crate::alerts::Alert;
 use crate::chat::Line;
 use crate::emoji;
@@ -66,7 +66,7 @@ impl App {
             }
             None => {
                 self.shown_alert = None;
-                self.say("No alerts", cx);
+                self.say("No notifications", cx);
             }
         }
     }
@@ -78,11 +78,14 @@ impl App {
         }
     }
 
-    /// Looks at the channels from now on that the viewer wants to hear about or to record.
+    /// Looks at the channels from now on that the viewer wants to hear about, to record or has recordings of.
     pub(super) fn look_at_channels(&self) {
         let settings = &self.setup.settings;
         let wanted = [&ALWAYS, &ALERT_LIVE, &ALERT_GAME].into_iter().flat_map(|setting| settings.words(setting));
         let mut channels: Vec<String> = wanted.map(|name| name.to_string()).collect();
+        if let Some(Page::Recordings(page)) = &self.page {
+            channels.extend(page.channels());
+        }
         channels.sort();
         channels.dedup();
         self.chat.look_at(channels);
@@ -110,7 +113,7 @@ impl App {
         if emoji::is_in(&info.title) {
             self.chat.fetch_images_of(&[Line { pieces: emoji::apart(&info.title), ..Line::default() }]);
         }
-        info.face.iter().for_each(|face| self.chat.fetch(face));
+        info.face.iter().chain(&info.cover).for_each(|image| self.chat.fetch(image));
         self.record_if_wanted(name, &info, cx);
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.name == name) {
             tab.info = Some(info.clone());
@@ -124,7 +127,7 @@ impl App {
         let is_current = self.tabs.get(self.current).is_some_and(|tab| tab.name == channel);
         let is_wanted = match self.setup.settings.text(&MENTION_ALERTS).as_ref() {
             NONE => false,
-            "the current one" => is_current,
+            "current channel" => is_current,
             _ => true,
         };
         if is_wanted && !(is_current && self.is_active) {
@@ -145,6 +148,8 @@ mod tests {
             name: "NightFerry".into(),
             title: "Maps".into(),
             category: category.to_owned().into(),
+            cover: None,
+            tags: Vec::new(),
             viewers: 1,
             since: is_live.then(chrono::Utc::now),
             face: None,

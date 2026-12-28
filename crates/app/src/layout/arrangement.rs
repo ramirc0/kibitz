@@ -19,7 +19,7 @@ const LEAST_HEIGHT: f32 = 200.0;
 /// The share of the width that a second picture takes at most, beside what is on.
 const SECOND: f32 = 0.6;
 
-/// Lengths that panes have by themselves. They come from the look.
+/// Lengths that panes have by themselves. They come from the theme.
 #[derive(Clone, Copy, Debug)]
 pub struct Measures {
     /// The height of the tabs.

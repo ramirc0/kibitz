@@ -12,6 +12,7 @@ mod decoder;
 mod emoji;
 mod file;
 mod filter;
+mod hint;
 mod icons;
 mod info;
 mod instance;
@@ -19,7 +20,6 @@ mod keys;
 mod layout;
 mod live;
 mod log_file;
-mod look;
 mod measure;
 mod media;
 mod memory;
@@ -29,6 +29,7 @@ mod picture;
 mod playback;
 mod record;
 mod recording;
+mod renamed;
 mod room;
 mod saved;
 mod script;
@@ -38,6 +39,7 @@ mod setup;
 mod sound;
 mod source;
 mod still;
+mod theme;
 mod windowless;
 
 use std::time::Duration;
@@ -68,9 +70,9 @@ struct Arguments {
     /// The layout.
     #[arg(long)]
     layout: Option<SharedString>,
-    /// The look.
+    /// The theme.
     #[arg(long)]
-    look: Option<SharedString>,
+    theme: Option<SharedString>,
     /// Start without sound.
     #[arg(long)]
     mute: bool,
@@ -167,7 +169,7 @@ async fn run(
     let start = Start {
         channels: arguments.channels.clone(),
         layout: arguments.layout.clone(),
-        look: arguments.look.clone(),
+        theme: arguments.theme.clone(),
         is_muted: arguments.mute,
         memory: Memory::open(state_folder().join("remembered.kdl")),
         requests: sender,

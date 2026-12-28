@@ -97,6 +97,10 @@ impl App {
             Some(Ask::Setting(setting)) => {
                 let value = match setting.kind {
                     _ if text.is_empty() => None,
+                    settings::Kind::Amount(..) => match setting.typed_amount(text) {
+                        Ok(amount) => Some(amount),
+                        Err(problem) => return self.say(format!("{} {problem}", setting.name), cx),
+                    },
                     settings::Kind::Words(_) => Some(Value::Words(
                         text.to_lowercase().split_whitespace().map(|word| word.to_owned().into()).collect(),
                     )),
@@ -129,7 +133,7 @@ mod tests {
     fn commands_are_found_by_their_start_first() {
         let found = matching_commands("rec");
         assert_eq!(found[0], "record");
-        assert!(found.iter().any(|name| name == "always-record"));
+        assert!(found.iter().any(|name| name == "auto-record"));
         assert!(matching_commands("video.d").iter().any(|name| name == "video.delay"));
     }
 

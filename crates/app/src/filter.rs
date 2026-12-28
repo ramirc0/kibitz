@@ -24,6 +24,10 @@ pub enum Verdict {
 const VERDICTS: [(&str, Verdict); 3] =
     [("highlight", Verdict::Highlight), ("mention", Verdict::Mention), ("hide", Verdict::Hide)];
 
+fn name_of(verdict: Verdict) -> &'static str {
+    VERDICTS.iter().find(|(_, known)| *known == verdict).map_or("", |(name, _)| name)
+}
+
 /// Which messages a rule is about.
 #[derive(Clone, Debug)]
 enum Subject {
@@ -89,7 +93,7 @@ impl Filter {
 
     /// What it does to messages, in one word.
     pub fn verdict(&self) -> &'static str {
-        VERDICTS.iter().find(|(_, verdict)| *verdict == self.verdict).map_or("", |(name, _)| name)
+        name_of(self.verdict)
     }
 
     /// What it is about, in a few words.
@@ -143,9 +147,20 @@ impl Filters {
     }
 }
 
+impl Filters {
+    /// The places of the rules that give all messages of a chatter this verdict.
+    pub fn about(&self, login: &str, verdict: Verdict) -> Vec<usize> {
+        let is_about = |rule: &Filter| {
+            let is_theirs = matches!(&rule.subject, Subject::Chatter(chatter) if *chatter == login.to_lowercase());
+            is_theirs && rule.verdict == verdict && rule.channel.is_none()
+        };
+        self.0.iter().enumerate().filter(|(_, rule)| is_about(rule)).map(|(place, _)| place).collect()
+    }
+}
+
 /// The line of a rule about a chatter.
-pub fn about_chatter(verdict: &str, login: &str) -> String {
-    let mut node = KdlNode::new(verdict);
+pub fn about_chatter(verdict: Verdict, login: &str) -> String {
+    let mut node = KdlNode::new(name_of(verdict));
     node.push(KdlEntry::new("chatter"));
     node.push(KdlEntry::new(login));
     node.autoformat();
@@ -200,11 +215,19 @@ mod tests {
     }
 
     #[test]
+    fn the_rules_about_a_chatter_can_be_found() {
+        let rules = "highlight chatter Meshy\nhide chatter meshy\nhighlight word meshy\nhighlight chatter meshy\n";
+        let filters = Filters::read(rules).expect("rules");
+        assert_eq!(filters.about("meshy", Verdict::Highlight), [0, 3]);
+        assert!(filters.about("other", Verdict::Highlight).is_empty());
+    }
+
+    #[test]
     fn rules_are_read_and_written() {
         assert_eq!(Filters::read(USUAL).expect("the usual rules").0.len(), 1);
         assert_eq!(Filters::read("hide\n").expect_err("a mistake").line, 1);
         assert_eq!(Filters::read("mention name\nhide pattern \"(\"").expect_err("a mistake").line, 2);
-        let rule = about_chatter("hide", "some_bot");
+        let rule = about_chatter(Verdict::Hide, "some_bot");
         assert_eq!(Filters::read(&rule).expect("a rule").0[0].in_words(), "@some_bot");
         assert_eq!(without("mention name\nhide word a\n", 0).expect("the rest"), "hide word a\n");
     }

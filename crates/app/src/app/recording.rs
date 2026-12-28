@@ -13,7 +13,7 @@ use recorder::{Library, Outcome, Room, Saved};
 use super::{App, Page, Tab, rules};
 use crate::alerts::Alert;
 use crate::autostart::start_with_computer;
-use crate::awake::Awake;
+use crate::awake::{Awake, has_mains};
 use crate::chat::Line;
 use crate::info::{Info, duration};
 use crate::moment::Moment;
@@ -337,7 +337,8 @@ impl App {
             };
             self.tell(Alert { title, text, channel: Some(name.into()) }, cx);
         }
-        let stays_awake = !self.desk.running.is_empty() && self.setup.settings.is_on(&STAY_AWAKE);
+        // On battery power, a closed lid in a bag has to win.
+        let stays_awake = !self.desk.running.is_empty() && self.setup.settings.is_on(&STAY_AWAKE) && has_mains();
         match (stays_awake, &self.desk.awake) {
             (false, Some(_)) => self.desk.awake = None,
             (true, None) => self.desk.awake = Awake::stay(),
@@ -450,14 +451,14 @@ impl App {
             Err(error) => return self.say(format!("{error:#}"), cx),
         };
         if mp4::saved_in(&saved.folder).is_some() {
-            return self.say("There is an MP4 already", cx);
+            return self.say("Exported already", cx);
         }
-        self.say(format!("Saving {} as an MP4", saved.name), cx);
+        self.say(format!("Exporting {}", self.display_name(&saved.name)), cx);
         cx.spawn(async move |app, cx| {
             let save = async move { mp4::save(&library, &saved.folder, &saved.name, saved.started) };
             let note = match cx.background_executor().spawn(save).await {
                 Ok(missing) if missing > 1.0 => without(missing),
-                Ok(_) => "MP4 saved".to_owned(),
+                Ok(_) => "Exported".to_owned(),
                 Err(error) => format!("{error:#}"),
             };
             let _ = app.update(cx, |app, cx| {
@@ -476,7 +477,7 @@ fn is_playing(tab: &Tab) -> bool {
 
 /// Says what an MP4 lacks.
 fn without(missing: f64) -> String {
-    format!("MP4 saved, {} missing", duration(missing))
+    format!("Exported, {} missing", duration(missing))
 }
 
 fn write_clip(library: &Arc<Library>, name: &str, segments: Vec<Arrived>, about: &str, chat: &str) -> Result<PathBuf> {

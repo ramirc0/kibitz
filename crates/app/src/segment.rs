@@ -298,8 +298,13 @@ impl Shelf {
     /// A shelf with a recording, which stays on disk. Its pieces are in order.
     pub fn saved(pieces: Vec<Piece<Moment>>, name: String) -> Self {
         let shelf = Self::new(0.0, None, name);
-        *shelf.past.lock().unwrap_or_else(PoisonError::into_inner) = Some(Past::Saved(pieces));
+        shelf.grow(pieces);
         shelf
+    }
+
+    /// Notes what a recording that still runs has by now.
+    pub fn grow(&self, pieces: Vec<Piece<Moment>>) {
+        *self.past.lock().unwrap_or_else(PoisonError::into_inner) = Some(Past::Saved(pieces));
     }
 
     /// The moment at which a recording ends, or nothing if this is a live stream.
@@ -326,8 +331,8 @@ impl Shelf {
     }
 
     /// Looks at what is on disk.
-    fn past<T>(&self, look: impl FnOnce(&Past) -> Option<T>) -> Option<T> {
-        self.past.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(look)
+    fn past<T>(&self, theme: impl FnOnce(&Past) -> Option<T>) -> Option<T> {
+        self.past.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(theme)
     }
 
     /// Whether the segment that holds `moment` is here.

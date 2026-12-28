@@ -22,11 +22,11 @@ use crate::info::duration;
 use crate::keys::Command;
 use crate::layout::Pane;
 use crate::layout::arrangement::ASPECT;
-use crate::look::Look;
 use crate::media::{MediaKeys, Showing};
 use crate::moment::Moment;
 use crate::segment::Trouble;
 use crate::settings::{LIMIT, LOUDNESS, MEDIA_KEYS};
+use crate::theme::Theme;
 
 /// How long the controls stay after the mouse has moved.
 const CONTROLS: Duration = Duration::from_millis(2500);
@@ -119,13 +119,13 @@ pub fn share_along(position: Pixels, area: &Area) -> f32 {
 }
 
 /// A line that is filled with a color up to a share of its length, which the mouse can drag.
-fn slider(share: f32, color: Hsla, area: &Area, look: &Look) -> Div {
+pub fn slider(share: f32, color: Hsla, track: Hsla, area: &Area) -> Div {
     let line = |color| div().absolute().left_0().top(px(8.0)).h(px(4.0)).bg(color);
     div()
         .relative()
         .h(px(20.0))
         .cursor_pointer()
-        .child(line(look.over_dim.opacity(0.4)).w_full())
+        .child(line(track).w_full())
         .child(line(color).w(relative(share)))
         .child(div().absolute().left(relative(share)).ml(px(-6.0)).top(px(4.0)).size(px(12.0)).rounded_full().bg(color))
         .child(remember(area))
@@ -217,18 +217,22 @@ impl App {
     }
 
     /// What lies over the watched picture.
-    pub(super) fn over_picture(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn over_picture(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut parts = vec![remember(&self.areas.picture).into_any_element()];
-        if let Some(second) = self.second_picture(look, cx) {
+        // On a page, the picture is too small for them.
+        if self.shows_page() {
+            return parts;
+        }
+        if let Some(second) = self.second_picture(theme, cx) {
             parts.push(second.into_any_element());
         }
         if self.shows_stats {
-            parts.push(self.stats(look).into_any_element());
+            parts.push(self.stats(theme).into_any_element());
         }
         if let Some(notice) = &self.trouble {
-            parts.push(self.trouble_note(notice, look, cx));
+            parts.push(self.trouble_note(notice, theme, cx));
         }
-        if let Some(card) = self.corner_card(look, cx) {
+        if let Some(card) = self.corner_card(theme, cx) {
             let is_at_left = self.layout().has_chat_over_picture(self.is_tall());
             let corner = div().absolute().w(px(400.0)).max_w_full().child(card);
             let corner =
@@ -240,37 +244,38 @@ impl App {
 
     /// The latest alert, or what a new recording takes.
     /// The numbers behind the picture.
-    fn stats(&self, look: &Look) -> Div {
+    fn stats(&self, theme: &Theme) -> Div {
         let mut lines = Vec::new();
         if let Some(screen) = self.tabs.get(self.watched()).and_then(|tab| tab.screen.as_ref()) {
             let punctuality = screen.punctuality();
             lines.extend(screen.facts());
-            lines.push(("Late pictures".to_owned(), format!("{} of {}", punctuality.late, punctuality.due)));
-            lines.push(("Behind live".to_owned(), format!("{:.1} s", screen.behind())));
+            lines.push(("Dropped frames".to_owned(), format!("{} of {}", punctuality.late, punctuality.due)));
+            lines.push(("Latency".to_owned(), format!("{:.1} s", screen.behind())));
         }
-        lines.push(("Refresh".to_owned(), format!("{:.1} Hz", 1.0 / self.refresh.seconds)));
+        lines.push(("Display".to_owned(), format!("{:.1} Hz", 1.0 / self.refresh.seconds)));
         if let Some(change) = self.measurements.changes.last().and_then(|change| change.picture) {
-            lines.push(("Last change".to_owned(), format!("{change:.0} ms")));
+            lines.push(("Last switch".to_owned(), format!("{change:.0} ms")));
         }
         let rows = lines.into_iter().map(|(name, value)| {
-            div().flex().gap(px(16.0)).child(div().w(px(100.0)).text_color(look.over_dim).child(name)).child(value)
+            div().flex().gap(px(16.0)).child(div().w(px(100.0)).text_color(theme.over_dim).child(name)).child(value)
         });
-        let stats = div().absolute().left(px(16.0)).top(px(16.0)).px(px(16.0)).py(px(12.0)).rounded(look.radius);
-        stats.bg(look.over).text_color(look.over_text).children(rows)
+        let stats = div().absolute().left(px(16.0)).top(px(16.0)).px(px(16.0)).py(px(12.0)).rounded(theme.radius);
+        stats.bg(theme.over).text_color(theme.over_text).children(rows)
     }
 
-    fn corner_card(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let card = || div().bg(look.over).text_color(look.over_text).text_size(look.size).line_height(look.line_height);
+    fn corner_card(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let card =
+            || div().bg(theme.over).text_color(theme.over_text).text_size(theme.size).line_height(theme.line_height);
         if let Some((alert, _)) = &self.shown_alert {
             let info = alert.channel.as_ref().and_then(|channel| self.known.get(channel.as_ref()));
-            let face = info.map(|info| face(Some(info), &info.name, px(46.0), look, cx));
+            let face = info.map(|info| face(Some(info), &info.name, px(46.0), theme, cx));
             let text = div()
                 .flex_1()
                 .min_w_0()
-                .child(name(alert.title.clone(), look).truncate())
-                .child(div().truncate().text_color(look.over_dim).child(alert.text.clone()));
+                .child(name(alert.title.clone(), theme).truncate())
+                .child(div().truncate().text_color(theme.over_dim).child(alert.text.clone()));
             let row = card().flex().items_center().gap(px(14.0)).px(px(16.0)).py(px(14.0));
-            let row = row.border_l(px(3.0)).border_color(look.alert).children(face).child(text);
+            let row = row.border_l(px(3.0)).border_color(theme.alert).children(face).child(text);
             return Some(button("alert", row, Command::LatestAlert, cx).into_any_element());
         }
         let (channel, _) = self.recorded_lately.as_ref()?;
@@ -282,24 +287,24 @@ impl App {
         ];
         rows.extend(figures.likely.map(|likely| ("Likely total", gigabytes(likely))));
         let room = self.desk.room;
-        rows.extend(room.map(|room| ("Room", gigabytes(room.left as f64))));
+        rows.extend(room.map(|room| ("Space left", gigabytes(room.left as f64))));
         let rows = rows.into_iter().map(|(fact, value)| {
-            div().flex().gap(px(16.0)).child(div().w(px(80.0)).text_color(look.over_dim).child(fact)).child(value)
+            div().flex().gap(px(16.0)).child(div().w(px(80.0)).text_color(theme.over_dim).child(fact)).child(value)
         });
         let limit = self.setup.settings.amount(&LIMIT) * 1e9;
-        let title = heading(format!("Recording {channel}"), 16.0, look);
+        let title = heading(format!("Recording {}", self.display_name(channel)), 16.0, theme);
         let panel = card().px(px(18.0)).py(px(15.0));
         let panel = panel
-            .child(div().flex().items_center().gap(px(9.0)).child(dot(look)).child(title))
+            .child(div().flex().items_center().gap(px(9.0)).child(dot(theme)).child(title))
             .child(div().mt(px(9.0)).mb(px(11.0)).flex().flex_col().gap(px(3.0)).children(rows))
-            .children(room.map(|room| bar((room.used as f64 / limit) as f32, look)));
+            .children(room.map(|room| bar((room.used as f64 / limit) as f32, theme)));
         Some(panel.into_any_element())
     }
 
-    fn trouble_note(&self, notice: &Notice, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    fn trouble_note(&self, notice: &Notice, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         if !notice.is_over {
-            let note = div().absolute().left_0().top_0().max_w_full().px(px(16.0)).py(px(9.0)).bg(look.over);
-            let note = note.text_color(look.over_text).text_size(look.size).line_height(look.line_height);
+            let note = div().absolute().left_0().top_0().max_w_full().px(px(16.0)).py(px(9.0)).bg(theme.over);
+            let note = note.text_color(theme.over_text).text_size(theme.size).line_height(theme.line_height);
             return note.font_weight(FontWeight::BOLD).child(notice.text.clone()).into_any_element();
         }
         let mut ways = vec![("ended-pick", Command::PickChannel)];
@@ -308,13 +313,13 @@ impl App {
         }
         ways.push(("ended-close", Command::CloseChannel));
         let ways = ways.into_iter().map(|(id, does)| {
-            let way = div().flex().items_center().gap(px(12.0)).px(px(8.0)).py(px(3.0)).rounded(look.radius);
-            let way = way.child(key(self.key_of(&does), look)).child(does.does());
-            button(id, way, does, cx).hover(|way| way.bg(look.picked))
+            let way = div().flex().items_center().gap(px(12.0)).px(px(8.0)).py(px(3.0)).rounded(theme.radius);
+            let way = way.child(key(self.key_of(&does), theme)).child(does.does());
+            button(id, way, does, cx).hover(|way| way.bg(theme.picked))
         });
         let ways = div().mt(px(12.0)).ml(px(-8.0)).children(ways.collect::<Vec<_>>());
-        let ended = raised(look).w(px(400.0)).max_w(relative(0.94)).px(px(28.0)).py(px(24.0));
-        let ended = ended.child(heading(notice.text.clone(), 24.0, look)).child(ways);
+        let ended = raised(theme).w(px(400.0)).max_w(relative(0.94)).px(px(28.0)).py(px(24.0));
+        let ended = ended.child(heading(notice.text.clone(), 24.0, theme)).child(ways);
         let shade = div().absolute().inset_0().bg(black().opacity(0.65)).flex().items_center().justify_center();
         shade.child(ended).into_any_element()
     }
@@ -341,31 +346,34 @@ impl App {
             }
             // What is saved still plays.
             Trouble::Over | Trouble::Lost(_) => notice(format!("{} ended the stream", tab.title()), screen.is_live()),
-            Trouble::SmallCopy => notice("Ad break, smaller picture".to_owned(), false),
+            Trouble::SmallCopy => notice("Ad break, lower quality".to_owned(), false),
             Trouble::NoCopy => notice("Ad break".to_owned(), false),
         }
     }
 
     /// The buttons along the lower side of the picture, below the part of the stream that can be played.
-    pub(super) fn controls(&self, look: &Look, cx: &mut Context<Self>) -> Div {
+    pub(super) fn controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let tab = &self.tabs[self.watched()];
         let screen = tab.screen.as_ref();
         let is_narrow = f32::from(self.areas.picture.get().size.width) < NARROW;
         let mut control = |sign: Icon, does: Command| {
-            let control = self.icon_button(sign, px(20.0), does, look, cx).size(px(34.0));
-            control.hover(|control| control.bg(look.over_text.opacity(0.14)))
+            let control = self.icon_button(sign, px(20.0), does, theme, cx).size(px(34.0));
+            control.hover(|control| control.bg(theme.over_text.opacity(0.14)))
         };
         let pause = control(if is_paused(tab) { Icon::Play } else { Icon::Pause }, Command::Pause);
+        let back = control(Icon::Rewind, Command::Back);
+        let ahead = control(Icon::Forward, Command::Ahead);
         let mute = control(if self.is_muted { Icon::Muted } else { Icon::Sound }, Command::Mute);
         let mut right = Vec::new();
         if tab.replay.is_none() && self.desk.records(&tab.name) {
-            right.push(control(Icon::Stop, Command::Record).text_color(look.recording));
+            right.push(control(Icon::Stop, Command::Record).text_color(theme.recording));
         } else if tab.replay.is_none() {
             right.push(control(Icon::Record, Command::Record));
         }
         right.push(control(Icon::Clip, Command::Clip));
         if !is_narrow {
             right.push(control(Icon::Stats, Command::Stats));
+            right.extend((self.tabs.len() > 1).then(|| control(Icon::PictureInPicture, Command::SecondPicture)));
         }
         right.push(control(Icon::Chat, Command::Chat));
         let size = if self.is_fullscreen { Icon::LeaveFullscreen } else { Icon::Fullscreen };
@@ -379,12 +387,12 @@ impl App {
             (None, _) => SharedString::default(),
         };
         let place =
-            div().flex().flex_none().items_center().gap(px(7.0)).children(is_live.then(|| dot(look))).child(place);
-        let place = button("live", place, Command::Live, cx).hover(|place| place.text_color(look.over_dim));
+            div().flex().flex_none().items_center().gap(px(7.0)).children(is_live.then(|| dot(theme))).child(place);
+        let place = button("live", place, Command::Live, cx).hover(|place| place.text_color(theme.over_dim));
         let quality =
-            screen.filter(|_| !is_narrow).map(|screen| div().text_color(look.over_dim).child(screen.quality()));
+            screen.filter(|_| !is_narrow).map(|screen| div().text_color(theme.over_dim).child(screen.quality()));
         let loud = if self.is_muted { 0.0 } else { self.volume };
-        let volume = slider(loud, look.over_text, &self.areas.volume, look)
+        let volume = slider(loud, theme.over_text, theme.over_dim.opacity(0.4), &self.areas.volume)
             .w(px(if is_narrow { 56.0 } else { 90.0 }))
             .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::Volume, event, cx)));
         let row = div()
@@ -393,7 +401,9 @@ impl App {
             .flex()
             .items_center()
             .gap(px(4.0))
+            .child(back)
             .child(pause)
+            .child(ahead)
             .child(mute)
             .child(volume)
             .child(place.ml(px(20.0)))
@@ -405,58 +415,58 @@ impl App {
             .left_0()
             .right_0()
             .bottom_0()
-            .bg(look.over)
-            .text_color(look.over_text)
-            .text_size(look.size)
-            .line_height(look.line_height)
-            .children(self.seek_bar(look, cx).map(|bar| bar.mx(px(18.0)).mt(px(6.0))))
+            .bg(theme.over)
+            .text_color(theme.over_text)
+            .text_size(theme.size)
+            .line_height(theme.line_height)
+            .children(self.seek_bar(theme, cx).map(|bar| bar.mx(px(18.0)).mt(px(6.0))))
             .child(row)
     }
 
     /// The part of the stream that can be played, with the marks and the stretch that is picked.
-    fn seek_bar(&self, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
+    fn seek_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let tab = self.tabs.get(self.watched())?;
         let screen = tab.screen.as_ref()?;
         let (oldest, live) = screen.range()?;
         let length = (live - oldest).max(1.0);
         let share = |moment: Moment| ((moment - oldest) / length).clamp(0.0, 1.0) as f32;
-        let now = share(screen.moment());
+        let now = if screen.is_live() { 1.0 } else { share(screen.moment()) };
         let picked = self.picked_from.map(|from| {
             let (start, end) = (share(from).min(now), share(from).max(now));
             let picked = div().absolute().top(px(6.0)).h(px(8.0)).left(relative(start)).w(relative(end - start));
-            picked.min_w(px(3.0)).bg(look.alert)
+            picked.min_w(px(3.0)).bg(theme.alert)
         });
         let marks = tab.marks.iter().filter(|(_, moment)| **moment >= oldest).map(|(letter, moment)| {
-            let sign = div().flex_none().px(px(4.0)).font(look.code_font.clone()).font_weight(FontWeight::BOLD);
-            let sign = sign.text_size(px(11.0)).line_height(px(14.0)).bg(look.alert).text_color(look.panel);
+            let sign = div().flex_none().px(px(4.0)).font(theme.code_font.clone()).font_weight(FontWeight::BOLD);
+            let sign = sign.text_size(px(11.0)).line_height(px(14.0)).bg(theme.alert).text_color(theme.panel);
             let anchor = div().absolute().left(relative(share(*moment))).top(px(-9.0)).w(px(0.0));
             anchor.flex().justify_center().child(sign.child(letter.to_string()))
         });
-        let bar = slider(now, look.current, &self.areas.timeline, look)
+        let bar = slider(now, theme.current, theme.over_dim.opacity(0.4), &self.areas.timeline)
             .children(picked)
             .children(marks.collect::<Vec<_>>())
-            .children(self.hovered_moment(length, look))
+            .children(self.hovered_moment(length, theme))
             .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::Timeline, event, cx)));
         Some(bar)
     }
 
     /// The time under the mouse on a seek bar of so many seconds.
-    fn hovered_moment(&self, length: f64, look: &Look) -> Option<Div> {
+    fn hovered_moment(&self, length: f64, theme: &Theme) -> Option<Div> {
         let share = share_along(self.mouse_on_timeline?, &self.areas.timeline);
         let is_saved = self.tabs.get(self.watched())?.replay.is_some();
         let text = match is_saved {
             true => duration(f64::from(share) * length),
             false => format!("-{}", duration(f64::from(1.0 - share) * length)).into(),
         };
-        let label = div().absolute().left(relative(share)).top(px(-28.0)).ml(px(-20.0)).rounded(look.radius);
-        Some(label.px(px(6.0)).bg(look.raised).text_color(look.text).child(text))
+        let label = div().absolute().left(relative(share)).top(px(-28.0)).ml(px(-20.0)).rounded(theme.radius);
+        Some(label.px(px(6.0)).bg(theme.raised).text_color(theme.text).child(text))
     }
 
     /// The name of the channel on a picture that stays while chat changes.
-    pub(super) fn pinned_label(&self, look: &Look) -> Option<Div> {
+    pub(super) fn pinned_label(&self, theme: &Theme) -> Option<Div> {
         let role = self.pinned.as_ref().map(|_| Icon::Pin);
         let role = role.or_else(|| self.has_second_pane().then_some(Icon::Sound).filter(|_| self.second.is_some()));
-        role.filter(|_| !self.shows_controls()).map(|role| self.label_over(self.watched(), Some(role), look))
+        role.filter(|_| !self.shows_controls()).map(|role| self.label_over(self.watched(), Some(role), theme))
     }
 
     /// Whether the layout has a place for a second picture.
@@ -466,18 +476,18 @@ impl App {
     }
 
     /// The second picture, where the layout has a place for it. A click brings it to the front.
-    pub(super) fn second_pane(&self, area: Div, look: &Look, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn second_pane(&self, area: Div, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let area = area.id("second-pane").bg(black());
         let Some(index) = self.tabs.iter().position(|tab| Some(&tab.name) == self.second.as_ref()) else { return area };
         area.cursor_pointer()
             .occlude()
             .child(screen(self.tabs[index].picture.clone()).size_full())
-            .child(self.label_over(index, None, look))
+            .child(self.label_over(index, None, theme))
             .on_click(cx.listener(|app, _, window, cx| app.swap_pictures(window, cx)))
     }
 
     /// The channel that shows small over the picture, where the layout has no place for it.
-    fn second_picture(&self, look: &Look, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn second_picture(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let index = self.tabs.iter().position(|tab| Some(&tab.name) == self.second.as_ref())?;
         if self.has_second_pane() || self.layout().shows_wall() {
             return None;
@@ -493,13 +503,13 @@ impl App {
             .bg(black())
             .cursor(CursorStyle::OpenHand)
             .child(screen(self.tabs[index].picture.clone()).size_full())
-            .child(self.label_over(index, None, look))
+            .child(self.label_over(index, None, theme))
             .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::Second, event, cx)));
         Some(picture)
     }
 
     /// Lies over the head of a chat over the picture. It moves the chat, and its corner makes it larger.
-    pub(super) fn handle(&self, look: &Look, cx: &mut Context<Self>) -> Div {
+    pub(super) fn handle(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let corner = div()
             .absolute()
             .right_0()
@@ -507,7 +517,7 @@ impl App {
             .size(px(12.0))
             .border_t_2()
             .border_r_2()
-            .border_color(look.over_dim)
+            .border_color(theme.over_dim)
             .cursor(CursorStyle::ResizeUpRightDownLeft)
             .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::ChatCorner, event, cx)));
         div()
@@ -515,7 +525,7 @@ impl App {
             .left_0()
             .right_0()
             .top_0()
-            .h(look.bar_height)
+            .h(theme.bar_height)
             .cursor(CursorStyle::OpenHand)
             .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::Chat, event, cx)))
             .child(corner)

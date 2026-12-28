@@ -9,12 +9,12 @@ use super::elements::{action, heading, key, raised, tips};
 use super::{App, Ask, Page};
 use crate::badges::is_shown;
 use crate::chat::{Line, Person};
-use crate::filter::about_chatter;
+use crate::filter::{Verdict, about_chatter};
 use crate::icons::{Icon, icon};
 use crate::keys::Command;
-use crate::look::Look;
 use crate::room::{Images, time_of_day};
 use crate::settings::Settings;
+use crate::theme::Theme;
 
 /// Messages that the card shows.
 const MESSAGES: usize = 6;
@@ -76,8 +76,15 @@ impl App {
                 self.do_now(Command::SameChatter, window, cx);
             }
             "h" | "x" => {
-                let verdict = if key == "h" { "highlight" } else { "hide" };
-                self.add_filter(&about_chatter(verdict, &login), cx);
+                let verdict = if key == "h" { Verdict::Highlight } else { Verdict::Hide };
+                let rules = self.setup.filters.about(&login, verdict);
+                if rules.is_empty() {
+                    self.add_filter(&about_chatter(verdict, &login), cx);
+                }
+                // From the last one, because each place counts from the first.
+                for place in rules.into_iter().rev() {
+                    self.delete_filter(place, window, cx);
+                }
                 self.page = None;
             }
             "e" => {
@@ -89,24 +96,24 @@ impl App {
         }
     }
 
-    pub(super) fn card(&self, card: &Card, look: &Look, cx: &mut Context<Self>) -> Div {
+    pub(super) fn card(&self, card: &Card, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let (line, settings) = (&card.line, cx.global::<Settings>());
         let images = cx.global::<Images>();
-        let color = look.name_color(line.color);
+        let color = theme.name_color(line.color);
         let face = card.person.as_ref().and_then(|person| person.face.as_ref()).and_then(|face| images.0.get(face));
         let face = match face {
             Some(face) => img(face.clone()).flex_none().size(FACE).rounded_full().into_any_element(),
             None => {
                 let letter = line.name.chars().next().unwrap_or(' ').to_uppercase().to_string();
-                let circle = div().flex_none().size(FACE).rounded_full().bg(color).text_color(look.raised);
+                let circle = div().flex_none().size(FACE).rounded_full().bg(color).text_color(theme.raised);
                 let circle = circle.flex().items_center().justify_center().text_size(px(20.0));
                 circle.font_weight(FontWeight::BOLD).child(letter).into_any_element()
             }
         };
         let since = card.person.as_ref().and_then(|person| person.since);
         let since = since.map(|since| format!("Since {}", since.format("%B %Y"))).unwrap_or_default();
-        let name = heading(line.name.clone(), 18.0, look).text_color(color).truncate();
-        let titles = div().min_w_0().child(name).child(div().text_color(look.dim).child(since));
+        let name = heading(line.name.clone(), 18.0, theme).text_color(color).truncate();
+        let titles = div().min_w_0().child(name).child(div().text_color(theme.dim).child(since));
         let head = div().flex().gap(px(12.0)).items_center().child(face).child(titles);
         let badges = line.badges.iter().filter(|badge| is_shown(badge, settings)).map(|badge| {
             let image = images.0.get(badge.url.as_str()).map(|image| img(image.clone()).size(px(18.0)));
@@ -114,9 +121,9 @@ impl App {
         });
         let badges = div().flex().flex_wrap().gap_x(px(16.0)).gap_y(px(4.0)).children(badges.collect::<Vec<_>>());
         let note = match self.memory.now.notes.get(&line.chatter) {
-            _ if matches!(self.ask, Some(Ask::Note(_))) => self.text(look),
+            _ if matches!(self.ask, Some(Ask::Note(_))) => self.text(theme),
             Some(note) => div().min_w_0().child(SharedString::from(note.clone())),
-            None => div().text_color(look.faint).child("Note"),
+            None => div().text_color(theme.faint).child("Note"),
         };
         let note = div()
             .id("note")
@@ -125,32 +132,35 @@ impl App {
             .gap(px(6.0))
             .px(px(10.0))
             .py(px(6.0))
-            .bg(look.shelf)
-            .rounded(look.radius)
+            .bg(theme.shelf)
+            .rounded(theme.radius)
             .cursor_pointer()
-            .child(div().text_color(look.dim).child(icon(Icon::Note, px(14.0))))
+            .child(div().text_color(theme.dim).child(icon(Icon::Note, px(14.0))))
             .child(note.flex_1())
-            .child(key("e", look))
+            .child(key("e", theme))
             .on_click(cx.listener(|app, _, window, cx| app.press_on_card("e", window, cx)));
         let origin = line.origin.as_ref().or(self.tabs.get(self.current).map(|tab| &tab.name));
         let room = self.tabs.iter().find(|tab| Some(&tab.name) == origin).map(|tab| tab.room.read(cx));
         let theirs = room.map(|room| room.messages_of(&line.chatter)).unwrap_or_default();
         let count = format!("{} {}", theirs.len(), if theirs.len() == 1 { "message" } else { "messages" });
         let messages = theirs.iter().rev().take(MESSAGES).rev().map(|line| {
-            let time = div().flex_none().text_color(look.faint).child(time_of_day(line.sent, "%H:%M"));
+            let time = div().flex_none().text_color(theme.faint).child(time_of_day(line.sent, "%H:%M"));
             let text = div().flex_1().min_w_0().child(SharedString::from(line.text.clone()));
             div().flex().gap(px(9.0)).child(time).child(if line.is_deleted { text.line_through() } else { text })
         });
         let messages = div().flex().flex_col().gap(px(5.0)).children(messages.collect::<Vec<_>>());
+        let has_rule = |verdict| !self.setup.filters.about(&line.login, verdict).is_empty();
+        let highlight = if has_rule(Verdict::Highlight) { "Remove highlight" } else { "Highlight" };
+        let hide = if has_rule(Verdict::Hide) { "Unhide" } else { "Hide" };
         let actions = [
             (Icon::Reply, "r", "Reply"),
             (Icon::NextOne, "*", "Step through"),
-            (Icon::Highlight, "h", "Highlight"),
-            (Icon::Hide, "x", "Hide"),
+            (Icon::Highlight, "h", highlight),
+            (Icon::Hide, "x", hide),
             (Icon::Browser, "g", "Twitch"),
         ];
         let actions = actions.map(|(sign, key, does)| {
-            let action = action(sign, key, does, look).on_click(cx.listener(move |app, _, window, cx| {
+            let action = action(sign, key, does, theme).on_click(cx.listener(move |app, _, window, cx| {
                 app.press_on_card(key, window, cx);
                 cx.notify();
             }));
@@ -158,8 +168,8 @@ impl App {
         });
         let body = div().px(px(18.0)).py(px(16.0)).flex().flex_col().gap(px(11.0)).child(head);
         let body = body.children((!line.badges.is_empty()).then_some(badges)).child(note);
-        let body = body.child(div().text_color(look.dim).child(count)).child(messages);
-        let card = raised(look).w(px(WIDTH)).max_w(self.size.width).child(body).child(tips(actions, look));
+        let body = body.child(div().text_color(theme.dim).child(count)).child(messages);
+        let card = raised(theme).w(px(WIDTH)).max_w(self.size.width).child(body).child(tips(actions, theme));
         let card = card.on_mouse_down_out(cx.listener(|app, _, _, cx| app.close_page(cx)));
         let beside = self.room().map(|room| room.read(cx).cursor_area.get()).filter(|area| area.size.width > px(0.0));
         let Some(area) = beside else {

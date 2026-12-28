@@ -1,4 +1,4 @@
-//! Looks: the fonts, sizes and colors of the app. Each one is a text file.
+//! Themes: the fonts, sizes and colors of the app. Each one is a text file.
 
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ const HOURS_24: &str = "%H:%M";
 
 /// The fonts, sizes and colors of the app.
 #[derive(Clone, Debug)]
-pub struct Look {
+pub struct Theme {
     /// The font of text.
     pub font: Font,
     /// The font of names.
@@ -142,10 +142,10 @@ pub enum NameColors {
     None,
 }
 
-impl Global for Look {}
+impl Global for Theme {}
 
-impl Look {
-    /// Reads a look from the text of its file. A file has to set everything.
+impl Theme {
+    /// Reads a theme from the text of its file. A file has to set everything.
     ///
     /// Characters that its fonts lack come from `fallbacks`.
     pub fn read(text: &str, fallbacks: &FontFallbacks) -> Result<Self, Mistake> {
@@ -232,7 +232,7 @@ impl Look {
         })
     }
 
-    /// The same look with what the viewer chose for all looks.
+    /// The same theme with what the viewer chose for all themes.
     pub fn changed_by(mut self, settings: &Settings) -> Self {
         if let Some(size) = settings.chosen_amount(&TEXT_SIZE).map(px) {
             let growth = size / self.size;
@@ -264,7 +264,7 @@ impl Look {
             _ => {}
         }
         self.name_colors = match settings.text(&NAME_COLORS).as_ref() {
-            "as chosen" => NameColors::AsChosen,
+            "original" => NameColors::AsChosen,
             "none" => NameColors::None,
             _ => NameColors::Readable,
         };
@@ -274,7 +274,7 @@ impl Look {
         self
     }
 
-    /// The same look with the colors of a base16 or base24 scheme.
+    /// The same theme with the colors of a base16 or base24 scheme.
     pub fn painted(mut self, scheme: &str) -> Result<Self, &'static str> {
         let colors: Vec<Hsla> = (0..16)
             .map(|number| {
@@ -355,59 +355,59 @@ fn contrast(one: f32, other: f32) -> f32 {
 mod tests {
     use super::*;
 
-    const LOOKS: [(&str, &str); 4] = [
-        ("quiet", include_str!("../files/looks/quiet.kdl")),
-        ("terminal", include_str!("../files/looks/terminal.kdl")),
-        ("roomy", include_str!("../files/looks/roomy.kdl")),
-        ("paper", include_str!("../files/looks/paper.kdl")),
+    const THEMES: [(&str, &str); 4] = [
+        ("quiet", include_str!("../files/themes/quiet.kdl")),
+        ("terminal", include_str!("../files/themes/terminal.kdl")),
+        ("roomy", include_str!("../files/themes/roomy.kdl")),
+        ("paper", include_str!("../files/themes/paper.kdl")),
     ];
 
-    fn look(text: &str) -> Result<Look, Mistake> {
-        Look::read(text, &FontFallbacks::from_fonts(Vec::new()))
+    fn theme(text: &str) -> Result<Theme, Mistake> {
+        Theme::read(text, &FontFallbacks::from_fonts(Vec::new()))
     }
 
     #[test]
-    fn every_look_that_ships_can_be_read() {
-        for (name, text) in LOOKS {
-            look(text).unwrap_or_else(|mistake| panic!("{name}, {mistake}"));
+    fn every_theme_that_ships_can_be_read() {
+        for (name, text) in THEMES {
+            theme(text).unwrap_or_else(|mistake| panic!("{name}, {mistake}"));
         }
     }
 
     #[test]
     fn a_mistake_names_its_line() {
-        let text = LOOKS[0].1;
+        let text = THEMES[0].1;
         let line = text.lines().position(|line| line.starts_with("panel")).expect("a panel") + 1;
         let wrong = text.replace("panel \"#111113\"", "panel \"grayish\"");
-        let mistake = look(&wrong).expect_err("a mistake");
+        let mistake = theme(&wrong).expect_err("a mistake");
         assert_eq!(mistake, Mistake { line, problem: "panel is a color such as \"#1b1b1e\"".to_owned() });
-        assert_eq!(look("size 1\nfont \"A").expect_err("a mistake").line, 2);
+        assert_eq!(theme("size 1\nfont \"A").expect_err("a mistake").line, 2);
     }
 
     #[test]
-    fn a_scheme_paints_a_look() {
+    fn a_scheme_paints_a_theme() {
         let scheme: String =
             (0..16).map(|number| format!("  base{number:02X}: \"#{number:x}{number:x}0000\"\n")).collect();
-        let painted = look(LOOKS[0].1).expect("a look").painted(&format!("palette:\n{scheme}")).expect("a scheme");
+        let painted = theme(THEMES[0].1).expect("a theme").painted(&format!("palette:\n{scheme}")).expect("a scheme");
         assert_eq!(painted.text, Hsla::from(Rgba::try_from("#550000").expect("a color")));
-        assert!(look(LOOKS[0].1).expect("a look").painted("base00: \"000000\"").is_err());
+        assert!(theme(THEMES[0].1).expect("a theme").painted("base00: \"000000\"").is_err());
     }
 
     #[test]
     fn text_grows_with_its_line() {
         let mut settings = Settings::default();
-        let before = look(LOOKS[3].1).expect("a look");
+        let before = theme(THEMES[3].1).expect("a theme");
         settings.choose(&TEXT_SIZE, Some(crate::settings::Value::Amount(27.0)));
         let after = before.clone().changed_by(&settings);
         assert_eq!((after.size, after.line_height), (px(27.0), before.line_height * 2.0));
     }
 
     #[test]
-    fn names_can_be_read_on_every_look() {
-        for (name, text) in LOOKS {
-            let look = look(text).expect("a look");
+    fn names_can_be_read_on_every_theme() {
+        for (name, text) in THEMES {
+            let theme = theme(text).expect("a theme");
             for color in ["#0000ff", "#ffff00", "#000000", "#ffffff", "#8a2be2"] {
-                let color = look.readable(Rgba::try_from(color).expect("a color").into());
-                assert!(contrast(luminance(color), luminance(look.panel)) > 4.2, "{name}");
+                let color = theme.readable(Rgba::try_from(color).expect("a color").into());
+                assert!(contrast(luminance(color), luminance(theme.panel)) > 4.2, "{name}");
             }
         }
     }

@@ -13,8 +13,8 @@ use crate::file::Mistake;
 use crate::filter::{self, Filters, USUAL};
 use crate::keys::Keys;
 use crate::layout::Layout;
-use crate::look::Look;
 use crate::settings::{self, KEY_SET, Setting, Settings, Value};
+use crate::theme::Theme;
 
 /// The layouts that ship, by name.
 const LAYOUTS: [(&str, &str); 8] = [
@@ -28,12 +28,12 @@ const LAYOUTS: [(&str, &str); 8] = [
     ("wall", include_str!("../files/layouts/wall.kdl")),
 ];
 
-/// The looks that ship, by name.
-const LOOKS: [(&str, &str); 4] = [
-    ("paper", include_str!("../files/looks/paper.kdl")),
-    ("quiet", include_str!("../files/looks/quiet.kdl")),
-    ("roomy", include_str!("../files/looks/roomy.kdl")),
-    ("terminal", include_str!("../files/looks/terminal.kdl")),
+/// The themes that ship, by name.
+const THEMES: [(&str, &str); 4] = [
+    ("paper", include_str!("../files/themes/paper.kdl")),
+    ("quiet", include_str!("../files/themes/quiet.kdl")),
+    ("roomy", include_str!("../files/themes/roomy.kdl")),
+    ("terminal", include_str!("../files/themes/terminal.kdl")),
 ];
 
 /// The layout of a window that fills the screen.
@@ -81,7 +81,7 @@ pub fn expanded(path: &str) -> PathBuf {
     }
 }
 
-/// The layouts, looks, keys and choices. What ships is part of the program, and the files of the viewer win over it.
+/// The layouts, themes, keys and choices. What ships is part of the program, and the files of the viewer win over it.
 #[derive(Clone)]
 pub struct Setup {
     /// Where the files of the viewer are.
@@ -89,8 +89,8 @@ pub struct Setup {
     fallbacks: FontFallbacks,
     /// Layouts by the name of their file.
     pub layouts: Vec<(SharedString, Layout)>,
-    /// Looks by the name of their file.
-    pub looks: Vec<(SharedString, Look)>,
+    /// Themes by the name of their file.
+    pub themes: Vec<(SharedString, Theme)>,
     /// The layout of a window that fills the screen.
     pub fullscreen: Layout,
     /// The keys.
@@ -109,11 +109,12 @@ impl Setup {
     /// Reads the files in `folder`. Characters that a font lacks come from `fallbacks`.
     pub fn open(folder: &Path, fallbacks: FontFallbacks) -> Result<Self> {
         let layouts = LAYOUTS.iter().map(|(name, text)| Ok(((*name).into(), Layout::read(text).context(*name)?)));
-        let looks = LOOKS.iter().map(|(name, text)| Ok(((*name).into(), Look::read(text, &fallbacks).context(*name)?)));
+        let themes =
+            THEMES.iter().map(|(name, text)| Ok(((*name).into(), Theme::read(text, &fallbacks).context(*name)?)));
         let mut setup = Self {
             folder: folder.to_owned(),
             layouts: layouts.collect::<Result<_>>()?,
-            looks: looks.collect::<Result<_>>()?,
+            themes: themes.collect::<Result<_>>()?,
             fullscreen: Layout::read(FULLSCREEN).context("fullscreen")?,
             keys: Keys::default(),
             own_keys: Keys::default(),
@@ -131,7 +132,7 @@ impl Setup {
         let mut mistakes = Vec::new();
         let fallbacks = &self.fallbacks;
         reread(&self.folder.join("layouts"), &mut self.layouts, Layout::read, &mut mistakes);
-        reread(&self.folder.join("looks"), &mut self.looks, |text| Look::read(text, fallbacks), &mut mistakes);
+        reread(&self.folder.join("themes"), &mut self.themes, |text| Theme::read(text, fallbacks), &mut mistakes);
         reread_one(&self.folder, "fullscreen.kdl", &mut self.fullscreen, Layout::read, &mut mistakes);
         reread_one(&self.folder, "keys.kdl", &mut self.own_keys, Keys::read, &mut mistakes);
         reread_one(&self.folder, SETTINGS, &mut self.settings, Settings::read, &mut mistakes);
@@ -143,7 +144,7 @@ impl Setup {
     /// Uses the set of keys that the settings name.
     fn follow_settings(&mut self) {
         let set = match self.settings.text(&KEY_SET).as_ref() {
-            "familiar" => include_str!("../files/keys/familiar.kdl"),
+            "twitch" => include_str!("../files/keys/twitch.kdl"),
             _ => include_str!("../files/keys/vim.kdl"),
         };
         match Keys::read(set) {
@@ -189,13 +190,13 @@ impl Setup {
         settings::replace(&self.folder.join(FILTERS), text).context(FILTERS)
     }
 
-    /// Writes the layouts, looks and keys that ship into the folder of the viewer, except those that are there.
+    /// Writes the layouts, themes and keys that ship into the folder of the viewer, except those that are there.
     pub fn write_examples(&self) -> Result<()> {
         let named = |folder: &'static str, files: &'static [(&str, &str)]| {
             files.iter().map(move |(name, text)| (format!("{folder}/{name}.kdl"), *text))
         };
         let single = [("fullscreen.kdl".to_owned(), FULLSCREEN), (FILTERS.to_owned(), USUAL)];
-        for (name, text) in named("layouts", &LAYOUTS).chain(named("looks", &LOOKS)).chain(single) {
+        for (name, text) in named("layouts", &LAYOUTS).chain(named("themes", &THEMES)).chain(single) {
             let file = self.folder.join(name);
             if !file.exists() {
                 settings::replace(&file, text).with_context(|| file.display().to_string())?;
@@ -280,7 +281,7 @@ mod tests {
     fn a_file_with_a_mistake_keeps_what_it_said_before() {
         let folder = std::env::temp_dir().join(format!("setup-{}", std::process::id()));
         let mut setup = setup_in(&folder);
-        assert_eq!((setup.layouts.len(), setup.looks.len(), setup.mistakes.len()), (8, 4, 0));
+        assert_eq!((setup.layouts.len(), setup.themes.len(), setup.mistakes.len()), (8, 4, 0));
 
         let layout = folder.join("layouts/rail.kdl");
         settings::replace(&layout, "panes {\n  tabs\n}").expect("a file");
@@ -300,7 +301,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("choices-{}", std::process::id()));
         let mut setup = setup_in(&folder);
         assert!(setup.keys.key_for(&crate::keys::Command::Chatter).is_some());
-        setup.choose(&KEY_SET, Some(Value::Text("familiar".into()))).expect("a file");
+        setup.choose(&KEY_SET, Some(Value::Text("twitch".into()))).expect("a file");
         assert!(setup.keys.key_for(&crate::keys::Command::Chatter).is_none());
         setup.add_filter("hide chatter bot").expect("a rule");
         assert!(setup.add_filter("hide nothing").is_err());

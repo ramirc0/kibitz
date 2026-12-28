@@ -8,6 +8,7 @@ use gpui::{Global, SharedString};
 use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
 
 use crate::file::{File, Mistake, number};
+use crate::renamed;
 
 /// An option.
 pub struct Setting {
@@ -57,13 +58,13 @@ const fn advanced(path: &'static str, name: &'static str, kind: Kind) -> Setting
     Setting { path, name, kind, is_advanced: true }
 }
 
-/// What a value is called that comes from the look until the viewer changes it.
-pub const AS_THE_LOOK: &str = "as the look";
+/// What a value is called that comes from the theme until the viewer changes it.
+pub const AS_THE_THEME: &str = "from theme";
 
 /// What a value is called that comes from the layout until the viewer changes it.
-pub const AS_THE_LAYOUT: &str = "as the layout";
+pub const AS_THE_LAYOUT: &str = "from layout";
 
-/// The word for a layout or look that nobody chose.
+/// The word for a layout or theme that nobody chose.
 pub const NONE: &str = "none";
 
 /// Declares options as constants, and the list of all pages with them.
@@ -81,23 +82,23 @@ macro_rules! pages {
 }
 
 pages! {
-    "Keys" {
+    "Keybindings" {
         "" {
-            KEY_SET = setting("keys.set", "Key set", Kind::Choice("vim", &["familiar", "vim"]));
-            KEY_MENU = setting("keys.menu", "Key menu", Kind::Switch(true));
-            KEY_MENU_DELAY = advanced("keys.menu-delay", "Key menu after", Kind::Amount(400.0, "ms", [0.0, 2000.0, 100.0]));
-            KEY_TIMEOUT = advanced("keys.timeout", "Forget half-typed keys after", Kind::Amount(0.0, "ms", [0.0, 10000.0, 200.0]));
+            KEY_SET = setting("keys.preset", "Preset", Kind::Choice("vim", &["twitch", "vim"]));
+            KEY_MENU = setting("keys.hints", "Key hints", Kind::Switch(true));
+            KEY_MENU_DELAY = advanced("keys.hints-delay", "Key hints delay", Kind::Amount(400.0, "ms", [0.0, 2000.0, 100.0]));
+            KEY_TIMEOUT = advanced("keys.timeout", "Key timeout", Kind::Amount(0.0, "ms", [0.0, 10000.0, 200.0]));
             MEDIA_KEYS = setting("keys.media", "Media keys", Kind::Switch(true));
         }
     }
-    "Look" {
+    "Theme" {
         "" {
-            LOOK = setting("look.name", "Look", Kind::Choice("quiet", &[]));
-            NIGHT_LOOK = setting("look.at-night", "At night", Kind::Choice("the same", &["the same"]));
-            FONT = setting("look.font", "Text font", Kind::Text(AS_THE_LOOK));
-            NAMES_FONT = advanced("look.names-font", "Name font", Kind::Text(AS_THE_LOOK));
-            TEXT_SIZE = setting("look.text-size", "Text size", Kind::Amount(0.0, "px", [9.0, 28.0, 0.5]));
-            PALETTE = setting("look.palette", "Color scheme", Kind::Text(NONE));
+            THEME = setting("theme.name", "Theme", Kind::Choice("quiet", &[]));
+            NIGHT_THEME = setting("theme.night", "Night theme", Kind::Choice("the same", &["the same"]));
+            FONT = setting("theme.font", "Font", Kind::Text(AS_THE_THEME));
+            NAMES_FONT = advanced("theme.username-font", "Username font", Kind::Text(AS_THE_THEME));
+            TEXT_SIZE = setting("theme.font-size", "Font size", Kind::Amount(0.0, "px", [9.0, 28.0, 0.5]));
+            PALETTE = setting("theme.color-scheme", "Color scheme", Kind::Text(NONE));
         }
     }
     "Layout" {
@@ -109,41 +110,41 @@ pages! {
         }
         "Panes" {
             CHAT_WIDTH = setting("chat.width", "Chat width", Kind::Amount(0.0, "px", [240.0, 720.0, 20.0]));
-            CHAT_OPACITY = setting("chat.opacity", "Chat opacity over video", Kind::Amount(0.0, "%", [0.0, 100.0, 5.0]));
+            CHAT_OPACITY = setting("chat.opacity", "Overlay chat opacity", Kind::Amount(0.0, "%", [0.0, 100.0, 5.0]));
             CHAT_SIDE = setting("chat.side", "Chat side", Kind::Choice(AS_THE_LAYOUT, &[AS_THE_LAYOUT, "left", "right"]));
-            STATUS_LINE = setting("layout.status-line", "Status line", Kind::Choice(AS_THE_LAYOUT, &[AS_THE_LAYOUT, "always", "on a key press", "never"]));
-            REMEMBER_TABS = setting("layout.remember", "Reopen tabs", Kind::Switch(true));
+            STATUS_LINE = setting("layout.status-line", "Status line", Kind::Choice(AS_THE_LAYOUT, &[AS_THE_LAYOUT, "always", "on key press", "never"]));
+            REMEMBER_TABS = setting("layout.restore-tabs", "Restore tabs on startup", Kind::Switch(true));
         }
     }
     "Chat" {
         "Text" {
-            TIMESTAMPS = setting("chat.timestamps", "Timestamps", Kind::Choice(AS_THE_LOOK, &[AS_THE_LOOK, "off", "24 h", "12 h"]));
-            NAME_COLORS = setting("chat.names", "Name colors", Kind::Choice("readable", &["readable", "as chosen", "none"]));
+            TIMESTAMPS = setting("chat.timestamps", "Timestamps", Kind::Choice(AS_THE_THEME, &[AS_THE_THEME, "off", "24 h", "12 h"]));
+            NAME_COLORS = setting("chat.username-colors", "Username colors", Kind::Choice("readable", &["readable", "original", "none"]));
             EMOTE_SIZE = setting("chat.emote-size", "Emote size", Kind::Amount(0.0, "px", [14.0, 72.0, 2.0]));
-            TINT_ROWS = setting("chat.tint-rows", "Tint every other message", Kind::Choice(AS_THE_LOOK, &[AS_THE_LOOK, "on", "off"]));
-            ROW_GAP = advanced("chat.row-gap", "Message spacing", Kind::Amount(0.0, "px", [0.0, 12.0, 0.5]));
+            TINT_ROWS = setting("chat.alternating-rows", "Alternating row colors", Kind::Choice(AS_THE_THEME, &[AS_THE_THEME, "on", "off"]));
+            ROW_GAP = advanced("chat.message-spacing", "Message spacing", Kind::Amount(0.0, "px", [0.0, 12.0, 0.5]));
             BADGE_SIZE = advanced("chat.badge-size", "Badge size", Kind::Amount(0.0, "px", [10.0, 36.0, 1.0]));
         }
         "Messages" {
-            DELETED = setting("chat.deleted", "Deleted messages", Kind::Choice("struck through", &["struck through", "hidden", "unchanged"]));
+            DELETED = setting("chat.deleted", "Deleted messages", Kind::Choice("strikethrough", &["strikethrough", "hidden", "shown"]));
             EMOTES_FROM = setting("chat.emotes", "Emotes", Kind::Words(&["7TV", "BTTV", "FFZ"]));
-            ANIMATE = setting("chat.animate", "Animated emotes", Kind::Switch(true));
-            LAST_READ = setting("chat.last-read", "Last read line", Kind::Switch(true));
-            KEPT_MESSAGES = advanced("chat.keep", "Messages kept", Kind::Amount(5000.0, "", [500.0, 20000.0, 500.0]));
+            ANIMATE = setting("chat.animated-emotes", "Animated emotes", Kind::Switch(true));
+            LAST_READ = setting("chat.last-read", "Last read marker", Kind::Switch(true));
+            KEPT_MESSAGES = advanced("chat.scrollback", "Scrollback", Kind::Amount(5000.0, "", [500.0, 20000.0, 500.0]));
         }
         "History" {
-            HISTORY = setting("chat.history", "Recent messages, from robotty.de", Kind::Switch(false));
-            HISTORY_ADDRESS = advanced("chat.history-address", "Address", Kind::Text("recent-messages.robotty.de"));
+            HISTORY = setting("chat.history", "Recent messages (robotty.de)", Kind::Switch(false));
+            HISTORY_ADDRESS = advanced("chat.history-server", "History server", Kind::Text("recent-messages.robotty.de"));
         }
-        "All chats" {
-            SHARED_LIMIT = setting("chat.shared-limit", "Most messages per channel", Kind::Amount(2.0, "a second", [1.0, 20.0, 1.0]));
+        "Merged chat" {
+            SHARED_LIMIT = setting("chat.merged-limit", "Message limit per channel", Kind::Amount(2.0, "/s", [1.0, 20.0, 1.0]));
         }
     }
     "Badges" {
         "" {
             BADGES = setting("badges.all", "Badges", Kind::Switch(true));
         }
-        "From Twitch" {
+        "Twitch" {
             BADGE_BROADCASTER = setting("badges.broadcaster", "Broadcaster", Kind::Switch(true));
             BADGE_MODERATOR = setting("badges.moderator", "Moderator", Kind::Switch(true));
             BADGE_VIP = setting("badges.vip", "VIP", Kind::Switch(true));
@@ -157,7 +158,7 @@ pages! {
             BADGE_STAFF = setting("badges.staff", "Twitch staff", Kind::Switch(true));
             BADGE_EVENTS = setting("badges.events", "Games and events", Kind::Switch(true));
         }
-        "From other services" {
+        "Third-party" {
             BADGE_7TV = setting("badges.7tv", "7TV", Kind::Switch(true));
             BADGE_BTTV = setting("badges.bttv", "BetterTTV", Kind::Switch(true));
             BADGE_FFZ = setting("badges.ffz", "FrankerFaceZ", Kind::Switch(true));
@@ -166,47 +167,47 @@ pages! {
     }
     "Filters" {}
     "Video" {
-        "Picture" {
+        "Playback" {
             QUALITY = setting("video.quality", "Quality", Kind::Choice("best", &["best", "1080p", "720p", "480p"]));
-            WARM = setting("video.warm", "Channels kept ready", Kind::Amount(5.0, "", [0.0, 8.0, 1.0]));
-            SHARPEN_AFTER = setting("video.sharpen-after", "Full quality after", Kind::Amount(300.0, "ms", [0.0, 2000.0, 100.0]));
-            DELAY = setting("video.delay", "Delay", Kind::Amount(12.0, "s", [4.0, 30.0, 1.0]));
-            REWIND = setting("video.rewind", "Rewind", Kind::Amount(30.0, "min", [0.0, 120.0, 10.0]));
+            WARM = setting("video.preload", "Preloaded channels", Kind::Amount(5.0, "", [0.0, 8.0, 1.0]));
+            SHARPEN_AFTER = setting("video.quality-delay", "Full quality delay", Kind::Amount(300.0, "ms", [0.0, 2000.0, 100.0]));
+            DELAY = setting("video.delay", "Stream delay", Kind::Amount(12.0, "s", [4.0, 30.0, 1.0]));
+            REWIND = setting("video.rewind", "Rewind buffer", Kind::Amount(30.0, "min", [0.0, 120.0, 10.0]));
         }
-        "Sound" {
-            VOLUME = setting("video.volume", "Starting volume", Kind::Amount(50.0, "%", [0.0, 100.0, 5.0]));
-            LOUDNESS = setting("video.loudness", "Even out loudness", Kind::Choice("off", &["off", "light", "strong"]));
+        "Audio" {
+            VOLUME = setting("video.volume", "Startup volume", Kind::Amount(50.0, "%", [0.0, 100.0, 5.0]));
+            LOUDNESS = setting("video.normalize", "Normalize volume", Kind::Choice("off", &["off", "light", "strong"]));
         }
     }
     "Recording" {
         "" {
             RECORDINGS = setting("recording.folder", "Folder", Kind::Text("~/Videos/recordings"));
-            LIMIT = setting("recording.limit", "Use at most", Kind::Amount(100.0, "GB", [10.0, 2000.0, 10.0]));
-            FLOOR = setting("recording.keep-free", "Always leave free", Kind::Amount(20.0, "GB", [5.0, 500.0, 5.0]));
-            WHEN_FULL = setting("recording.when-full", "When full", Kind::Choice("stop", &["stop", "delete the oldest"]));
-            WARN = setting("recording.warn", "Warn before full", Kind::Amount(60.0, "min", [10.0, 240.0, 10.0]));
-            ALWAYS = setting("recording.always", "Always record", Kind::Words(&[]));
-            AUTOSTART = setting("recording.start-with-computer", "Start with the computer", Kind::Switch(false));
-            STAY_AWAKE = advanced("recording.stay-awake", "Keep the computer awake", Kind::Switch(true));
+            LIMIT = setting("recording.limit", "Storage limit", Kind::Amount(100.0, "GB", [10.0, 20000.0, 10.0]));
+            FLOOR = setting("recording.min-free", "Minimum free space", Kind::Amount(20.0, "GB", [5.0, 2000.0, 5.0]));
+            WHEN_FULL = setting("recording.when-full", "When full", Kind::Choice("stop", &["stop", "delete oldest"]));
+            WARN = setting("recording.warn", "Low space warning", Kind::Amount(60.0, "min", [10.0, 240.0, 10.0]));
+            ALWAYS = setting("recording.auto", "Auto-record", Kind::Words(&[]));
+            AUTOSTART = setting("recording.launch-at-login", "Launch at login", Kind::Switch(false));
+            STAY_AWAKE = advanced("recording.prevent-sleep", "Prevent sleep", Kind::Switch(true));
             RECORD_CHAT = setting("recording.chat", "Record chat", Kind::Switch(true));
         }
         "Clips" {
             CLIP_LENGTH = setting("clips.length", "Clip length", Kind::Amount(30.0, "s", [10.0, 120.0, 2.0]));
-            CLIP_MP4 = setting("clips.mp4", "Save as MP4", Kind::Switch(true));
+            CLIP_MP4 = setting("clips.mp4", "Export to one file", Kind::Switch(true));
         }
     }
-    "Alerts" {
+    "Notifications" {
         "" {
-            DESKTOP = setting("alerts.desktop", "Desktop notifications", Kind::Switch(true));
-            ONLY_AWAY = setting("alerts.away", "Only when away", Kind::Switch(true));
+            DESKTOP = setting("notifications.desktop", "Desktop notifications", Kind::Switch(true));
+            ONLY_AWAY = setting("notifications.unfocused", "Only when unfocused", Kind::Switch(true));
         }
         "Mentions" {
-            MENTION_ALERTS = setting("alerts.mentions", "Mentions", Kind::Choice("all open channels", &["all open channels", "the current one", NONE]));
-            ALERT_SOUND = setting("alerts.sound", "Sound", Kind::Choice(NONE, &[NONE, "chime", "knock"]));
+            MENTION_ALERTS = setting("notifications.mentions", "Mentions", Kind::Choice("all open channels", &["all open channels", "current channel", NONE]));
+            ALERT_SOUND = setting("notifications.sound", "Sound", Kind::Choice(NONE, &[NONE, "chime", "knock"]));
         }
         "Channels" {
-            ALERT_LIVE = setting("alerts.live", "Goes live", Kind::Words(&[]));
-            ALERT_GAME = setting("alerts.game", "Changes game", Kind::Words(&[]));
+            ALERT_LIVE = setting("notifications.live", "Goes live", Kind::Words(&[]));
+            ALERT_GAME = setting("notifications.category", "Changes category", Kind::Words(&[]));
         }
     }
     "Account" {
@@ -234,9 +235,25 @@ impl Setting {
     }
 
     /// Reads a choice from the values in a file.
+    /// The number that somebody typed for this option, with or without its unit.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it is no number, or one that the option cannot have. The text says which ones it can.
+    pub fn typed_amount(&self, text: &str) -> Result<Value, String> {
+        let Kind::Amount(_, unit, _) = self.kind else { return Err("has no number".to_owned()) };
+        let digits = text.trim().trim_end_matches(char::is_alphabetic).trim_end_matches(['%', '/', ' ']);
+        let is_known = text.trim().strip_prefix(digits).is_some_and(|rest| {
+            let rest = rest.trim();
+            rest.is_empty() || rest.eq_ignore_ascii_case(unit)
+        });
+        let amount = digits.replace(',', ".").parse::<f64>().ok().filter(|_| is_known);
+        self.read(&[&amount.map_or(KdlValue::Null, KdlValue::Float)])
+    }
+
     fn read(&self, values: &[&KdlValue]) -> Result<Value, String> {
         let first = values.first().copied();
-        let word = || first.and_then(KdlValue::as_string);
+        let word = || first.and_then(KdlValue::as_string).map(renamed::word);
         match self.kind {
             Kind::Switch(_) => first.and_then(KdlValue::as_bool).map(Value::Switch).ok_or("is #true or #false".into()),
             Kind::Amount(_, unit, [least, most, _]) => first
@@ -245,7 +262,7 @@ impl Setting {
                 .filter(|amount| (least..=most).contains(amount))
                 .map(Value::Amount)
                 .ok_or_else(|| format!("is a number from {least} to {most} {unit}").trim_end().to_owned()),
-            // The names of looks and layouts are known only once their files are read.
+            // The names of themes and layouts are known only once their files are read.
             Kind::Choice(_, words) => word()
                 .filter(|word| words.len() < 2 || words.contains(word))
                 .map(|word| Value::Text(word.to_owned().into()))
@@ -290,7 +307,7 @@ impl Settings {
         let file = File::read(text)?;
         let mut chosen = HashMap::new();
         for node in file.document.nodes() {
-            let path = node.name().value();
+            let path = renamed::setting(node.name().value());
             let setting = all().find(|setting| setting.path == path);
             let setting = setting.ok_or_else(|| file.mistake(node, format!("there is no setting {path}")))?;
             let values: Vec<&KdlValue> = node.entries().iter().map(KdlEntry::value).collect();
@@ -375,7 +392,7 @@ pub fn write(file: &Path, setting: &Setting, value: Option<&Value>) -> anyhow::R
 }
 
 fn write_into(document: &mut KdlDocument, setting: &Setting, value: Option<&Value>) {
-    let place = document.nodes().iter().position(|node| node.name().value() == setting.path);
+    let place = document.nodes().iter().position(|node| renamed::setting(node.name().value()) == setting.path);
     let nodes = document.nodes_mut();
     match (place, value) {
         (Some(place), Some(value)) => {
@@ -416,6 +433,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_file_with_old_names_still_counts() {
+        let old = "look.name \"paper\"\nkeys.set \"familiar\"\nrecording.when-full \"delete the oldest\"\n";
+        let settings = Settings::read(old).expect("settings");
+        assert_eq!(settings.text(&THEME), "paper");
+        assert_eq!(settings.text(&KEY_SET), "twitch");
+        assert_eq!(settings.text(&WHEN_FULL), "delete oldest");
+        let mut document = File::read(old).expect("a file").document;
+        write_into(&mut document, &THEME, Some(&Value::Text("quiet".into())));
+        assert_eq!(document.to_string().lines().next(), Some("theme.name quiet"));
+        assert_eq!(document.nodes().len(), 3);
+    }
+
+    #[test]
     fn every_option_has_a_name_of_its_own_and_can_be_read_back() {
         let paths: std::collections::HashSet<_> = all().map(|setting| setting.path).collect();
         assert_eq!(paths.len(), all().count());
@@ -437,18 +467,32 @@ mod tests {
     }
 
     #[test]
+    fn a_number_can_be_typed() {
+        for text in ["150", "150 GB", "150gb", " 150 "] {
+            assert_eq!(LIMIT.typed_amount(text), Ok(Value::Amount(150.0)), "{text}");
+        }
+        assert_eq!(TEXT_SIZE.typed_amount("13,5"), Ok(Value::Amount(13.5)));
+        assert_eq!(VOLUME.typed_amount("40%"), Ok(Value::Amount(40.0)));
+        assert_eq!(SHARED_LIMIT.typed_amount("3/s"), Ok(Value::Amount(3.0)));
+        for text in ["", "many", "3 min", "150 TB", "5"] {
+            assert!(LIMIT.typed_amount(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
     fn a_change_keeps_the_rest_of_the_file() {
         let folder = std::env::temp_dir().join(format!("settings-{}", std::process::id()));
         let file = folder.join("settings.kdl");
         write(&file, &DELAY, Some(&Value::Amount(8.0))).expect("a new file");
         assert_eq!(fs::read_to_string(&file).expect("a file"), "video.delay 8\n");
 
-        fs::write(&file, "// Mine.\nvideo.delay 8 // short\n\n// Quiet.\nalerts.desktop #false\n").expect("a file");
+        fs::write(&file, "// Mine.\nvideo.delay 8 // short\n\n// Quiet.\nnotifications.desktop #false\n")
+            .expect("a file");
         write(&file, &DELAY, Some(&Value::Amount(9.0))).expect("a change");
         write(&file, &ALERT_LIVE, Some(&Value::Words(vec!["nightferry".into()]))).expect("an addition");
         let text = fs::read_to_string(&file).expect("a file");
         assert!(text.starts_with("// Mine.\nvideo.delay 9"), "{text}");
-        assert!(text.contains("// Quiet.\nalerts.desktop #false\nalerts.live nightferry\n"), "{text}");
+        assert!(text.contains("// Quiet.\nnotifications.desktop #false\nnotifications.live nightferry\n"), "{text}");
 
         write(&file, &DELAY, None).expect("a removal");
         let settings = Settings::read(&fs::read_to_string(&file).expect("a file")).expect("settings");

@@ -1,4 +1,4 @@
-//! The text files that hold looks, layouts and keys, and what is wrong with them.
+//! The text files that hold themes, layouts and keys, and what is wrong with them.
 
 use kdl::{KdlDocument, KdlNode, KdlValue};
 

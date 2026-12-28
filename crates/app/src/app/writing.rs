@@ -4,8 +4,8 @@ use gpui::{Context, Div, ParentElement, SharedString, Styled, Window, div, img, 
 
 use super::elements::raised;
 use super::{App, Mode};
-use crate::look::Look;
 use crate::room::Images;
+use crate::theme::Theme;
 
 /// Completions that show at once.
 const MOST: usize = 9;
@@ -110,16 +110,16 @@ impl App {
     }
 
     /// The message that is answered, above the line for text.
-    pub(super) fn answered(&self, look: &Look) -> Option<Div> {
+    pub(super) fn answered(&self, theme: &Theme) -> Option<Div> {
         let target = self.tabs.get(self.current)?.answers.as_ref()?;
-        let line = div().flex().gap(px(5.0)).mb(px(4.0)).text_color(look.dim);
-        let who = div().flex_none().font(look.name_font.clone()).child(SharedString::from(target.name.clone()));
+        let line = div().flex().gap(px(5.0)).mb(px(4.0)).text_color(theme.dim);
+        let who = div().flex_none().font(theme.name_font.clone()).child(SharedString::from(target.name.clone()));
         let what = div().min_w_0().truncate().child(SharedString::from(target.body.clone()));
         Some(line.child("Reply to").child(who).child(what))
     }
 
     /// What the last word can become.
-    pub(super) fn completion_list(&self, look: &Look, cx: &gpui::App) -> Option<Div> {
+    pub(super) fn completion_list(&self, theme: &Theme, cx: &gpui::App) -> Option<Div> {
         let completions = self.completions(cx);
         if completions.is_empty() {
             return None;
@@ -128,11 +128,11 @@ impl App {
         let picked = self.picked.min(completions.len() - 1);
         let rows = completions.into_iter().enumerate().map(|(place, completion)| {
             let image = completion.url.map(|url| {
-                let image = images.0.get(&url).map(|image| img(image.clone()).max_h(look.emote));
+                let image = images.0.get(&url).map(|image| img(image.clone()).max_h(theme.emote));
                 div()
                     .flex_none()
-                    .w(look.emote * 1.2)
-                    .h(look.emote)
+                    .w(theme.emote * 1.2)
+                    .h(theme.emote)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -142,16 +142,16 @@ impl App {
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .h(look.emote + px(6.0))
+                .h(theme.emote + px(6.0))
                 .px(px(9.0))
-                .rounded(look.radius)
+                .rounded(theme.radius)
                 .children(image)
                 .child(completion.text)
                 .child(div().flex_1())
-                .child(div().text_color(look.dim).child(completion.from));
-            if place == picked { row.bg(look.picked) } else { row }
+                .child(div().text_color(theme.dim).child(completion.from));
+            if place == picked { row.bg(theme.picked) } else { row }
         });
-        Some(raised(look).p(px(5.0)).children(rows.collect::<Vec<_>>()))
+        Some(raised(theme).p(px(5.0)).children(rows.collect::<Vec<_>>()))
     }
 }
 

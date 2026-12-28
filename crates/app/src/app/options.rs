@@ -5,22 +5,30 @@ use gpui::{
     ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, black, div, px, relative, size,
 };
 
-use super::elements::{bar, capitalized, choice, face, field, heading, key, name, search_field, switch};
-use super::player::{Area, remember, share_along};
+use gpui_component::scroll::ScrollableElement;
+
+use super::elements::{capitalized, choice, face, field, heading, key, name, search_field, switch};
+use super::player::{Area, share_along, slider};
 use super::{App, Ask, Page};
 use crate::icons::{Icon, icon};
 use crate::keys::{Command, GROUPS};
 use crate::layout::arrangement::arrange;
 use crate::layout::{Layout, Pane};
-use crate::look::Look;
 use crate::settings::{
-    ALERT_GAME, ALERT_LIVE, ALWAYS, BADGE_SIZE, CHAT_OPACITY, CHAT_WIDTH, EMOTE_SIZE, Kind, LOOK, NIGHT_LOOK, PAGES,
-    ROW_GAP, SMALL_LAYOUT, Setting, TALL_LAYOUT, TEXT_SIZE, VERY_WIDE_LAYOUT, Value, WIDE_LAYOUT,
+    ALERT_GAME, ALERT_LIVE, ALWAYS, BADGE_SIZE, CHAT_OPACITY, CHAT_WIDTH, EMOTE_SIZE, Kind, NIGHT_THEME, PAGES,
+    ROW_GAP, SMALL_LAYOUT, Setting, TALL_LAYOUT, TEXT_SIZE, THEME, VERY_WIDE_LAYOUT, Value, WIDE_LAYOUT,
 };
 use crate::setup::log_path;
+use crate::theme::Theme;
 
 /// The width below which the names of the pages go above the options.
 const NARROW: f32 = 560.0;
+
+/// The largest number that can be chosen by dragging along a line.
+const MOST_ON_A_LINE: f64 = 720.0;
+
+/// The most width that the options take.
+const COLUMN: f32 = 860.0;
 
 /// The width from which the file shows beside all options.
 const WIDE: f32 = 1100.0;
@@ -28,7 +36,7 @@ const WIDE: f32 = 1100.0;
 /// The height from which the picture shows below the names of the pages.
 const HIGH: f32 = 640.0;
 
-/// Chat on the cards of looks.
+/// Chat on the cards of themes.
 const SAMPLE: [(&str, &str); 4] = [
     ("copper_finch", "that jump was clean"),
     ("papertiger", "one more run"),
@@ -82,15 +90,15 @@ enum Row {
 /// The icon beside the name of a page.
 fn icon_of(page: &str) -> Option<Icon> {
     let icon = match page {
-        "Keys" => Icon::Keys,
-        "Look" => Icon::Look,
+        "Keybindings" => Icon::Keys,
+        "Theme" => Icon::Theme,
         "Layout" => Icon::Layout,
         "Chat" => Icon::Chat,
         "Badges" => Icon::Badges,
         "Filters" => Icon::Filters,
         "Video" => Icon::Video,
         "Recording" => Icon::Record,
-        "Alerts" => Icon::Alerts,
+        "Notifications" => Icon::Alerts,
         "Account" => Icon::Account,
         "Files" => Icon::Folder,
         _ => return None,
@@ -149,10 +157,10 @@ impl Options {
             "Account" => vec![Row::Account, Row::WebsiteToken],
             "Files" => vec![
                 Row::File("Settings", "settings.kdl"),
-                Row::File("Keys", "keys.kdl"),
+                Row::File("Keybindings", "keys.kdl"),
                 Row::File("Filters", "filters.kdl"),
                 Row::File("Layouts", "layouts"),
-                Row::File("Looks", "looks"),
+                Row::File("Themes", "themes"),
                 Row::Log,
                 Row::WriteExamples,
             ],
@@ -166,7 +174,7 @@ impl Options {
             }
             own.extend(shown);
         }
-        if self.title() == "Keys" {
+        if self.title() == "Keybindings" {
             for (group, commands) in &GROUPS {
                 own.push(Row::Heading(group));
                 own.extend(commands.iter().map(Row::Key));
@@ -185,6 +193,16 @@ impl Options {
         };
         self.row = next.unwrap_or(self.row);
         self.scroll.scroll_to_item(self.row);
+    }
+
+    /// Goes to another page if this key does that. The pages are one below another.
+    fn turn(&mut self, key: &str, filters: usize) -> bool {
+        match key {
+            "J" | "Shift-Down" | "Tab" | "Ctrl-d" => self.turn_to(self.page + 1, filters),
+            "K" | "Shift-Up" | "Shift-Tab" | "Ctrl-u" => self.turn_to(self.page + PAGES.len() - 1, filters),
+            _ => return false,
+        }
+        true
     }
 
     fn turn_to(&mut self, page: usize, filters: usize) {
@@ -222,8 +240,7 @@ impl App {
         match key {
             "j" | "Down" => options.step(true, &rows),
             "k" | "Up" => options.step(false, &rows),
-            "Tab" | "L" | "Ctrl-d" => options.turn_to(options.page + 1, filters),
-            "Shift-Tab" | "H" | "Ctrl-u" => options.turn_to(options.page + PAGES.len() - 1, filters),
+            _ if options.turn(key, filters) => {}
             "a" => {
                 options.shows_all = !options.shows_all;
                 options.row = options.row.min(options.rows(filters).len().saturating_sub(1));
@@ -269,6 +286,10 @@ impl App {
                     let words = self.setup.settings.words(setting).join(" ");
                     self.ask(Ask::Setting(setting), words, window, cx);
                 }
+                Kind::Amount(..) => {
+                    let amount = self.shown_number(setting, cx);
+                    self.ask(Ask::Setting(setting), amount, window, cx);
+                }
                 _ => self.step_option(setting, true, window, cx),
             },
             Some(Row::AddFilter) => self.ask(Ask::Filter, SharedString::default(), window, cx),
@@ -313,8 +334,8 @@ impl App {
 
     /// The words that can be chosen for an option.
     fn choices(&self, setting: &'static Setting) -> Vec<SharedString> {
-        let (is_look, is_layout) = (
-            [&LOOK, &NIGHT_LOOK].iter().any(|look| look.path == setting.path),
+        let (is_theme, is_layout) = (
+            [&THEME, &NIGHT_THEME].iter().any(|theme| theme.path == setting.path),
             [&WIDE_LAYOUT, &TALL_LAYOUT, &VERY_WIDE_LAYOUT, &SMALL_LAYOUT].iter().any(|one| one.path == setting.path),
         );
         let is_channels = [&ALWAYS, &ALERT_LIVE, &ALERT_GAME].iter().any(|one| one.path == setting.path);
@@ -323,8 +344,8 @@ impl App {
             _ => Vec::new(),
         };
         let mut choices = fixed;
-        if is_look {
-            choices.extend(self.setup.looks.iter().map(|(name, _)| name.clone()));
+        if is_theme {
+            choices.extend(self.setup.themes.iter().map(|(name, _)| name.clone()));
         } else if is_layout {
             choices.extend(self.setup.layouts.iter().map(|(name, _)| name.clone()));
         } else if is_channels {
@@ -341,7 +362,7 @@ impl App {
         match (self.setup.settings.value(setting), &setting.kind) {
             (Value::Switch(is_on), _) => if is_on { "On" } else { "Off" }.into(),
             (Value::Amount(_), Kind::Amount(_, unit, _)) => {
-                format!("{} {unit}", (self.shown_amount(setting, cx) * 10.0).round() / 10.0).into()
+                format!("{} {unit}", self.shown_number(setting, cx)).trim_end().to_owned().into()
             }
             (Value::Amount(amount), _) => amount.to_string().into(),
             (Value::Text(text), Kind::Choice(..)) => capitalized(&text),
@@ -350,21 +371,26 @@ impl App {
         }
     }
 
-    /// The number that counts for an option, which may come from the look.
+    /// The number that counts for an option as people write it, without its unit.
+    fn shown_number(&self, setting: &Setting, cx: &gpui::App) -> String {
+        ((self.shown_amount(setting, cx) * 10.0).round() / 10.0).to_string()
+    }
+
+    /// The number that counts for an option, which may come from the theme.
     fn shown_amount(&self, setting: &Setting, cx: &gpui::App) -> f64 {
         if self.setup.settings.chosen(setting).is_some() {
             return self.setup.settings.amount(setting);
         }
-        let look = cx.global::<Look>();
-        let from_look = [
-            (&TEXT_SIZE, f32::from(look.size)),
-            (&EMOTE_SIZE, f32::from(look.emote)),
-            (&ROW_GAP, f32::from(look.gap)),
-            (&BADGE_SIZE, f32::from(look.badge)),
+        let theme = cx.global::<Theme>();
+        let from_theme = [
+            (&TEXT_SIZE, f32::from(theme.size)),
+            (&EMOTE_SIZE, f32::from(theme.emote)),
+            (&ROW_GAP, f32::from(theme.gap)),
+            (&BADGE_SIZE, f32::from(theme.badge)),
             (&CHAT_WIDTH, 340.0),
-            (&CHAT_OPACITY, look.over.a * 100.0),
+            (&CHAT_OPACITY, theme.over.a * 100.0),
         ];
-        let found = from_look.iter().find(|(known, _)| known.path == setting.path);
+        let found = from_theme.iter().find(|(known, _)| known.path == setting.path);
         found.map_or(self.setup.settings.amount(setting), |(_, amount)| f64::from(*amount))
     }
 
@@ -384,61 +410,75 @@ impl App {
         }
     }
 
-    pub(super) fn options(&self, options: &Options, width: f32, look: &Look, cx: &mut Context<Self>) -> Div {
+    pub(super) fn options(&self, options: &Options, width: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let is_narrow = width < NARROW;
         let rows = options.rows(self.setup.filters.0.len());
-        let drawn = rows.iter().enumerate().map(|(place, row)| self.row(place, *row, options, look, cx));
+        let is_heading = |place: usize| rows.get(place).is_none_or(|row| matches!(row, Row::Heading(_)));
+        let drawn = rows.iter().enumerate().map(|(place, row)| {
+            let line = self.row(place, *row, options, theme, cx);
+            if is_heading(place) {
+                return line;
+            }
+            // One card for the rows between two headings.
+            let (is_first, is_last) = (place == 0 || is_heading(place - 1), is_heading(place + 1));
+            let part = div().w_full().max_w(px(COLUMN)).mx_auto().px(px(4.0)).py(px(3.0)).bg(theme.raised);
+            let part = part.border_x_1().border_b_1().border_color(theme.edge);
+            let part = if is_first { part.border_t_1().rounded_t(theme.radius) } else { part };
+            let part = if is_last { part.rounded_b(theme.radius) } else { part };
+            part.child(line).into_any_element()
+        });
         let title = if options.wanted.is_empty() { options.title() } else { "Search" };
         let list = div()
             .id("options")
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
+            .size_full()
             .overflow_y_scroll()
             .track_scroll(&options.scroll)
             .px(px(if is_narrow { 14.0 } else { 26.0 }))
             .pb(px(40.0))
             .children(drawn.collect::<Vec<_>>());
-        let title = heading(title, 18.0, look).flex_none().px(px(if is_narrow { 26.0 } else { 38.0 }));
+        let title = heading(title, 22.0, theme).w_full().max_w(px(COLUMN)).mx_auto();
+        let title = div().flex_none().px(px(if is_narrow { 14.0 } else { 26.0 })).child(title);
         let body = div().flex_1().min_w_0().min_h_0().flex().flex_col();
-        let body = body.child(title.pt(px(24.0)).pb(px(8.0))).child(list);
-        let file = (options.shows_all && width > WIDE).then(|| self.settings_file(options, &rows, look, cx));
+        let body = body.child(title.pt(px(24.0)).pb(px(12.0)));
+        let list = div().relative().flex_1().min_h_0().child(list).vertical_scrollbar(&options.scroll);
+        let body = body.child(list);
+        let file = (options.shows_all && width > WIDE).then(|| self.settings_file(options, &rows, theme, cx));
         let page = div().size_full().flex();
         if is_narrow {
-            return page.flex_col().child(self.page_names_above(options, look, cx)).child(body);
+            return page.flex_col().child(self.page_names_above(options, theme, cx)).child(body);
         }
-        page.child(self.page_names(options, width, look, cx)).child(body).children(file)
+        page.child(self.page_names(options, width, theme, cx)).child(body).children(file)
     }
 
     /// The names of the pages in a few lines.
-    fn page_names_above(&self, options: &Options, look: &Look, cx: &mut Context<Self>) -> Div {
+    fn page_names_above(&self, options: &Options, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let names = PAGES.iter().enumerate().map(|(place, (name, _))| {
             let is_current = place == options.page && options.wanted.is_empty();
-            let entry = choice(*name, is_current, look).id(*name);
+            let entry = choice(*name, is_current, theme).id(*name);
             entry.on_click(cx.listener(move |app, _, _, cx| app.turn_options_to(place, cx)))
         });
         div().flex_none().flex().flex_wrap().gap(px(4.0)).px(px(26.0)).pt(px(14.0)).children(names)
     }
 
     /// The names of the pages in a column, with the picture below.
-    fn page_names(&self, options: &Options, width: f32, look: &Look, cx: &mut Context<Self>) -> Div {
+    fn page_names(&self, options: &Options, width: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let shelf_width = if width < 1000.0 { 200.0 } else { 224.0 };
         let entry = |id: &'static str| {
             let entry = div().id(id).flex().items_center().gap(px(10.0)).h(px(32.0));
-            let entry = entry.mx(px(6.0)).px(px(12.0)).rounded(look.radius);
-            entry.cursor_pointer().hover(|entry| entry.bg(look.picked))
+            let entry = entry.mx(px(6.0)).px(px(12.0)).rounded(theme.radius);
+            entry.cursor_pointer().hover(|entry| entry.bg(theme.picked))
         };
         let names = PAGES.iter().enumerate().map(|(place, (page, _))| {
             let row = entry(page).on_click(cx.listener(move |app, _, _, cx| app.turn_options_to(place, cx)));
             let row = row.children(icon_of(page).map(|sign| icon(sign, px(16.0))));
             if place == options.page && options.wanted.is_empty() {
-                row.bg(look.picked).child(name(*page, look))
+                row.bg(theme.picked).child(name(*page, theme))
             } else {
                 row.child(*page)
             }
         });
         let input = matches!(self.ask, Some(Ask::Option)).then(|| self.input());
-        let search = search_field(input, &options.wanted, look)
+        let search = search_field(input, &options.wanted, theme)
             .id("search-options")
             .w_auto()
             .mx(px(12.0))
@@ -448,9 +488,9 @@ impl App {
             .mt(px(14.0))
             .child(icon(Icon::Advanced, px(16.0)))
             .child("Advanced")
-            .child(key("a", look))
+            .child(key("a", theme))
             .child(div().flex_1())
-            .child(switch(options.shows_all, look))
+            .child(switch(options.shows_all, theme))
             .on_click(cx.listener(|app, _, window, cx| {
                 app.press_on_options("a", window, cx);
                 cx.notify();
@@ -467,14 +507,14 @@ impl App {
         let has_picture = self.size.height > px(HIGH) && !self.tabs.is_empty();
         let picture = has_picture.then(|| {
             let area = div().relative().flex_none().w_full().h(px(shelf_width * 9.0 / 16.0)).overflow_hidden();
-            self.watched_picture(area.bg(black()), look, cx)
+            self.watched_picture(area.bg(black()), theme, cx)
         });
-        let shelf = div().flex_none().w(px(shelf_width)).h_full().flex().flex_col().bg(look.shelf);
+        let shelf = div().flex_none().w(px(shelf_width)).h_full().flex().flex_col().bg(theme.shelf);
         shelf.child(names).children(picture)
     }
 
     /// The file as the choices make it, with the line of the option under the cursor.
-    fn settings_file(&self, options: &Options, rows: &[Row], look: &Look, cx: &gpui::App) -> Div {
+    fn settings_file(&self, options: &Options, rows: &[Row], theme: &Theme, cx: &gpui::App) -> Div {
         let picked = match rows.get(options.row) {
             Some(Row::Setting(setting)) => Some(*setting),
             _ => None,
@@ -487,28 +527,28 @@ impl App {
                 Kind::Amount(..) => Value::Amount(self.shown_amount(setting, cx)),
                 _ => settings.value(setting),
             }));
-            let line = if settings.chosen(setting).is_some() { line } else { line.text_color(look.faint) };
-            if is_picked(setting) { line.bg(look.picked) } else { line }
+            let line = if settings.chosen(setting).is_some() { line } else { line.text_color(theme.faint) };
+            if is_picked(setting) { line.bg(theme.picked) } else { line }
         });
-        let file = div().flex_none().w(px(340.0)).h_full().overflow_hidden().bg(look.shelf).pt(px(26.0));
-        let title = div().px(px(18.0)).pb(px(12.0)).text_color(look.dim).child("settings.kdl");
-        let file = file.font(look.code_font.clone()).text_size(px(12.0)).line_height(px(19.0));
+        let file = div().flex_none().w(px(340.0)).h_full().overflow_hidden().bg(theme.shelf).pt(px(26.0));
+        let title = div().px(px(18.0)).pb(px(12.0)).text_color(theme.dim).child("settings.kdl");
+        let file = file.font(theme.code_font.clone()).text_size(px(12.0)).line_height(px(19.0));
         file.child(title).children(lines.collect::<Vec<_>>())
     }
 
-    fn row(&self, place: usize, row: Row, options: &Options, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, place: usize, row: Row, options: &Options, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let is_picked = place == options.row;
         let text = |text: &str| div().child(SharedString::from(text.to_owned()));
-        let push = |text: &'static str, is_main: bool| choice(text, is_main, look);
-        let path = |path: String| div().min_w_0().truncate().text_color(look.dim).child(path);
+        let push = |text: &'static str, is_main: bool| choice(text, is_main, theme);
+        let path = |path: String| div().min_w_0().truncate().text_color(theme.dim).child(path);
         let (title, control) = match row {
             Row::Heading(title) => {
-                let heading = heading(title, 12.0, look).px(px(12.0)).pt(px(18.0)).pb(px(5.0)).text_color(look.dim);
-                return heading.into_any_element();
+                let heading = heading(title, 13.0, theme).w_full().max_w(px(COLUMN)).mx_auto().pt(px(22.0)).pb(px(8.0));
+                return heading.text_color(theme.dim).into_any_element();
             }
-            Row::Setting(setting) => (text(setting.name), self.control(setting, look, cx)),
+            Row::Setting(setting) => (text(setting.name), self.control(setting, theme, cx)),
             Row::Key(command) => {
-                let keys = self.setup.keys.keys_for(command).map(|typed| key(typed.to_string(), look));
+                let keys = self.setup.keys.keys_for(command).map(|typed| key(typed.to_string(), theme));
                 let keys = div().flex().gap(px(6.0)).children(keys.collect::<Vec<_>>());
                 (div().child(command.does()), keys)
             }
@@ -516,9 +556,9 @@ impl App {
                 let filter = &self.setup.filters.0[place];
                 let counts = self.tabs.iter().map(|tab| tab.room.read(cx).count_of(filter, &tab.name, self.own_name()));
                 let count: usize = counts.sum();
-                let verdict = div().w(px(76.0)).flex_none().text_color(look.dim).child(capitalized(filter.verdict()));
+                let verdict = div().w(px(76.0)).flex_none().text_color(theme.dim).child(capitalized(filter.verdict()));
                 let title = div().flex().child(verdict).child(div().min_w_0().child(filter.in_words()));
-                let delete = choice("", false, look)
+                let delete = choice("", false, theme)
                     .py(px(5.0))
                     .child(icon(Icon::Delete, px(14.0)))
                     .id(("delete-filter", place));
@@ -526,42 +566,41 @@ impl App {
                     cx.stop_propagation();
                     app.delete_filter(place, window, cx);
                 }));
-                let count = div().text_color(look.dim).child(count.to_string());
+                let count = div().text_color(theme.dim).child(count.to_string());
                 (title, div().flex().items_center().gap(px(14.0)).child(count).child(delete))
             }
-            Row::AddFilter if matches!(self.ask, Some(Ask::Filter)) => (field(look).child(self.text(look)), div()),
+            Row::AddFilter if matches!(self.ask, Some(Ask::Filter)) => (field(theme).child(self.text(theme)), div()),
             Row::AddFilter => {
-                let title = div().flex().items_center().gap(px(8.0)).text_color(look.dim);
-                (title.child(icon(Icon::Add, px(15.0))).child("Add filter"), key("o", look))
+                let title = div().flex().items_center().gap(px(8.0)).text_color(theme.dim);
+                (title.child(icon(Icon::Add, px(15.0))).child("Add filter"), key("o", theme))
             }
             Row::Account => match &self.account {
                 Some(account) => {
                     let info = self.info_of(&account.login);
                     let title = div().flex().items_center().gap(px(12.0));
-                    let title = title.child(face(info, &account.login, px(32.0), look, cx));
-                    (title.child(name(account.login.clone(), look)), push("Sign out", false))
+                    let title = title.child(face(info, &account.login, px(32.0), theme, cx));
+                    (title.child(name(account.login.clone(), theme)), push("Sign out", false))
                 }
                 None => (text("Twitch"), push("Sign in", true)),
             },
             Row::WebsiteToken => {
                 let is_asked = matches!(self.ask, Some(Ask::WebsiteToken));
                 let state = if self.memory.now.has_website_token { "Saved" } else { "None" };
-                let line = field(look).child(if is_asked { self.text(look).w(px(220.0)) } else { text(state) });
+                let line = field(theme).child(if is_asked { self.text(theme).w(px(220.0)) } else { text(state) });
                 (text("Website token"), line)
             }
             Row::File(title, file) => (text(title), path(self.setup.folder.join(file).display().to_string())),
             Row::Log => (text("Log"), path(log_path().display().to_string())),
-            Row::WriteExamples => (text("Layouts, looks and filters"), push("Write examples", false)),
+            Row::WriteExamples => (text("Layouts, themes and filters"), push("Write examples", false)),
         };
         let is_large = matches!(row, Row::Setting(setting) if is_drawn(setting));
         let mut frame = div()
             .id(("row", place))
             .w_full()
-            .max_w(px(920.0))
             .min_h(px(38.0))
             .px(px(12.0))
             .py(px(7.0))
-            .rounded(look.radius)
+            .rounded(theme.radius)
             .flex()
             .gap_x(px(24.0))
             .gap_y(px(8.0))
@@ -577,15 +616,15 @@ impl App {
                 cx.notify();
             }));
         frame = if is_large {
-            // The page about looks starts with them, under the same name.
-            let is_named = !matches!(row, Row::Setting(setting) if setting.path == LOOK.path);
+            // The page about themes starts with them, under the same name.
+            let is_named = !matches!(row, Row::Setting(setting) if setting.path == THEME.path);
             frame.flex_col().children(is_named.then_some(title)).child(control)
         } else {
             let title = title.flex_1().min_w(px(120.0));
             frame.items_center().child(title).child(control.max_w(relative(0.66)))
         };
         if is_picked {
-            frame = frame.bg(look.picked);
+            frame = frame.bg(theme.picked);
         }
         if !matches!(row, Row::Setting(Setting { kind: Kind::Choice(..) | Kind::Amount(..), .. }) | Row::Key(_)) {
             frame = frame.cursor_pointer();
@@ -594,10 +633,10 @@ impl App {
     }
 
     /// What shows and changes the value of an option.
-    fn control(&self, setting: &'static Setting, look: &Look, cx: &mut Context<Self>) -> Div {
+    fn control(&self, setting: &'static Setting, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let button = |text: SharedString, is_chosen: bool, value: Value| {
             let id = SharedString::from(format!("{} {text}", setting.path));
-            choice(text, is_chosen, look).id(id).on_click(cx.listener(move |app, _, window, cx| {
+            choice(text, is_chosen, theme).id(id).on_click(cx.listener(move |app, _, window, cx| {
                 cx.stop_propagation();
                 app.choose(setting, Some(value.clone()), window, cx);
             }))
@@ -605,9 +644,9 @@ impl App {
         let row = div().flex().flex_wrap().items_center().gap(px(4.0)).justify_end();
         let settings = &self.setup.settings;
         match setting.kind {
-            Kind::Switch(_) => row.child(switch(settings.is_on(setting), look)),
-            Kind::Choice(..) if setting.path == LOOK.path => self.look_cards(look, cx),
-            Kind::Choice(..) if is_drawn(setting) => self.plans(setting, look, cx),
+            Kind::Switch(_) => row.child(switch(settings.is_on(setting), theme)),
+            Kind::Choice(..) if setting.path == THEME.path => self.theme_cards(theme, cx),
+            Kind::Choice(..) if is_drawn(setting) => self.plans(setting, theme, cx),
             Kind::Choice(..) => {
                 let now = settings.text(setting);
                 let choices = self.choices(setting).into_iter();
@@ -626,9 +665,9 @@ impl App {
                     button(choice, is_chosen, Value::Words(words))
                 });
                 let row = row.children(choices.collect::<Vec<_>>());
-                if self.asks_for(setting) { row.child(field(look).child(self.text(look).w(px(220.0)))) } else { row }
+                if self.asks_for(setting) { row.child(field(theme).child(self.text(theme).w(px(220.0)))) } else { row }
             }
-            Kind::Amount(_, _, range) => {
+            Kind::Amount(_, unit, range) => {
                 let amount = self.shown_amount(setting, cx);
                 let share = (amount - range[0]) / (range[1] - range[0]);
                 let area = Area::default();
@@ -638,16 +677,9 @@ impl App {
                     ((wanted / step).round() * step).clamp(least, most)
                 };
                 let (pressed, moved) = (area.clone(), area.clone());
-                let line = div()
+                let line = slider(share as f32, theme.current, theme.faint, &area)
                     .id(setting.path)
-                    .relative()
                     .w(px(130.0))
-                    .h(px(24.0))
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .child(bar(share as f32, look).w_full())
-                    .child(remember(&area))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |app, event: &MouseDownEvent, window, cx| {
@@ -661,13 +693,25 @@ impl App {
                             app.choose(setting, Some(Value::Amount(wanted)), window, cx);
                         }
                     }));
-                let shown = self.value_in_words(setting, cx);
-                row.flex_none().flex_nowrap().child(line).child(div().w(px(88.0)).text_right().child(shown))
+                // Along a longer range, a pixel would be too much.
+                let line = (range[1] <= MOST_ON_A_LINE).then_some(line);
+                let number = field(theme).w(px(76.0)).flex().justify_end().cursor_text();
+                let number = match self.asks_for(setting) {
+                    true => number.border_color(theme.current).child(self.text(theme)),
+                    false => number.child(self.shown_number(setting, cx)),
+                };
+                let number = number.id(SharedString::from(format!("{} number", setting.path)));
+                let number = number.on_click(cx.listener(move |app, _, window, cx| {
+                    cx.stop_propagation();
+                    app.use_row(Some(Row::Setting(setting)), window, cx);
+                }));
+                let unit = div().w(px(26.0)).text_color(theme.dim).child(unit);
+                row.flex_none().flex_nowrap().gap(px(12.0)).children(line).child(number).child(unit)
             }
-            Kind::Text(_) if self.asks_for(setting) => row.child(field(look).child(self.text(look).w(px(220.0)))),
+            Kind::Text(_) if self.asks_for(setting) => row.child(field(theme).child(self.text(theme).w(px(220.0)))),
             Kind::Text(_) => {
                 let text = Some(settings.text(setting)).filter(|text| !text.is_empty());
-                row.min_w_0().child(field(look).truncate().child(text.unwrap_or_else(|| "None".into())))
+                row.min_w_0().child(field(theme).truncate().child(text.unwrap_or_else(|| "None".into())))
             }
         }
     }
@@ -676,10 +720,10 @@ impl App {
         matches!(&self.ask, Some(Ask::Setting(asked)) if asked.path == setting.path)
     }
 
-    /// The looks, each one drawn as itself.
-    fn look_cards(&self, look: &Look, cx: &mut Context<Self>) -> Div {
-        let now = self.setup.settings.text(&LOOK);
-        let cards = self.setup.looks.iter().map(|(title, card)| {
+    /// The themes, each one drawn as itself.
+    fn theme_cards(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let now = self.setup.settings.text(&THEME);
+        let cards = self.setup.themes.iter().map(|(title, card)| {
             let lines = SAMPLE.iter().map(|(chatter, text)| {
                 let chatter = div().flex_none().font(card.name_font.clone()).text_color(card.current).child(*chatter);
                 let line = div().flex().gap(px(4.0)).overflow_hidden().child(chatter);
@@ -694,8 +738,8 @@ impl App {
                 .flex_1()
                 .min_w(px(170.0))
                 .p(px(3.0))
-                .rounded(look.radius)
-                .bg(if now == chosen { look.current } else { look.edge.opacity(0.0) })
+                .rounded(theme.radius)
+                .bg(if now == chosen { theme.current } else { theme.edge.opacity(0.0) })
                 .cursor_pointer()
                 .child(
                     div()
@@ -708,7 +752,7 @@ impl App {
                         .text_size(card.size)
                         .line_height(card.line_height)
                         .border_1()
-                        .border_color(look.faint)
+                        .border_color(theme.faint)
                         .rounded(card.radius)
                         .child(title.mb(px(5.0)))
                         .children(lines)
@@ -716,14 +760,14 @@ impl App {
                 )
                 .on_click(cx.listener(move |app, _, window, cx| {
                     cx.stop_propagation();
-                    app.choose(&LOOK, Some(Value::Text(chosen.clone())), window, cx);
+                    app.choose(&THEME, Some(Value::Text(chosen.clone())), window, cx);
                 }))
         });
         div().flex().flex_wrap().gap(px(5.0)).children(cards.collect::<Vec<_>>())
     }
 
     /// The layouts, drawn for a window of the shape that the option is about.
-    fn plans(&self, setting: &'static Setting, look: &Look, cx: &mut Context<Self>) -> Div {
+    fn plans(&self, setting: &'static Setting, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let shape =
             SHAPES.iter().find(|(known, _)| known.path == setting.path).map_or((16.0, 9.0), |(_, shape)| *shape);
         let now = self.setup.settings.text(setting);
@@ -733,12 +777,12 @@ impl App {
             let layout = self.setup.layouts.iter().find(|(name, _)| *name == named).map(|(_, layout)| layout);
             let is_chosen = now == chosen;
             let drawing = match layout {
-                Some(layout) => plan(layout, shape, look),
-                None => div().w(px(84.0)).h(px(PLAN)).bg(look.void),
+                Some(layout) => plan(layout, shape, theme),
+                None => div().w(px(84.0)).h(px(PLAN)).bg(theme.void),
             };
-            let frame = div().p(px(2.0)).bg(if is_chosen { look.current } else { look.edge }).child(drawing);
+            let frame = div().p(px(2.0)).bg(if is_chosen { theme.current } else { theme.edge }).child(drawing);
             let title = capitalized(&chosen);
-            let title = if is_chosen { name(title, look) } else { div().text_color(look.dim).child(title) };
+            let title = if is_chosen { name(title, theme) } else { div().text_color(theme.dim).child(title) };
             div()
                 .id(SharedString::from(format!("{} {chosen}", setting.path)))
                 .flex()
@@ -756,7 +800,7 @@ impl App {
         div().flex().flex_wrap().gap(px(14.0)).children(plans.collect::<Vec<_>>())
     }
 
-    fn delete_filter(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn delete_filter(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = self.setup.remove_filter(place) {
             self.say(format!("{error:#}"), cx);
         }
@@ -766,22 +810,22 @@ impl App {
 
 /// Whether the choices for an option are pictures.
 fn is_drawn(setting: &Setting) -> bool {
-    setting.path == LOOK.path || SHAPES.iter().any(|(shape, _)| shape.path == setting.path)
+    setting.path == THEME.path || SHAPES.iter().any(|(shape, _)| shape.path == setting.path)
 }
 
-fn title_of(look: &str) -> SharedString {
-    format!("look {look}").into()
+fn title_of(theme: &str) -> SharedString {
+    format!("theme {theme}").into()
 }
 
 /// A small drawing of a layout in a window of this shape.
-fn plan(layout: &Layout, (width, height): (f32, f32), look: &Look) -> Div {
+fn plan(layout: &Layout, (width, height): (f32, f32), theme: &Theme) -> Div {
     let scale = PLAN / height;
-    let placed = arrange(layout.panes(height > width, false), size(width, height), &look.measures());
+    let placed = arrange(layout.panes(height > width, false), size(width, height), &theme.measures());
     let panes = placed.iter().filter(|placed| !placed.place.is_brief).filter_map(|placed| {
         let color = match placed.place.pane {
-            Pane::Picture | Pane::Wall | Pane::Second => look.plan_picture,
-            Pane::Chat(_) | Pane::Mentions => look.plan_chat,
-            Pane::Tabs | Pane::Channels | Pane::Stills => look.plan_channels,
+            Pane::Picture | Pane::Wall | Pane::Second => theme.plan_picture,
+            Pane::Chat(_) | Pane::Mentions => theme.plan_chat,
+            Pane::Tabs | Pane::Channels | Pane::Stills => theme.plan_channels,
             _ => return None,
         };
         let area = placed.area;
@@ -791,7 +835,7 @@ fn plan(layout: &Layout, (width, height): (f32, f32), look: &Look) -> Div {
             pane.w(px((area.size.width * scale - gap).max(1.0))).h(px((area.size.height * scale - gap).max(1.0)));
         Some(pane)
     });
-    let drawing = div().relative().w(px(width * scale)).h(px(PLAN)).overflow_hidden().bg(look.void);
+    let drawing = div().relative().w(px(width * scale)).h(px(PLAN)).overflow_hidden().bg(theme.void);
     drawing.children(panes.collect::<Vec<_>>())
 }
 
@@ -817,9 +861,19 @@ mod tests {
     }
 
     #[test]
+    fn the_pages_turn_as_they_are_listed() {
+        let mut options = Options::default();
+        assert!(options.turn("J", 0));
+        assert_eq!(options.page, 1);
+        assert!(options.turn("K", 0) && options.turn("K", 0));
+        assert_eq!(options.page, PAGES.len() - 1);
+        assert!(!options.turn("L", 0) && !options.turn("H", 0));
+    }
+
+    #[test]
     fn rare_options_show_only_on_demand() {
         let mut options = Options::default();
-        options.turn_to(PAGES.iter().position(|(name, _)| *name == "Keys").expect("a page"), 0);
+        options.turn_to(PAGES.iter().position(|(name, _)| *name == "Keybindings").expect("a page"), 0);
         let few = options.rows(0).len();
         options.shows_all = true;
         assert!(options.rows(0).len() > few);

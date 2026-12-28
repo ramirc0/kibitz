@@ -13,8 +13,8 @@ use super::elements::{heading, over_window, raised};
 use super::{App, Page};
 use crate::account::Code;
 use crate::info::duration;
-use crate::look::Look;
 use crate::settings::CLIENT;
+use crate::theme::Theme;
 
 /// Where signing in is.
 pub enum SignIn {
@@ -126,7 +126,7 @@ impl App {
         cx.notify();
     }
 
-    pub(super) fn sign_in_box(&self, state: &SignIn, look: &Look, cx: &mut Context<Self>) -> Div {
+    pub(super) fn sign_in_box(&self, state: &SignIn, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let button = |text: &'static str| {
             div()
                 .id("sign-in-enter")
@@ -135,9 +135,9 @@ impl App {
                 .items_center()
                 .justify_center()
                 .py(px(9.0))
-                .rounded(look.radius)
-                .bg(look.current)
-                .text_color(look.on_current)
+                .rounded(theme.radius)
+                .bg(theme.current)
+                .text_color(theme.on_current)
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
                 .hover(|button| button.opacity(0.85))
@@ -149,27 +149,27 @@ impl App {
                 .py(px(16.0))
                 .flex()
                 .justify_center()
-                .font(look.code_font.clone())
+                .font(theme.code_font.clone())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(58.0))
                 .line_height(px(64.0))
-                .bg(look.picked)
-                .rounded(look.radius)
+                .bg(theme.picked)
+                .rounded(theme.radius)
                 .child(letters)
         };
-        let page = raised(look).w(px(640.0)).max_w(relative(0.92)).px(px(30.0)).py(px(26.0));
-        let page = page.flex().flex_col().gap(px(15.0)).child(heading("Sign in to Twitch", 22.0, look));
+        let page = raised(theme).w(px(640.0)).max_w(relative(0.92)).px(px(30.0)).py(px(26.0));
+        let page = page.flex().flex_col().gap(px(15.0)).child(heading("Sign in to Twitch", 22.0, theme));
         let page = match state {
-            SignIn::NoClient => page.child(div().text_color(look.dim).child("This build has no client ID.")),
-            SignIn::Asking => page.child(code("····  ····".into()).text_color(look.faint)),
+            SignIn::NoClient => page.child(div().text_color(theme.dim).child("This build has no client ID.")),
+            SignIn::Asking => page.child(code("····  ····".into()).text_color(theme.faint)),
             SignIn::Waiting(shown) => {
                 let left = shown.until.saturating_duration_since(Instant::now()).as_secs_f64();
-                let left = div().text_color(look.dim).child(duration(left));
+                let left = div().text_color(theme.dim).child(duration(left));
                 let row = div().flex().items_center().gap(px(16.0)).child(button("Open Twitch")).child(left);
                 page.child(code(shown.letters.clone())).child(row)
             }
             SignIn::Failed(problem) => page
-                .child(div().text_color(look.alert).child(problem.clone()))
+                .child(div().text_color(theme.alert).child(problem.clone()))
                 .child(div().flex().child(button("Try again"))),
         };
         let page = page.on_mouse_down_out(cx.listener(|app, _, _, cx| app.close_page(cx)));

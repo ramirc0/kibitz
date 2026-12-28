@@ -2,14 +2,13 @@
 
 use gpui::{Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px, relative};
 
-use super::elements::{face, field, heading, key, name, switch, typed_text};
+use super::elements::{face, field, heading, key, name, switch, typed_text, viewers};
 use super::panes::button;
 use super::{App, Mode};
 use crate::icons::{Icon, icon};
-use crate::info::short;
 use crate::keys::Command;
-use crate::look::Look;
 use crate::settings::{HISTORY, KEY_SET, Value};
+use crate::theme::Theme;
 
 /// Live channels that the page offers.
 const OFFERED: usize = 8;
@@ -17,26 +16,22 @@ const OFFERED: usize = 8;
 /// Keys, and what they do.
 type KeyTip = (&'static str, &'static str);
 
-/// Keys that show how the sets differ: `familiar`, then `vim`.
+/// Keys that show how the sets differ: `twitch`, then `vim`.
 const SETS: [(&str, &str, [KeyTip; 4]); 2] = [
-    (
-        "familiar",
-        "Familiar",
-        [("Ctrl-Tab", "Next channel"), ("f", "Fullscreen"), ("Enter", "Write"), ("Ctrl-f", "Search")],
-    ),
-    ("vim", "Vim", [("g t", "Next channel"), ("F", "Fullscreen"), ("i", "Write"), ("/", "Search")]),
+    ("twitch", "Twitch", [("Ctrl-Tab", "Next channel"), ("f", "Fullscreen"), ("Enter", "Write"), ("Ctrl-f", "Search")]),
+    ("vim", "Vim", [("g t", "Next channel"), ("f", "Fullscreen"), ("i", "Write"), ("/", "Search")]),
 ];
 
 impl App {
-    pub(super) fn first_page(&self, look: &Look, cx: &mut Context<Self>) -> Div {
-        let address = field(look)
+    pub(super) fn first_page(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let address = field(theme)
             .flex()
             .items_center()
             .px(px(16.0))
             .py(px(10.0))
             .text_size(px(20.0))
             .line_height(px(28.0))
-            .child(div().flex_none().text_color(look.dim).child("twitch.tv/"));
+            .child(div().flex_none().text_color(theme.dim).child("twitch.tv/"));
         // The picker lies over the page and has the line then.
         let address = if self.mode == Mode::Picking {
             address.child(typed_text(self.input(), px(20.0), px(28.0)))
@@ -45,25 +40,25 @@ impl App {
         };
         let address =
             address.id("address").on_click(cx.listener(|app, _, window, cx| app.enter(Mode::Picking, window, cx)));
-        let part = |text: &'static str| heading(text, 13.0, look).mt(px(16.0)).mb(px(8.0)).text_color(look.dim);
+        let part = |text: &'static str| heading(text, 13.0, theme).mt(px(16.0)).mb(px(8.0)).text_color(theme.dim);
         let chosen = self.setup.settings.text(&KEY_SET);
         let sets = SETS.map(|(set, title, keys)| {
             let rows = keys.map(|(typed, does)| {
-                let typed = div().w(px(70.0)).flex_none().flex().justify_end().child(key(typed, look));
+                let typed = div().w(px(70.0)).flex_none().flex().justify_end().child(key(typed, theme));
                 div().flex().items_center().gap(px(12.0)).h(px(22.0)).child(typed).child(does)
             });
-            let edge = if chosen == set { look.current } else { look.edge };
+            let edge = if chosen == set { theme.current } else { theme.edge };
             div()
                 .id(set)
                 .flex_1()
                 .px(px(16.0))
                 .py(px(12.0))
-                .bg(look.shelf)
+                .bg(theme.shelf)
                 .border_2()
                 .border_color(edge)
-                .rounded(look.radius)
+                .rounded(theme.radius)
                 .cursor_pointer()
-                .child(name(title, look).mb(px(6.0)))
+                .child(name(title, theme).mb(px(6.0)))
                 .children(rows)
                 .on_click(cx.listener(move |app, _, window, cx| {
                     app.choose(&KEY_SET, Some(Value::Text(set.into())), window, cx);
@@ -79,21 +74,21 @@ impl App {
             .justify_between()
             .cursor_pointer()
             .child(HISTORY.name)
-            .child(switch(has_past, look))
+            .child(switch(has_past, theme))
             .on_click(cx.listener(move |app, _, window, cx| {
                 app.choose(&HISTORY, Some(Value::Switch(!has_past)), window, cx);
                 app.ask_for_channel(window, cx);
             }));
         let entry = |id, sign: Icon, text: &'static str, does: Command, cx: &mut Context<Self>| {
-            let entry = div().flex().items_center().gap(px(8.0)).px(px(14.0)).py(px(6.0)).rounded(look.radius);
-            let entry = entry.bg(look.key).child(icon(sign, px(16.0))).child(text);
-            button(id, entry, does, cx).hover(|entry| entry.bg(look.edge))
+            let entry = div().flex().items_center().gap(px(8.0)).px(px(14.0)).py(px(6.0)).rounded(theme.radius);
+            let entry = entry.bg(theme.key).child(icon(sign, px(16.0))).child(text);
+            button(id, entry, does, cx).hover(|entry| entry.bg(theme.edge))
         };
         let is_signed_in = self.account.is_some();
         let sign_in = (!is_signed_in).then(|| {
             entry("first-sign-in", Icon::SignIn, "Sign in", Command::SignIn, cx)
-                .bg(look.current)
-                .text_color(look.on_current)
+                .bg(theme.current)
+                .text_color(theme.on_current)
         });
         let entries = div()
             .flex()
@@ -107,18 +102,18 @@ impl App {
             .max_w(relative(0.94))
             .flex()
             .flex_col()
-            .child(heading("Which channel?", 34.0, look).mb(px(10.0)))
+            .child(heading("Which channel?", 34.0, theme).mb(px(10.0)))
             .child(address)
-            .children(self.offered(look, cx))
+            .children(self.offered(theme, cx))
             .child(entries)
-            .child(part("Keys"))
+            .child(part("Keybindings"))
             .child(div().flex().gap(px(12.0)).children(sets))
             .child(past);
-        div().absolute().inset_0().bg(look.panel).flex().items_center().justify_center().child(page)
+        div().absolute().inset_0().bg(theme.panel).flex().items_center().justify_center().child(page)
     }
 
     /// The channels that fit what is typed, or that the viewer follows and that are live.
-    fn offered(&self, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
+    fn offered(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let found = self.matching_channels(cx);
         if found.is_empty() {
             return None;
@@ -134,20 +129,21 @@ impl App {
                 .gap(px(10.0))
                 .h(px(36.0))
                 .px(px(12.0))
-                .rounded(look.radius)
+                .rounded(theme.radius)
                 .cursor_pointer()
-                .hover(|row| row.bg(look.picked))
-                .child(face(info.as_ref(), &channel, px(24.0), look, cx))
-                .child(name(title, look))
+                .hover(|row| row.bg(theme.picked))
+                .child(face(info.as_ref(), &channel, px(24.0), theme, cx))
+                .child(name(title, theme))
                 .child(div().flex_1())
                 .children(info.map(|info| {
-                    div().flex().gap(px(16.0)).text_color(look.dim).child(info.category).child(short(info.viewers))
+                    let count = div().min_w(px(58.0)).flex().justify_end().child(viewers(info.viewers, theme));
+                    div().flex().gap(px(16.0)).text_color(theme.dim).child(info.category).child(count)
                 }))
                 .on_click(cx.listener(move |app, _, window, cx| {
                     app.enter(Mode::Normal, window, cx);
                     app.go_to(&channel, window, cx);
                 }));
-            if place == picked { row.bg(look.picked) } else { row }
+            if place == picked { row.bg(theme.picked) } else { row }
         });
         Some(div().mt(px(6.0)).children(rows.collect::<Vec<_>>()))
     }

@@ -8,7 +8,6 @@ use gpui::{
     ListAlignment, ListState, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Window, div, img, list, px,
 };
-use gpui_component::tooltip::Tooltip;
 use twitch::emotes::Provider;
 
 use crate::app::labels::{Clickable, Target, clickable};
@@ -16,8 +15,9 @@ use crate::app::player::{Area, remember};
 use crate::badges::is_shown;
 use crate::chat::{Line, Piece, address};
 use crate::filter::{Filter, Verdict};
-use crate::look::Look;
+use crate::hint;
 use crate::settings::{ANIMATE, DELETED, EMOTES_FROM, KEPT_MESSAGES, LAST_READ, Settings};
+use crate::theme::Theme;
 
 /// What the viewer did with a message.
 pub enum Click {
@@ -360,7 +360,7 @@ impl Room {
         (self.first()..from).rev().find(|number| self.matches(*number))
     }
 
-    /// Forgets how high the messages are, after the look has changed.
+    /// Forgets how high the messages are, after the theme has changed.
     pub fn measure_again(&mut self, cx: &mut Context<Self>) {
         self.list.remeasure();
         cx.notify();
@@ -416,35 +416,35 @@ impl Room {
     }
 
     fn row(&self, index: usize, room: &Entity<Self>, cx: &App) -> AnyElement {
-        let (look, settings) = (cx.global::<Look>(), cx.global::<Settings>());
+        let (theme, settings) = (cx.global::<Theme>(), cx.global::<Settings>());
         let Some(line) = self.lines.get(index).filter(|line| !self.is_hidden(line, settings)) else {
             return div().into_any_element();
         };
         let number = self.first() + index;
-        let (dim, faint) = if self.is_over { (look.over_dim, look.over_dim) } else { (look.dim, look.faint) };
+        let (dim, faint) = if self.is_over { (theme.over_dim, theme.over_dim) } else { (theme.dim, theme.faint) };
         let edged =
-            |row: Div, width: f32, color| row.pl(look.padding - px(width)).border_l(px(width)).border_color(color);
-        let mut row = div().w_full().px(look.padding).py(look.gap).flex().flex_wrap().items_center();
-        row = row.gap_x(look.size * 0.27);
+            |row: Div, width: f32, color| row.pl(theme.padding - px(width)).border_l(px(width)).border_color(color);
+        let mut row = div().w_full().px(theme.padding).py(theme.gap).flex().flex_wrap().items_center();
+        row = row.gap_x(theme.size * 0.27);
         if number % 2 == 1 && !self.is_over {
-            row = row.bg(look.stripe);
+            row = row.bg(theme.stripe);
         }
         if line.verdict >= Verdict::Highlight && self.kind != Kind::Mentions {
-            let fill = if self.is_over { look.alert.opacity(0.2) } else { look.alert_fill };
-            row = edged(row, 2.0, look.alert).bg(fill);
+            let fill = if self.is_over { theme.alert.opacity(0.2) } else { theme.alert_fill };
+            row = edged(row, 2.0, theme.alert).bg(fill);
         } else if line.is_first {
             row = edged(row, 2.0, dim);
         } else if line.notice.is_some() {
             row = edged(row, 2.0, faint);
         }
         if self.is_picked(number) {
-            let fill = if self.is_over { look.over_text.opacity(0.15) } else { look.picked };
-            row = edged(row, 3.0, look.current).bg(fill);
+            let fill = if self.is_over { theme.over_text.opacity(0.15) } else { theme.picked };
+            row = edged(row, 3.0, theme.current).bg(fill);
         }
         if self.left_at == Some(number) && index > 0 && settings.is_on(&LAST_READ) {
-            row = row.border_t_1().border_color(look.alert);
+            row = row.border_t_1().border_color(theme.alert);
         }
-        let small = || div().w_full().truncate().text_size(look.size - px(1.0)).text_color(faint);
+        let small = || div().w_full().truncate().text_size(theme.size - px(1.0)).text_color(faint);
         let origin = line.origin.as_ref();
         if let Some(origin) = origin.filter(|_| self.kind == Kind::Mentions) {
             row = row.child(small().child(format!("{origin}, {}", time_of_day(line.sent, "%H:%M"))));
@@ -452,17 +452,17 @@ impl Room {
         if let Some((name, text)) = &line.answers {
             row = row.child(small().child(SharedString::from(format!("to {name}: {text}"))));
         }
-        if !look.time_format.is_empty() && self.kind != Kind::Mentions {
-            row = row.child(div().text_color(faint).child(time_of_day(line.sent, &look.time_format)));
+        if !theme.time_format.is_empty() && self.kind != Kind::Mentions {
+            row = row.child(div().text_color(faint).child(time_of_day(line.sent, &theme.time_format)));
         }
         let place = origin.and_then(|origin| self.channels.iter().position(|channel| channel == origin));
         if let Some(place) = place.filter(|_| self.kind == Kind::Shared) {
             let number = div().flex_none().min_w(px(15.0)).px(px(3.0)).flex().justify_center();
             let number = number.text_size(px(11.0)).line_height(px(15.0)).font_weight(FontWeight::SEMIBOLD);
-            row = row.child(number.text_color(look.dim).bg(look.picked).child((place + 1).to_string()));
+            row = row.child(number.text_color(theme.dim).bg(theme.picked).child((place + 1).to_string()));
         }
         if let Some(notice) = &line.notice {
-            let is_alone = self.kind != Kind::Shared && look.time_format.is_empty();
+            let is_alone = self.kind != Kind::Shared && theme.time_format.is_empty();
             let text = div().min_w_0().text_color(dim).child(notice.clone());
             row = row.child(if is_alone { text.w_full() } else { text.flex_1() });
             if !line.pieces.is_empty() {
@@ -472,13 +472,13 @@ impl Room {
         if line.pieces.is_empty() {
             return row.into_any_element();
         }
-        row = row.children(self.badges(line, look, settings, cx));
-        let color = look.name_color(line.color);
+        row = row.children(self.badges(line, theme, settings, cx));
+        let color = theme.name_color(line.color);
         let text = if line.is_action { line.name.clone() } else { format!("{}:", line.name).into() };
         let name = div()
             .id(("name", number))
-            .font(look.name_font.clone())
-            .text_size(look.size + look.name_growth)
+            .font(theme.name_font.clone())
+            .text_size(theme.size + theme.name_growth)
             .text_color(color)
             .cursor_pointer()
             .hover(|name| name.underline())
@@ -491,13 +491,13 @@ impl Room {
         if line.is_action {
             row = row.italic();
         }
-        if line.is_deleted && settings.text(&DELETED) != "unchanged" {
+        if line.is_deleted && settings.text(&DELETED) != "shown" {
             row = row.line_through().text_color(faint);
         }
-        row.children(self.words(line, look, settings, cx)).into_any_element()
+        row.children(self.words(line, theme, settings, cx)).into_any_element()
     }
 
-    fn badges(&self, line: &Line, look: &Look, settings: &Settings, cx: &App) -> Vec<AnyElement> {
+    fn badges(&self, line: &Line, theme: &Theme, settings: &Settings, cx: &App) -> Vec<AnyElement> {
         let images = cx.global::<Images>();
         let badges = line.badges.iter().enumerate().filter(|(_, badge)| is_shown(badge, settings));
         let drawn = badges.filter_map(|(place, badge)| {
@@ -507,8 +507,8 @@ impl Room {
             let mut frame = div()
                 .id(SharedString::from(format!("{}-badge-{place}", line.id)))
                 .flex_none()
-                .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
-                .child(img(image.clone()).size(look.badge));
+                .tooltip(hint::with_image(image.clone(), title, None))
+                .child(img(image.clone()).size(theme.badge));
             if let Some(behind) = behind {
                 frame = frame.bg(behind);
             }
@@ -517,7 +517,7 @@ impl Room {
         drawn.collect()
     }
 
-    fn words(&self, line: &Line, look: &Look, settings: &Settings, cx: &App) -> Vec<AnyElement> {
+    fn words(&self, line: &Line, theme: &Theme, settings: &Settings, cx: &App) -> Vec<AnyElement> {
         let images = cx.global::<Images>();
         let services = settings.words(&EMOTES_FROM);
         let is_wanted =
@@ -527,20 +527,18 @@ impl Room {
             let id = || SharedString::from(format!("{}-{place}", line.id));
             match piece {
                 Piece::Emote { name, url, from, is_stacked } if is_wanted(from) => {
-                    let title = SharedString::from(format!("{name}, {}", from.label()));
                     let emote = match images.0.get(url) {
                         Some(image) => {
+                            let hint = hint::with_image(image.clone(), name.clone(), Some(from.label().into()));
                             // Lines keep their height, so that a large emote reaches over its neighbors.
-                            let beyond = ((look.line_height - look.emote) / 2.0).min(px(0.0));
-                            let image = img(image.clone()).h(look.emote).my(beyond);
+                            let beyond = ((theme.line_height - theme.emote) / 2.0).min(px(0.0));
+                            let image = img(image.clone()).h(theme.emote).my(beyond);
                             // Only an image with a name moves.
                             let image = match settings.is_on(&ANIMATE) {
                                 true => image.id("moving").into_any_element(),
                                 false => image.into_any_element(),
                             };
-                            let tooltip =
-                                move |window: &mut Window, cx: &mut App| Tooltip::new(title.clone()).build(window, cx);
-                            div().id(id()).child(image).tooltip(tooltip).into_any_element()
+                            div().id(id()).child(image).tooltip(hint).into_any_element()
                         }
                         None => div().child(name.clone()).into_any_element(),
                     };
@@ -553,14 +551,14 @@ impl Room {
                     }
                 }
                 Piece::Emoji { text, url } => words.push(match images.0.get(url) {
-                    Some(image) => img(image.clone()).size(look.size * 1.4).into_any_element(),
+                    Some(image) => img(image.clone()).size(theme.size * 1.4).into_any_element(),
                     None => div().child(text.clone()).into_any_element(),
                 }),
                 Piece::Word(word) | Piece::Name(word) | Piece::Link(word) | Piece::Emote { name: word, .. } => {
                     let is_found = !self.wanted.is_empty() && word.to_lowercase().contains(&self.wanted);
                     let mut text = div().min_w_0().child(word.clone());
                     if is_found {
-                        text = text.bg(look.alert).text_color(look.panel);
+                        text = text.bg(theme.alert).text_color(theme.panel);
                     }
                     words.push(match piece {
                         Piece::Name(_) => text.font_weight(FontWeight::SEMIBOLD).into_any_element(),
@@ -584,7 +582,7 @@ impl Room {
 impl Render for Room {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.clickable.borrow_mut().clear();
-        let look = cx.global::<Look>();
+        let theme = cx.global::<Theme>();
         let room = cx.entity();
         let rows = list(self.list.clone(), move |index, _, cx| {
             let number = room.read(cx).first() + index;
@@ -613,10 +611,10 @@ impl Render for Room {
         });
         div()
             .size_full()
-            .text_color(if self.is_over { look.over_text } else { look.text })
-            .font(look.font.clone())
-            .text_size(look.size)
-            .line_height(look.line_height)
+            .text_color(if self.is_over { theme.over_text } else { theme.text })
+            .font(theme.font.clone())
+            .text_size(theme.size)
+            .line_height(theme.line_height)
             .child(rows.size_full())
     }
 }

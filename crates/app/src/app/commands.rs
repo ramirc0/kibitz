@@ -12,7 +12,7 @@ use crate::keys::{Command, Order, Reading, name_of};
 use crate::layout::{Chatters, Pane};
 use crate::moment::Moment;
 use crate::room::Room;
-use crate::settings::{ALERT_LIVE, ALWAYS, CLIP_LENGTH, KEY_MENU, KEY_MENU_DELAY, KEY_TIMEOUT, LOOK, Setting, Value};
+use crate::settings::{ALERT_LIVE, ALWAYS, CLIP_LENGTH, KEY_MENU, KEY_MENU_DELAY, KEY_TIMEOUT, Setting, THEME, Value};
 
 /// Messages that `Ctrl-d` skips.
 const HALF_A_PAGE: isize = 12;
@@ -282,7 +282,7 @@ impl App {
         match &order.command {
             Command::Nothing => {}
             Command::Layout(name) => self.change_layout(name, window, cx),
-            Command::NextLook => self.change_look(window, cx),
+            Command::NextTheme => self.change_theme(window, cx),
             Command::Help => {
                 self.page = match self.page {
                     Some(Page::Help) => None,
@@ -568,16 +568,16 @@ impl App {
         }
     }
 
-    pub(super) fn change_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let looks = &self.setup.looks;
-        let now = self.look.clone().unwrap_or_else(|| self.setup.settings.text(&LOOK));
-        let place = looks.iter().position(|(name, _)| *name == now).map_or(0, |place| place + 1);
-        let name = looks[place % looks.len()].0.clone();
-        if self.look.is_some() {
-            self.look = Some(name);
+    pub(super) fn change_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let themes = &self.setup.themes;
+        let now = self.theme.clone().unwrap_or_else(|| self.setup.settings.text(&THEME));
+        let place = themes.iter().position(|(name, _)| *name == now).map_or(0, |place| place + 1);
+        let name = themes[place % themes.len()].0.clone();
+        if self.theme.is_some() {
+            self.theme = Some(name);
             self.wear(window, cx);
         } else {
-            self.choose(&LOOK, Some(Value::Text(name)), window, cx);
+            self.choose(&THEME, Some(Value::Text(name)), window, cx);
         }
     }
 
@@ -656,7 +656,7 @@ impl App {
     fn play_from_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, sent)) = self.go_to_picked_message(window, cx) else { return };
         if self.watched() != self.current {
-            return self.say("The picture is pinned", cx);
+            return self.say("Video is pinned", cx);
         }
         self.on_screen(|screen| screen.go_to(Moment(sent * 1000) + -REACTION));
     }

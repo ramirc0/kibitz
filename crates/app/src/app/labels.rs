@@ -7,7 +7,7 @@ use gpui::{Bounds, Context, Div, FontWeight, IntoElement, ParentElement, Pixels,
 
 use super::App;
 use crate::keys::Command;
-use crate::look::Look;
+use crate::theme::Theme;
 
 /// The letters of labels, those under the fingers first.
 const LETTERS: &str = "asdfghjklweruio";
@@ -77,7 +77,7 @@ impl App {
         }
     }
 
-    pub(super) fn labels(&self, look: &Look) -> Vec<Div> {
+    pub(super) fn labels(&self, theme: &Theme) -> Vec<Div> {
         let Some(labels) = &self.labels else { return Vec::new() };
         let left =
             labels.targets.iter().filter_map(|(name, bounds, _)| Some((name.strip_prefix(&labels.typed)?, bounds)));
@@ -87,12 +87,12 @@ impl App {
                 .left(bounds.left())
                 .top(bounds.top())
                 .px(px(4.0))
-                .bg(look.alert)
-                .text_color(look.panel)
+                .bg(theme.alert)
+                .text_color(theme.panel)
                 .text_size(px(11.5))
                 .line_height(px(16.0))
-                .rounded(look.radius / 2.0)
-                .font(look.code_font.clone())
+                .rounded(theme.radius / 2.0)
+                .font(theme.code_font.clone())
                 .font_weight(FontWeight::BOLD)
                 .child(name.to_uppercase())
         });

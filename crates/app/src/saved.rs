@@ -90,9 +90,9 @@ pub enum Next {
 }
 
 impl SavedChat {
-    /// The chat with these messages, which are in order.
-    pub fn new(lines: Vec<Line>) -> Self {
-        Self { lines, shown: 0..0 }
+    /// Takes all messages of the recording so far, in order. What shows stays.
+    pub fn grow(&mut self, lines: Vec<Line>) {
+        self.lines = lines;
     }
 
     /// The messages at these places.
@@ -135,7 +135,7 @@ mod tests {
     #[test]
     fn chat_follows_the_picture_and_its_jumps() {
         let lines = (0..1000).map(|number| Line { sent: i64::from(number) * 10, ..Line::made_up(number) });
-        let mut chat = SavedChat::new(lines.collect());
+        let mut chat = SavedChat { lines: lines.collect(), shown: 0..0 };
         assert_eq!(chat.go_to(25), Some(Next::More(0..3)));
         assert_eq!(chat.go_to(29), None);
         assert_eq!(chat.go_to(45), Some(Next::More(3..5)));

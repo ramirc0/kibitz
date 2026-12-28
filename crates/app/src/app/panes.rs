@@ -6,16 +6,17 @@ use gpui::{
     size,
 };
 
-use super::elements::{field, heading, hint, over_window, raised, tip, tips, typed_text};
+use super::elements::{field, heading, over_window, raised, tip, tips, typed_text};
 use super::labels::{Target, clickable};
 use super::{App, Mode, Page};
+use crate::hint;
 use crate::icons::{Icon, icon};
 use crate::keys::Command;
 use crate::layout::arrangement::{ASPECT, Placed, arrange};
 use crate::layout::{Chatters, Edges, Length, Pane, Place};
-use crate::look::Look;
 use crate::picture::Picture;
 use crate::settings::{CHAT_SIDE, CHAT_WIDTH, STATUS_LINE};
+use crate::theme::Theme;
 
 /// The height of the bar above a page.
 const PAGE_BAR: f32 = 46.0;
@@ -61,13 +62,13 @@ impl App {
     }
 
     /// The panes that show now.
-    pub(super) fn places(&self, look: &Look) -> Vec<Place> {
+    pub(super) fn places(&self, theme: &Theme) -> Vec<Place> {
         if self.shows_page() {
             let status = self.shows_status(false).then(|| Place::of(Pane::Status));
             return [Place::of(Pane::Page)].into_iter().chain(status).collect();
         }
         let layout = self.layout().panes(self.is_tall(), self.second.is_some());
-        layout.iter().filter_map(|place| self.shown(place, look)).collect()
+        layout.iter().filter_map(|place| self.shown(place, theme)).collect()
     }
 
     /// Whether panes show that a layout has only for a moment.
@@ -87,13 +88,13 @@ impl App {
             // What is typed there has to show.
             "never" => self.mode == Mode::Searching,
             "always" => true,
-            "on a key press" => has_news,
+            "on key press" => has_news,
             _ => has_news || !is_brief,
         }
     }
 
     /// The place as it is now, with what is inside it. Nothing if it does not show.
-    fn shown(&self, place: &Place, look: &Look) -> Option<Place> {
+    fn shown(&self, place: &Place, theme: &Theme) -> Option<Place> {
         let shows = match &place.pane {
             Pane::Status => self.shows_status(place.is_brief),
             Pane::Channels => self.shows_list,
@@ -106,11 +107,11 @@ impl App {
         if !shows {
             return None;
         }
-        let inside = |inner: &[Place]| inner.iter().filter_map(|place| self.shown(place, look)).collect::<Vec<_>>();
+        let inside = |inner: &[Place]| inner.iter().filter_map(|place| self.shown(place, theme)).collect::<Vec<_>>();
         let pane = match &place.pane {
             Pane::Row(inner) => Pane::Row(self.on_chosen_side(inside(inner))),
             Pane::Column(inner) => Pane::Column(inside(inner)),
-            Pane::Layers(inner) => Pane::Layers(self.over_each_other(inside(inner), look)),
+            Pane::Layers(inner) => Pane::Layers(self.over_each_other(inside(inner), theme)),
             // Without chat, the names of the channels are enough.
             Pane::Stills if !self.shows_chat => Pane::Tabs,
             pane => pane.clone(),
@@ -136,8 +137,8 @@ impl App {
     }
 
     /// Arranges what lies over a picture.
-    fn over_each_other(&self, mut layers: Vec<Place>, look: &Look) -> Vec<Place> {
-        let status = f32::from(look.status_height);
+    fn over_each_other(&self, mut layers: Vec<Place>, theme: &Theme) -> Vec<Place> {
+        let status = f32::from(theme.status_height);
         if self.is_fullscreen {
             self.change_switcher(&mut layers);
         }
@@ -172,7 +173,7 @@ impl App {
         (names.pane, names.edges) = (pane, edges);
     }
 
-    fn pane(&self, placed: &Placed, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    fn pane(&self, placed: &Placed, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mut room = placed.area;
         let is_moved = placed.is_over && matches!(placed.place.pane, Pane::Chat(_));
         if let Some(chosen) = self.floating.chat.filter(|_| is_moved) {
@@ -190,36 +191,37 @@ impl App {
         match &placed.place.pane {
             Pane::Row(_) | Pane::Column(_) | Pane::Layers(_) => area.into_any_element(),
             Pane::Tabs => {
-                let tabs = area.occlude().bg(look.bar).border_b_1().border_color(look.line);
-                tabs.child(self.tabs(look, cx)).into_any_element()
+                let tabs = area.occlude().bg(theme.bar).border_b_1().border_color(theme.line);
+                tabs.child(self.tabs(theme, cx)).into_any_element()
             }
             Pane::Channels => {
-                let list = area.occlude().bg(look.panel).border_r_1().border_color(look.line);
-                list.child(self.channels(look, cx)).into_any_element()
+                let list = area.occlude().bg(theme.panel).border_r_1().border_color(theme.line);
+                list.child(self.channels(theme, cx)).into_any_element()
             }
             Pane::Stills => {
-                area.occlude().bg(look.panel).child(self.stills(size.width, size.height, look, cx)).into_any_element()
+                area.occlude().bg(theme.panel).child(self.stills(size.width, size.height, theme, cx)).into_any_element()
             }
             Pane::Picture => {
-                let picture = self.watched_picture(place(fitted(room)).bg(black()), look, cx);
-                let nudge = self.nudge(look).filter(|_| !self.is_busy() && !self.shows_stats && !self.shows_switcher());
-                let picture = picture.children(self.pinned_label(look)).children(nudge);
-                let controls = self.shows_controls().then(|| self.controls(look, cx));
+                let picture = self.watched_picture(place(fitted(room)).bg(black()), theme, cx);
+                let nudge =
+                    self.nudge(theme).filter(|_| !self.is_busy() && !self.shows_stats && !self.shows_switcher());
+                let picture = picture.children(self.pinned_label(theme)).children(nudge);
+                let controls = self.shows_controls().then(|| self.controls(theme, cx));
                 div().child(picture.children(controls)).into_any_element()
             }
-            Pane::Wall => area.child(self.wall(look, cx)).into_any_element(),
-            Pane::Second => self.second_pane(place(room), look, cx).into_any_element(),
+            Pane::Wall => area.child(self.wall(theme, cx)).into_any_element(),
+            Pane::Second => self.second_pane(place(room), theme, cx).into_any_element(),
             Pane::Caption { is_line: true } => {
-                area.bg(look.panel).child(self.caption_line(look, cx)).into_any_element()
+                area.bg(theme.panel).child(self.caption_line(theme, cx)).into_any_element()
             }
-            Pane::Caption { .. } => area.child(self.captions(look, cx)).into_any_element(),
-            Pane::Page => area.occlude().bg(look.panel).children(self.page(size.width, look, cx)).into_any_element(),
+            Pane::Caption { .. } => area.child(self.captions(size, theme, cx)).into_any_element(),
+            Pane::Page => area.occlude().bg(theme.panel).children(self.page(size.width, theme, cx)).into_any_element(),
             Pane::Names => {
-                area.flex().flex_col().justify_end().items_start().child(self.names(look, cx)).into_any_element()
+                area.flex().flex_col().justify_end().items_start().child(self.names(theme, cx)).into_any_element()
             }
-            Pane::Chat(chatters) => self.chat(area, *chatters, is_over, look, cx).into_any_element(),
-            Pane::Mentions => self.mentions_pane(area, look, cx).into_any_element(),
-            Pane::Status => self.status(area, size.width, look, cx).into_any_element(),
+            Pane::Chat(chatters) => self.chat(area, *chatters, is_over, theme, cx).into_any_element(),
+            Pane::Mentions => self.mentions_pane(area, theme, cx).into_any_element(),
+            Pane::Status => self.status(area, size.width, theme, cx).into_any_element(),
         }
     }
 
@@ -230,21 +232,21 @@ impl App {
     }
 
     /// The page that has the window to itself, below a bar with its name.
-    fn page(&self, width: f32, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
+    fn page(&self, width: f32, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let (sign, title, body) = match &self.page {
-            Some(Page::Options(options)) => (Icon::Settings, "Settings", self.options(options, width, look, cx)),
-            Some(Page::Recordings(page)) => (Icon::Recordings, "Recordings", self.library_page(page, width, look, cx)),
+            Some(Page::Options(options)) => (Icon::Settings, "Settings", self.options(options, width, theme, cx)),
+            Some(Page::Recordings(page)) => (Icon::Recordings, "Recordings", self.library_page(page, width, theme, cx)),
             _ => return None,
         };
         let close = div()
             .id("close-page")
             .p(px(6.0))
-            .rounded(look.radius)
-            .text_color(look.dim)
+            .rounded(theme.radius)
+            .text_color(theme.dim)
             .cursor_pointer()
-            .hover(|close| close.bg(look.picked).text_color(look.text))
+            .hover(|close| close.bg(theme.picked).text_color(theme.text))
             .child(icon(Icon::Close, px(18.0)))
-            .tooltip(hint("Close".into(), "Escape".to_owned()))
+            .tooltip(hint::with_key("Close".into(), "Escape".to_owned()))
             .on_click(cx.listener(|app, _, _, cx| app.close_page(cx)));
         let bar = div()
             .flex_none()
@@ -254,11 +256,11 @@ impl App {
             .flex()
             .items_center()
             .gap(px(10.0))
-            .bg(look.bar)
+            .bg(theme.bar)
             .border_b_1()
-            .border_color(look.line)
+            .border_color(theme.line)
             .child(icon(sign, px(18.0)))
-            .child(heading(title, 16.0, look))
+            .child(heading(title, 16.0, theme))
             .child(div().flex_1())
             .child(close);
         let page = div().size_full().flex().flex_col().child(bar);
@@ -266,8 +268,8 @@ impl App {
     }
 
     /// The line in which something is typed.
-    pub(super) fn text(&self, look: &Look) -> Div {
-        typed_text(self.input(), look.size, look.line_height)
+    pub(super) fn text(&self, theme: &Theme) -> Div {
+        typed_text(self.input(), theme.size, theme.line_height)
     }
 
     /// An icon that does something when it is clicked. What that is shows when the mouse rests on it.
@@ -276,12 +278,12 @@ impl App {
         sign: Icon,
         size: Pixels,
         does: Command,
-        look: &Look,
+        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let part = div().relative().flex().flex_none().items_center().justify_center().rounded(look.radius);
+        let part = div().relative().flex().flex_none().items_center().justify_center().rounded(theme.radius);
         let part = part.child(clickable(&self.areas.clickable, Target::Command(does.clone()))).child(icon(sign, size));
-        let hint = hint(does.does(), self.key_of(&does));
+        let hint = hint::with_key(does.does(), self.key_of(&does));
         button(SharedString::from(does.name()), part, does, cx).tooltip(hint)
     }
 
@@ -291,36 +293,37 @@ impl App {
     }
 
     /// What lies over everything.
-    fn boxes(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn boxes(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut boxes = Vec::new();
         match &self.page {
-            Some(Page::Help) => boxes.push(self.help(look, cx).into_any_element()),
-            Some(Page::Card(card)) => boxes.push(self.card(card, look, cx).into_any_element()),
-            Some(Page::SignIn(state)) => boxes.push(self.sign_in_box(state, look, cx).into_any_element()),
-            Some(Page::Mentions) if !self.shows_chat => boxes.push(self.mentions_box(look, cx).into_any_element()),
+            Some(Page::Help) => boxes.push(self.help(theme, cx).into_any_element()),
+            Some(Page::Card(card)) => boxes.push(self.card(card, theme, cx).into_any_element()),
+            Some(Page::SignIn(state)) => boxes.push(self.sign_in_box(state, theme, cx).into_any_element()),
+            Some(Page::Mentions) if !self.shows_chat => boxes.push(self.mentions_box(theme, cx).into_any_element()),
             _ => {}
         }
         match self.mode {
-            Mode::Picking if !self.tabs.is_empty() => boxes.push(self.picker(look, cx).into_any_element()),
-            Mode::Commanding => boxes.push(self.command_box(look, cx).into_any_element()),
-            Mode::Asking if !self.asks_in_place() => boxes.push(self.question(look).into_any_element()),
+            Mode::Picking if !self.tabs.is_empty() => boxes.push(self.picker(theme, cx).into_any_element()),
+            Mode::Commanding => boxes.push(self.command_box(theme, cx).into_any_element()),
+            Mode::Asking if !self.asks_in_place() => boxes.push(self.question(theme).into_any_element()),
             _ => {}
         }
-        boxes.extend(self.key_menu(look).map(IntoElement::into_any_element));
+        boxes.extend(self.key_menu(theme).map(IntoElement::into_any_element));
         boxes
     }
 
     /// A question that no page has a place for.
-    fn question(&self, look: &Look) -> Div {
-        let footer = tips([tip("Enter", "OK", look), tip("Escape", "Cancel", look)].map(Div::into_any_element), look);
-        let question = raised(look).w(px(560.0)).child(field(look).m(px(16.0)).child(self.text(look))).child(footer);
+    fn question(&self, theme: &Theme) -> Div {
+        let footer =
+            tips([tip("Enter", "OK", theme), tip("Escape", "Cancel", theme)].map(Div::into_any_element), theme);
+        let question = raised(theme).w(px(560.0)).child(field(theme).m(px(16.0)).child(self.text(theme))).child(footer);
         over_window().pt(px(160.0)).flex().justify_center().items_start().child(question)
     }
 
     /// The messages that mention the viewer, where no chat shows.
-    fn mentions_box(&self, look: &Look, cx: &mut Context<Self>) -> Div {
-        let pane = self.mentions_pane(div().size_full().relative(), look, cx);
-        let mentions = raised(look).w(px(620.0)).h(px(560.0)).overflow_hidden().child(pane);
+    fn mentions_box(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let pane = self.mentions_pane(div().size_full().relative(), theme, cx);
+        let mentions = raised(theme).w(px(620.0)).h(px(560.0)).overflow_hidden().child(pane);
         over_window().flex().items_center().justify_center().child(mentions)
     }
 }
@@ -329,7 +332,7 @@ impl Render for App {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.collect_pictures();
         self.areas.clickable.borrow_mut().clear();
-        let look = cx.global::<Look>().clone();
+        let theme = cx.global::<Theme>().clone();
         let frame = div()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::press_early))
@@ -339,25 +342,25 @@ impl Render for App {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(look.void)
-            .font(look.font.clone())
-            .text_size(look.size)
-            .line_height(look.line_height)
-            .text_color(look.text);
+            .bg(theme.void)
+            .font(theme.font.clone())
+            .text_size(theme.size)
+            .line_height(theme.line_height)
+            .text_color(theme.text);
         if self.tabs.is_empty() && !self.shows_page() {
-            let first = self.first_page(&look, cx);
-            return frame.child(first).children(self.boxes(&look, cx)).children(self.labels(&look));
+            let first = self.first_page(&theme, cx);
+            return frame.child(first).children(self.boxes(&theme, cx)).children(self.labels(&theme));
         }
-        let places = self.places(&look);
+        let places = self.places(&theme);
         let window_size = size(f32::from(self.size.width), f32::from(self.size.height));
-        let mut placed = arrange(&places, window_size, &look.measures());
+        let mut placed = arrange(&places, window_size, &theme.measures());
         // The line at the bottom stays readable under everything that lies over a picture.
         placed.sort_by_key(|placed| placed.is_over);
         let is_bare = placed.iter().any(|placed| placed.is_over);
-        let panes: Vec<_> = placed.iter().map(|placed| self.pane(placed, &look, cx)).collect();
-        let labels = self.labels(&look);
+        let panes: Vec<_> = placed.iter().map(|placed| self.pane(placed, &theme, cx)).collect();
+        let labels = self.labels(&theme);
         let frame = if is_bare { frame.bg(black()) } else { frame };
-        frame.children(panes).children(self.boxes(&look, cx)).children(labels)
+        frame.children(panes).children(self.boxes(&theme, cx)).children(labels)
     }
 }
 

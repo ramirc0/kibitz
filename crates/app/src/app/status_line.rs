@@ -8,17 +8,17 @@ use super::{App, Mode, Page};
 use crate::icons::{Icon, icon};
 use crate::info::duration;
 use crate::keys::Command;
-use crate::look::{Look, ModeStyle};
+use crate::theme::{ModeStyle, Theme};
 
 /// The width below which only what matters most has room.
 const NARROW: f32 = 1100.0;
 
-fn text_size(look: &Look) -> Pixels {
-    look.size.min(px(13.0)).max(px(12.0))
+fn text_size(theme: &Theme) -> Pixels {
+    theme.size.min(px(13.0)).max(px(12.0))
 }
 
-fn line_height(look: &Look) -> Pixels {
-    look.status_height - px(4.0)
+fn line_height(theme: &Theme) -> Pixels {
+    theme.status_height - px(4.0)
 }
 
 impl App {
@@ -39,80 +39,80 @@ impl App {
         }
     }
 
-    pub(super) fn status(&self, area: Div, width: f32, look: &Look, cx: &mut Context<Self>) -> Div {
+    pub(super) fn status(&self, area: Div, width: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let is_narrow = width < NARROW;
         let mode = div().h_full().flex().flex_none().items_center().min_w(px(96.0)).px(px(12.0));
-        let mode = match look.mode {
-            ModeStyle::Plain => mode.font_weight(FontWeight::BOLD).text_color(look.current),
-            ModeStyle::Filled => mode.font_weight(FontWeight::BOLD).bg(look.current).text_color(look.on_current),
+        let mode = match theme.mode {
+            ModeStyle::Plain => mode.font_weight(FontWeight::BOLD).text_color(theme.current),
+            ModeStyle::Filled => mode.font_weight(FontWeight::BOLD).bg(theme.current).text_color(theme.on_current),
             ModeStyle::Italic => {
-                mode.font(look.name_font.clone()).italic().text_size(px(15.0)).text_color(look.current)
+                mode.font(theme.name_font.clone()).italic().text_size(px(15.0)).text_color(theme.current)
             }
         };
         let name = self.mode_name();
-        let name = if look.mode == ModeStyle::Italic { name.to_owned() } else { name.to_uppercase() };
+        let name = if theme.mode == ModeStyle::Italic { name.to_owned() } else { name.to_uppercase() };
         let mut line = area
             .occlude()
             .flex()
             .items_center()
             .gap(px(18.0))
             .pr(px(12.0))
-            .bg(look.bar)
+            .bg(theme.bar)
             .border_t_1()
-            .border_color(look.line)
-            .text_color(look.dim)
-            .text_size(text_size(look))
-            .line_height(line_height(look))
+            .border_color(theme.line)
+            .text_color(theme.dim)
+            .text_size(text_size(theme))
+            .line_height(line_height(theme))
             .child(mode.child(name));
         line = match self.mode {
-            Mode::Searching => line.children(self.search_facts(look, cx)),
-            _ if self.is_searching(cx) => line.children(self.search_facts(look, cx)),
-            _ => line.children(self.playing_facts(is_narrow, look)),
+            Mode::Searching => line.children(self.search_facts(theme, cx)),
+            _ if self.is_searching(cx) => line.children(self.search_facts(theme, cx)),
+            _ => line.children(self.playing_facts(is_narrow, theme)),
         };
         if let Some(mistake) = self.setup.mistakes.first() {
-            line = line.child(div().min_w_0().truncate().text_color(look.alert).child(mistake.clone()));
+            line = line.child(div().min_w_0().truncate().text_color(theme.alert).child(mistake.clone()));
         } else if let Some((note, _)) = &self.note {
-            line = line.child(div().min_w_0().truncate().text_color(look.text).child(note.clone()));
+            line = line.child(div().min_w_0().truncate().text_color(theme.text).child(note.clone()));
         }
         let typed = div()
             .flex_none()
-            .font(look.code_font.clone())
+            .font(theme.code_font.clone())
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(look.alert)
+            .text_color(theme.alert)
             .child(self.typed.join(" "));
-        line = line.child(div().flex_1()).child(typed).children(self.recording_facts(look));
+        line = line.child(div().flex_1()).child(typed).children(self.recording_facts(theme));
         let free = self.desk.room.filter(|_| !is_narrow);
         line = line.children(free.map(|free| part(format!("{:.0} GB free", free.free as f64 / 1e9))));
         if self.account.is_none() {
-            let sign_in = div().flex().flex_none().items_center().gap(px(5.0)).text_color(look.current);
+            let sign_in = div().flex().flex_none().items_center().gap(px(5.0)).text_color(theme.current);
             let sign_in = sign_in.child(icon(Icon::SignIn, px(14.0))).child("Sign in");
             line = line.child(button("status-sign-in", sign_in, Command::SignIn, cx));
         }
         let pages = [(Icon::Recordings, Command::Recordings), (Icon::Settings, Command::Settings)];
         line.children(pages.map(|(sign, does)| {
-            self.icon_button(sign, px(15.0), does, look, cx).hover(|page| page.text_color(look.text))
+            self.icon_button(sign, px(15.0), does, theme, cx).hover(|page| page.text_color(theme.text))
         }))
     }
 
-    fn search_facts(&self, look: &Look, cx: &gpui::App) -> Vec<Div> {
+    fn search_facts(&self, theme: &Theme, cx: &gpui::App) -> Vec<Div> {
         let (place, count) = self.room().map_or((0, 0), |room| room.read(cx).matching());
         let searched = self.room().map_or(SharedString::default(), |room| room.read(cx).searched());
-        let code = div().flex_none().flex().items_center().font(look.code_font.clone()).text_color(look.text);
+        let code = div().flex_none().flex().items_center().font(theme.code_font.clone()).text_color(theme.text);
         let code = if self.mode == Mode::Searching {
-            code.child("/").child(typed_text(self.input(), text_size(look), line_height(look)).w(px(220.0)))
+            code.child("/").child(typed_text(self.input(), text_size(theme), line_height(theme)).w(px(220.0)))
         } else {
             code.child(format!("/{searched}"))
         };
         let found = if place > 0 { format!("{place} of {count}") } else { format!("{count} found") };
-        let moves = [Command::NextMatch, Command::PreviousMatch].map(|command| quiet_key(self.key_of(&command), look));
+        let moves = [Command::NextMatch, Command::PreviousMatch].map(|command| quiet_key(self.key_of(&command), theme));
         vec![code, part(found), div().flex_none().flex().gap(px(5.0)).children(moves)]
     }
 
     /// The channel, its quality and how far behind it is.
-    fn playing_facts(&self, is_narrow: bool, look: &Look) -> Vec<Div> {
+    fn playing_facts(&self, is_narrow: bool, theme: &Theme) -> Vec<Div> {
         let Some(tab) = self.tabs.get(self.watched()) else { return Vec::new() };
         let label = |index: usize| {
-            let name = div().flex_none().text_color(look.text);
+            let name = div().flex_none().text_color(theme.text);
             name.child(format!("{} {}", index + 1, self.tabs[index].title()))
         };
         let second = self.tabs.iter().position(|tab| Some(&tab.name) == self.second.as_ref());
@@ -155,9 +155,10 @@ impl App {
         facts
     }
 
-    fn recording_facts(&self, look: &Look) -> Vec<Div> {
+    fn recording_facts(&self, theme: &Theme) -> Vec<Div> {
         let running = self.desk.running().map(|(name, progress)| {
-            let recorded = div().flex_none().flex().items_center().gap(px(6.0)).child(dot(look)).child(name.to_owned());
+            let recorded =
+                div().flex_none().flex().items_center().gap(px(6.0)).child(dot(theme)).child(self.display_name(name));
             recorded.child(super::library_page::size(progress.bytes as u64))
         });
         running.collect()

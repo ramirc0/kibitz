@@ -140,6 +140,8 @@ async fn stay_signed_in(http: reqwest::Client, mut token: Token, sender: Unbound
                         name: stream.user_name.into(),
                         title: stream.title.into(),
                         category: stream.game_name.into(),
+                        cover: known.and_then(|(_, info)| info.cover.clone()),
+                        tags: known.map(|(_, info)| info.tags.clone()).unwrap_or_default(),
                         viewers: stream.viewer_count,
                         since: stream.started_at.parse().ok(),
                         face: known.and_then(|(_, info)| info.face.clone()),

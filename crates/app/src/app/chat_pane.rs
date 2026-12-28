@@ -13,8 +13,8 @@ use crate::icons::{Icon, icon};
 use crate::info::{duration, short};
 use crate::keys::Command;
 use crate::layout::Chatters;
-use crate::look::Look;
 use crate::room::Room;
+use crate::theme::Theme;
 
 /// The head of a chat: whose it is, and a note about it.
 struct Head {
@@ -33,12 +33,12 @@ impl App {
         area: Div,
         chatters: Chatters,
         is_over: bool,
-        look: &Look,
+        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let shows_mentions = matches!(self.page, Some(Page::Mentions)) && chatters != Chatters::Last;
         if shows_mentions {
-            return self.mentions_pane(area, look, cx);
+            return self.mentions_pane(area, theme, cx);
         }
         let previous = || self.tabs.iter().find(|tab| Some(&tab.name) == self.previous.as_ref());
         let (head, room) = match chatters {
@@ -73,12 +73,12 @@ impl App {
         };
         let newer = room.as_ref().map_or(0, |room| room.read(cx).newer());
         let messages = room.map(|room| self.messages(room, is_over, cx));
-        let footer = (chatters != Chatters::Last).then(|| self.line_for_text(chatters, look, cx));
-        let handle = (is_over && self.shows_controls()).then(|| self.handle(look, cx));
+        let footer = (chatters != Chatters::Last).then(|| self.line_for_text(chatters, theme, cx));
+        let handle = (is_over && self.shows_controls()).then(|| self.handle(theme, cx));
         let id = if chatters == Chatters::Last { "last-chat" } else { "chat" };
-        let body = Self::framed(area, head, is_over, is_focused, look, |body| {
+        let body = Self::framed(area, head, is_over, is_focused, theme, |body| {
             let messages = div().relative().flex_1().min_h_0().children(messages);
-            body.child(messages.children((newer > 0).then(|| self.newer_note(newer, look, cx)))).children(footer)
+            body.child(messages.children((newer > 0).then(|| self.newer_note(newer, theme, cx)))).children(footer)
         });
         body.children(handle).id(id).occlude()
     }
@@ -89,32 +89,36 @@ impl App {
         head: Head,
         is_over: bool,
         is_focused: bool,
-        look: &Look,
+        theme: &Theme,
         fill: impl FnOnce(Div) -> Div,
     ) -> Div {
-        let (text, dim) = if is_over { (look.over_text, look.over_dim) } else { (look.text, look.dim) };
-        let note_color = if head.is_away { look.alert } else { dim };
-        let title_size = look.size + look.name_growth;
-        let title = div().min_w_0().truncate().font(look.name_font.clone()).text_size(title_size).child(head.title);
-        let sign = head.counts_viewers.then(|| icon(Icon::Viewers, look.size));
+        let (text, dim) = if is_over { (theme.over_text, theme.over_dim) } else { (theme.text, theme.dim) };
+        let note_color = match () {
+            () if head.is_away => theme.alert,
+            () if head.counts_viewers => theme.recording,
+            () => dim,
+        };
+        let title_size = theme.size + theme.name_growth;
+        let title = div().min_w_0().truncate().font(theme.name_font.clone()).text_size(title_size).child(head.title);
+        let sign = head.counts_viewers.then(|| icon(Icon::Viewers, theme.size));
         let note = head.note.map(|note| {
             let line = div().flex().flex_none().items_center().gap(px(6.0)).text_color(note_color);
             line.children(sign).child(note)
         });
-        let area = area.text_size(look.size).line_height(look.line_height);
-        if look.is_framed && !is_over {
-            let color = if is_focused { look.current } else { look.line };
-            let title = title.text_color(if is_focused { look.current } else { look.text });
-            let on_frame = |part: Div| part.px(px(6.0)).bg(look.panel);
+        let area = area.text_size(theme.size).line_height(theme.line_height);
+        if theme.is_framed && !is_over {
+            let color = if is_focused { theme.current } else { theme.line };
+            let title = title.text_color(if is_focused { theme.current } else { theme.text });
+            let on_frame = |part: Div| part.px(px(6.0)).bg(theme.panel);
             let head = div().absolute().left(px(7.0)).right(px(7.0)).top_0().h(px(18.0)).flex().items_center();
             let head = head.child(on_frame(title)).child(div().flex_1()).children(note.map(on_frame));
             let body = div().size_full().pt(px(9.0)).border_1().border_color(color).flex().flex_col();
-            return area.bg(look.panel).pt(px(9.0)).child(fill(body)).child(head);
+            return area.bg(theme.panel).pt(px(9.0)).child(fill(body)).child(head);
         }
         let head = div()
             .flex_none()
-            .h(look.bar_height)
-            .px(look.padding)
+            .h(theme.bar_height)
+            .px(theme.padding)
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -123,10 +127,10 @@ impl App {
             .children(note);
         let body = div().size_full().flex().flex_col();
         if is_over {
-            return area.bg(look.over).text_color(text).child(fill(body.child(head)));
+            return area.bg(theme.over).text_color(text).child(fill(body.child(head)));
         }
-        let head = head.border_b_1().border_color(look.line);
-        area.bg(look.panel).border_l_1().border_color(look.line).child(fill(body.child(head)))
+        let head = head.border_b_1().border_color(theme.line);
+        area.bg(theme.panel).border_l_1().border_color(theme.line).child(fill(body.child(head)))
     }
 
     fn head(&self, tab: Option<&Tab>) -> Head {
@@ -161,59 +165,59 @@ impl App {
     }
 
     /// How many messages came since the cursor made chat stand still. A click goes to them.
-    fn newer_note(&self, newer: usize, look: &Look, cx: &mut Context<Self>) -> Div {
+    fn newer_note(&self, newer: usize, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let note = div()
             .flex()
             .items_center()
             .gap(px(6.0))
             .px(px(10.0))
             .py(px(2.0))
-            .rounded(look.radius)
-            .bg(look.current)
-            .text_color(look.on_current)
-            .child(div().font(look.code_font.clone()).text_size(px(11.5)).child(self.key_of(&Command::NewestMessage)))
+            .rounded(theme.radius)
+            .bg(theme.current)
+            .text_color(theme.on_current)
+            .child(div().font(theme.code_font.clone()).text_size(px(11.5)).child(self.key_of(&Command::NewestMessage)))
             .child(format!("{newer} newer"));
         let note = button("newer", note, Command::NewestMessage, cx);
         div().absolute().left_0().right_0().bottom(px(8.0)).flex().justify_center().child(note)
     }
 
     /// The messages of all channels that mention the viewer.
-    pub(super) fn mentions_pane(&self, area: Div, look: &Look, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn mentions_pane(&self, area: Div, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let head =
             Head { title: "Mentions".into(), note: Some("All channels".into()), counts_viewers: false, is_away: false };
         let is_focused = self.focused == ChatPane::Mentions || matches!(self.page, Some(Page::Mentions));
         let messages = self.messages(self.mentions.clone(), false, cx);
         let is_empty = self.mentions.read(cx).count() == 0;
         let hint = is_empty
-            .then(|| div().absolute().bottom_0().px(look.padding).py(px(6.0)).text_color(look.faint).child("None"));
-        Self::framed(area, head, false, is_focused, look, |body| {
+            .then(|| div().absolute().bottom_0().px(theme.padding).py(px(6.0)).text_color(theme.faint).child("None"));
+        Self::framed(area, head, false, is_focused, theme, |body| {
             body.child(div().relative().flex_1().min_h_0().child(messages).children(hint))
         })
         .id("mentions")
         .occlude()
     }
 
-    fn footer(look: &Look) -> Div {
+    fn footer(theme: &Theme) -> Div {
         div()
             .flex_none()
             .flex()
             .items_center()
             .gap(px(8.0))
-            .h(look.bar_height + px(4.0))
-            .px(look.padding)
+            .h(theme.bar_height + px(4.0))
+            .px(theme.padding)
             .border_t_1()
-            .border_color(look.line)
-            .text_color(look.faint)
+            .border_color(theme.line)
+            .text_color(theme.faint)
             .overflow_hidden()
     }
 
     /// The line below chat, in which the viewer writes.
-    fn line_for_text(&self, chatters: Chatters, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    fn line_for_text(&self, chatters: Chatters, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         if self.mode == Mode::Writing {
-            return self.writing_box(look, cx).into_any_element();
+            return self.writing_box(theme, cx).into_any_element();
         }
         let tab = self.tabs.get(self.current);
-        let line = Self::footer(look);
+        let line = Self::footer(theme);
         if let Some(replay) = tab.and_then(|tab| tab.replay.as_ref()) {
             return line.child(replay.started.clone()).into_any_element();
         }
@@ -232,27 +236,27 @@ impl App {
             .child(clickable(&self.areas.clickable, Target::Command(does.clone())))
             .child(icon(if self.account.is_some() { Icon::Chat } else { Icon::SignIn }, px(15.0)))
             .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(quiet_key(self.key_of(&does), look));
-        button("write", line, does, cx).hover(|line| line.text_color(look.text)).into_any_element()
+            .child(quiet_key(self.key_of(&does), theme));
+        button("write", line, does, cx).hover(|line| line.text_color(theme.text)).into_any_element()
     }
 
     /// The box in which the viewer writes, with what it answers and what the last word can become.
-    fn writing_box(&self, look: &Look, cx: &mut Context<Self>) -> Div {
-        let completions = self.completion_list(look, cx);
+    fn writing_box(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let completions = self.completion_list(theme, cx);
         let list = completions
             .map(|list| div().absolute().left(px(8.0)).right(px(8.0)).bottom(relative(1.0)).pb(px(8.0)).child(list));
         div()
             .relative()
             .flex_none()
-            .min_h(look.bar_height + px(4.0))
-            .px(look.padding)
+            .min_h(theme.bar_height + px(4.0))
+            .px(theme.padding)
             .py(px(8.0))
-            .bg(look.picked)
-            .text_color(look.text)
+            .bg(theme.picked)
+            .text_color(theme.text)
             .border_t_1()
-            .border_color(look.current)
-            .children(self.answered(look))
-            .child(self.text(look))
+            .border_color(theme.current)
+            .children(self.answered(theme))
+            .child(self.text(theme))
             .children(list)
     }
 }

@@ -28,7 +28,8 @@ use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use gpui::{AppContext, Context, Entity, FocusHandle, Pixels, SharedString, Size, Window, WindowAppearance, px};
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::theme::Theme;
+use gpui_component::scroll::ScrollbarMode;
+use gpui_component::theme::Theme as WidgetTheme;
 use recorder::{Rules, WhenFull};
 use twitch::chat::ReplyTarget;
 use twitch::emotes::Emote;
@@ -41,7 +42,6 @@ use crate::filter::Verdict;
 use crate::info::Info;
 use crate::instance::Request;
 use crate::layout::Layout;
-use crate::look::Look;
 use crate::measure::Measurements;
 use crate::media::MediaKeys;
 use crate::memory::Memory;
@@ -50,12 +50,13 @@ use crate::picture::Picture;
 use crate::room::{Click, Images, Kind, Room, kept_messages};
 use crate::script::warm_up;
 use crate::settings::{
-    self, ALWAYS, DELAY, FLOOR, LIMIT, LOOK, NIGHT_LOOK, NONE, PALETTE, QUALITY, REMEMBER_TABS, REWIND, SHARED_LIMIT,
-    SHARPEN_AFTER, SMALL_LAYOUT, Setting, TALL_LAYOUT, VERY_WIDE_LAYOUT, VOLUME, WARM, WHEN_FULL, WIDE_LAYOUT,
+    self, ALWAYS, DELAY, FLOOR, LIMIT, NIGHT_THEME, NONE, PALETTE, QUALITY, REMEMBER_TABS, REWIND, SHARED_LIMIT,
+    SHARPEN_AFTER, SMALL_LAYOUT, Setting, TALL_LAYOUT, THEME, VERY_WIDE_LAYOUT, VOLUME, WARM, WHEN_FULL, WIDE_LAYOUT,
 };
 use crate::setup::{Setup, cache_folder, expanded};
 use crate::sound::Sound;
 use crate::source::Quality;
+use crate::theme::Theme;
 use card::Card;
 use labels::Labels;
 use library_page::{LibraryPage, Replay};
@@ -91,8 +92,8 @@ pub struct Start {
     pub channels: Vec<String>,
     /// The name of a layout. Without one, the settings decide.
     pub layout: Option<SharedString>,
-    /// The name of a look. Without one, the settings decide.
-    pub look: Option<SharedString>,
+    /// The name of a theme. Without one, the settings decide.
+    pub theme: Option<SharedString>,
     /// Whether it starts without sound.
     pub is_muted: bool,
     /// What it remembers from last time.
@@ -106,14 +107,14 @@ impl Start {
     ///
     /// # Errors
     ///
-    /// Fails if there is no such layout or look.
+    /// Fails if there is no such layout or theme.
     pub fn check(&self, setup: &Setup) -> Result<()> {
         let has_name = |name: &Option<SharedString>, known: Vec<&SharedString>| match name {
             Some(name) => known.contains(&name).then_some(()).with_context(|| format!("no {name}")),
             None => Ok(()),
         };
         has_name(&self.layout, setup.layouts.iter().map(|(name, _)| name).collect()).context("layouts")?;
-        has_name(&self.look, setup.looks.iter().map(|(name, _)| name).collect()).context("looks")
+        has_name(&self.theme, setup.themes.iter().map(|(name, _)| name).collect()).context("themes")
     }
 }
 
@@ -217,8 +218,8 @@ pub struct App {
     setup: Setup,
     /// The layout that the command line named. It wins over the settings.
     layout: Option<SharedString>,
-    /// The look that the command line named.
-    look: Option<SharedString>,
+    /// The theme that the command line named.
+    theme: Option<SharedString>,
     tabs: Vec<Tab>,
     current: usize,
     previous: Option<SharedString>,
@@ -331,7 +332,7 @@ impl App {
     /// Opens the channels of the command line, or those of last time. Nothing shows before [`App::attach`].
     pub fn open(setup: Setup, start: Start, cx: &mut Context<Self>) -> Result<Self> {
         cx.set_global(setup.settings.clone());
-        cx.set_global(setup.looks[0].1.clone());
+        cx.set_global(setup.themes[0].1.clone());
         let (chat, events) = Chat::open(setup.settings.past_from())?;
         Self::follow_chat(events, cx);
         let rules = rules(&setup.settings);
@@ -343,7 +344,7 @@ impl App {
         let mut app = Self {
             setup,
             layout: start.layout,
-            look: start.look,
+            theme: start.theme,
             tabs: Vec::new(),
             current: 0,
             previous: None,
@@ -579,44 +580,48 @@ impl App {
         }
     }
 
-    /// The look that the settings name, for this time of day.
-    fn chosen_look(&self, window: &Window) -> Look {
+    /// The theme that the settings name, for this time of day.
+    fn chosen_theme(&self, window: &Window) -> Theme {
         let settings = &self.setup.settings;
         let is_dark = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
-        let name = self.look.clone().unwrap_or_else(|| match settings.text(&NIGHT_LOOK) {
+        let name = self.theme.clone().unwrap_or_else(|| match settings.text(&NIGHT_THEME) {
             night if is_dark && night != "the same" => night,
-            _ => settings.text(&LOOK),
+            _ => settings.text(&THEME),
         });
-        let looks = &self.setup.looks;
-        let look = looks.iter().find(|(known, _)| *known == name).unwrap_or(&looks[0]).1.clone();
+        let themes = &self.setup.themes;
+        let theme = themes.iter().find(|(known, _)| *known == name).unwrap_or(&themes[0]).1.clone();
         let palette = settings.text(&PALETTE);
         if palette == NONE {
-            return look.changed_by(settings);
+            return theme.changed_by(settings);
         }
         let painted = std::fs::read_to_string(expanded(&palette)).map_err(|error| error.to_string());
-        match painted.and_then(|scheme| look.clone().painted(&scheme).map_err(str::to_owned)) {
+        match painted.and_then(|scheme| theme.clone().painted(&scheme).map_err(str::to_owned)) {
             Ok(painted) => painted.changed_by(settings),
             Err(problem) => {
                 log::warn!("{palette}: {problem}");
-                look.changed_by(settings)
+                theme.changed_by(settings)
             }
         }
     }
 
     /// Draws everything as the settings say.
     fn wear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let look = self.chosen_look(window);
-        warm_up([&look.font, &look.name_font], look.size, window);
-        let theme = Theme::global_mut(cx);
-        theme.colors.foreground = look.text;
-        theme.colors.muted_foreground = look.faint;
-        theme.colors.caret = look.current;
-        theme.colors.selection = look.current.opacity(0.3);
-        theme.colors.popover = look.raised;
-        theme.colors.popover_foreground = look.text;
-        theme.colors.border = look.edge;
-        theme.font_family = look.font.family.clone();
-        cx.set_global(look);
+        let theme = self.chosen_theme(window);
+        warm_up([&theme.font, &theme.name_font], theme.size, window);
+        let widgets = WidgetTheme::global_mut(cx);
+        widgets.colors.foreground = theme.text;
+        widgets.colors.muted_foreground = theme.faint;
+        widgets.colors.caret = theme.current;
+        widgets.colors.selection = theme.current.opacity(0.3);
+        widgets.colors.popover = theme.raised;
+        widgets.colors.popover_foreground = theme.text;
+        widgets.colors.border = theme.edge;
+        widgets.colors.scrollbar = theme.panel.opacity(0.0);
+        widgets.colors.scrollbar_thumb = theme.faint.opacity(0.6);
+        widgets.colors.scrollbar_thumb_hover = theme.dim;
+        widgets.scrollbar_mode = ScrollbarMode::Always;
+        widgets.font_family = theme.font.family.clone();
+        cx.set_global(theme);
         for room in self.rooms() {
             room.update(cx, |room, cx| room.measure_again(cx));
         }
@@ -771,7 +776,7 @@ impl App {
                 _ => None,
             });
         let faces = self.known.values().chain(self.followed.iter().map(|(_, info)| info));
-        let faces = faces.filter_map(|info| info.face.clone());
+        let faces = faces.flat_map(|info| info.face.iter().chain(&info.cover).cloned());
         let used = self.rooms().flat_map(|room| room.read(cx).images()).chain(in_titles).chain(faces);
         let stills = match &self.page {
             Some(Page::Recordings(page)) => page.stills(),
@@ -1100,7 +1105,7 @@ fn show_until(room: &Entity<Room>, until: Option<i64>, cx: &mut Context<App>) {
 pub fn rules(settings: &settings::Settings) -> Rules {
     let gigabytes = |setting| (settings.amount(setting) * 1e9) as u64;
     let when_full = match settings.text(&WHEN_FULL).as_ref() {
-        "delete the oldest" => WhenFull::DeleteOldest,
+        "delete oldest" => WhenFull::DeleteOldest,
         _ => WhenFull::Stop,
     };
     Rules { limit: gigabytes(&LIMIT), floor: gigabytes(&FLOOR), when_full, ..Rules::default() }

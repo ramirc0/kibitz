@@ -1,51 +1,52 @@
 //! The small parts that pages, boxes and panes are made of.
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext, BoxShadow, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Stateful, Styled, Window, black, div, hsla, img, point, px, relative,
+    AnyElement, App, BoxShadow, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
+    SharedString, Stateful, Styled, black, div, hsla, img, linear_color_stop, linear_gradient, point, px, relative,
+    white,
 };
 use gpui_component::input::{Input, InputState};
 
 use crate::icons::{Icon, icon};
-use crate::info::Info;
-use crate::look::Look;
+use crate::info::{Info, short};
 use crate::room::Images;
+use crate::theme::Theme;
 
 /// Text that says less than what is beside it.
-pub fn small(look: &Look) -> Pixels {
-    (look.size - px(1.0)).max(px(12.0))
+pub fn small(theme: &Theme) -> Pixels {
+    (theme.size - px(1.0)).max(px(12.0))
 }
 
 /// A key as it is written on a keyboard.
-fn cap(key: impl Into<SharedString>, look: &Look) -> Div {
-    let size = (look.size - px(1.5)).max(px(11.0));
+fn cap(key: impl Into<SharedString>, theme: &Theme) -> Div {
+    let size = (theme.size - px(1.5)).max(px(11.0));
     div()
         .flex_none()
         .px(px(5.0))
-        .font(look.code_font.clone())
+        .font(theme.code_font.clone())
         .text_size(size)
         .line_height(size * 1.48)
-        .rounded(look.radius / 2.0)
+        .rounded(theme.radius / 2.0)
         .child(key.into())
 }
 
 /// A key in a pane.
-pub fn quiet_key(key: impl Into<SharedString>, look: &Look) -> Div {
-    cap(key, look).text_color(look.dim).bg(look.picked)
+pub fn quiet_key(key: impl Into<SharedString>, theme: &Theme) -> Div {
+    cap(key, theme).text_color(theme.dim).bg(theme.picked)
 }
 
 /// A key in a box or on a page.
-pub fn key(key: impl Into<SharedString>, look: &Look) -> Div {
-    cap(key, look).text_color(look.text).bg(look.key)
+pub fn key(key: impl Into<SharedString>, theme: &Theme) -> Div {
+    cap(key, theme).text_color(theme.text).bg(theme.key)
 }
 
 /// A key and what it does.
-pub fn tip(name: impl Into<SharedString>, does: impl Into<SharedString>, look: &Look) -> Div {
-    div().flex().flex_none().items_center().gap(px(5.0)).child(key(name, look)).child(does.into())
+pub fn tip(name: impl Into<SharedString>, does: impl Into<SharedString>, theme: &Theme) -> Div {
+    div().flex().flex_none().items_center().gap(px(5.0)).child(key(name, theme)).child(does.into())
 }
 
 /// Something that can be done here: its icon, what it is, and its key.
-pub fn action(sign: Icon, typed: &'static str, does: &'static str, look: &Look) -> Stateful<Div> {
+pub fn action(sign: Icon, typed: &'static str, does: &'static str, theme: &Theme) -> Stateful<Div> {
     div()
         .id(typed)
         .flex()
@@ -53,34 +54,14 @@ pub fn action(sign: Icon, typed: &'static str, does: &'static str, look: &Look) 
         .items_center()
         .gap(px(6.0))
         .cursor_pointer()
-        .hover(|action| action.text_color(look.text))
-        .child(icon(sign, look.size + px(2.0)))
+        .hover(|action| action.text_color(theme.text))
+        .child(icon(sign, theme.size + px(2.0)))
         .child(does)
-        .child(key(typed, look))
-}
-
-/// What something does and the key for it, beside the mouse.
-struct Hint {
-    does: SharedString,
-    typed: SharedString,
-}
-
-impl Render for Hint {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = cx.global::<Look>();
-        let hint = raised(look).font(look.font.clone()).flex().items_center().gap(px(8.0)).px(px(9.0)).py(px(4.0));
-        hint.child(self.does.clone()).child(key(self.typed.clone(), look))
-    }
-}
-
-/// Builds what shows beside the mouse when it rests on an icon.
-pub fn hint(does: SharedString, typed: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let typed = SharedString::from(typed);
-    move |_, cx| cx.new(|_| Hint { does: does.clone(), typed: typed.clone() }).into()
+        .child(key(typed, theme))
 }
 
 /// A row of keys along the lower side of a box or page.
-pub fn tips(tips: impl IntoIterator<Item = AnyElement>, look: &Look) -> Div {
+pub fn tips(tips: impl IntoIterator<Item = AnyElement>, theme: &Theme) -> Div {
     div()
         .flex_none()
         .flex()
@@ -89,14 +70,14 @@ pub fn tips(tips: impl IntoIterator<Item = AnyElement>, look: &Look) -> Div {
         .gap_y(px(6.0))
         .px(px(18.0))
         .py(px(9.0))
-        .text_color(look.dim)
+        .text_color(theme.dim)
         .border_t_1()
-        .border_color(look.edge)
+        .border_color(theme.edge)
         .children(tips)
 }
 
 /// A box that lies over everything.
-pub fn raised(look: &Look) -> Div {
+pub fn raised(theme: &Theme) -> Div {
     let shadow = BoxShadow {
         color: hsla(0.0, 0.0, 0.0, 0.45),
         offset: point(px(0.0), px(14.0)),
@@ -105,15 +86,71 @@ pub fn raised(look: &Look) -> Div {
         inset: false,
     };
     div()
-        .bg(look.raised)
-        .text_color(look.text)
-        .text_size(look.size)
-        .line_height(look.line_height)
+        .bg(theme.raised)
+        .text_color(theme.text)
+        .text_size(theme.size)
+        .line_height(theme.line_height)
         .border_1()
-        .border_color(look.edge)
-        .rounded(look.radius)
+        .border_color(theme.edge)
+        .rounded(theme.radius)
         .shadow(vec![shadow])
         .occlude()
+}
+
+/// A surface that stands out from the pane around it.
+pub fn card(theme: &Theme) -> Div {
+    let shadow = BoxShadow {
+        color: hsla(0.0, 0.0, 0.0, 0.28),
+        offset: point(px(0.0), px(2.0)),
+        blur_radius: px(8.0),
+        spread_radius: px(0.0),
+        inset: false,
+    };
+    let (light, dark) = (linear_color_stop(theme.picked, 0.0), linear_color_stop(theme.raised, 1.0));
+    div()
+        .bg(linear_gradient(180.0, light, dark))
+        .border_1()
+        .border_color(theme.edge)
+        .rounded(theme.radius)
+        .shadow(vec![shadow])
+}
+
+/// Something to press, with its icon.
+pub fn push(sign: Icon, text: Option<&'static str>, theme: &Theme) -> Div {
+    let push = div().flex().flex_none().items_center().justify_center().gap(px(7.0)).h(px(32.0)).min_w(px(36.0));
+    let push = push.px(px(if text.is_some() { 12.0 } else { 8.0 })).rounded(theme.radius);
+    let push = push.bg(theme.key).border_1().border_color(theme.edge).text_color(theme.text).shadow_sm();
+    push.child(icon(sign, px(16.0))).children(text)
+}
+
+/// A fact with the icon that stands for it.
+pub fn fact(sign: Icon, text: impl Into<SharedString>, theme: &Theme) -> Div {
+    let fact = div().flex().flex_none().items_center().gap(px(5.0));
+    fact.child(icon(sign, theme.size + px(1.0))).child(text.into())
+}
+
+/// How many people watch, as Twitch shows it.
+pub fn viewers(count: u64, theme: &Theme) -> Div {
+    fact(Icon::Viewers, short(count), theme).text_color(theme.recording)
+}
+
+/// A word that belongs to something, on a surface of its own.
+pub fn chip(text: impl Into<SharedString>, theme: &Theme) -> Div {
+    let chip = div().flex().flex_none().items_center().h(px(24.0)).px(px(9.0)).rounded(theme.radius);
+    chip.bg(theme.key).text_color(theme.dim).text_size(small(theme)).child(text.into())
+}
+
+/// The picture of a channel in a ring that says whether it is live.
+pub fn ringed_face(info: Option<&Info>, name: &str, is_live: bool, size: Pixels, theme: &Theme, cx: &App) -> Div {
+    let label = is_live.then(|| {
+        let label = div().px(px(6.0)).rounded(px(4.0)).bg(theme.recording).text_color(white());
+        let label = label.text_size(px(10.5)).line_height(px(15.0)).font_weight(FontWeight::BOLD).child("LIVE");
+        div().absolute().left_0().right_0().bottom(px(-6.0)).flex().justify_center().child(label)
+    });
+    let ring = div().p(px(2.0)).border_2().rounded_full();
+    let ring = ring.border_color(if is_live { theme.recording } else { theme.edge });
+    // The label is beside the ring and not in it, because an edge is drawn over what it surrounds.
+    div().relative().flex_none().child(ring.child(face(info, name, size, theme, cx))).children(label)
 }
 
 /// Dims the window behind a box, and keeps the mouse away from it.
@@ -122,15 +159,15 @@ pub fn over_window() -> Div {
 }
 
 /// A line in which something is typed.
-pub fn field(look: &Look) -> Div {
+pub fn field(theme: &Theme) -> Div {
     div()
         .px(px(10.0))
         .py(px(3.0))
-        .bg(look.void)
-        .text_color(look.text)
+        .bg(theme.void)
+        .text_color(theme.text)
         .border_1()
-        .border_color(look.edge)
-        .rounded(look.radius)
+        .border_color(theme.edge)
+        .rounded(theme.radius)
 }
 
 /// The text of an input. An input has a height and a size of its own, which would push apart what is around it.
@@ -140,15 +177,15 @@ pub fn typed_text(input: &Entity<InputState>, size: Pixels, line_height: Pixels)
 }
 
 /// A field to search in. It has an input while the viewer types, and shows what was `wanted` before that.
-pub fn search_field(input: Option<&Entity<InputState>>, wanted: &str, look: &Look) -> Div {
+pub fn search_field(input: Option<&Entity<InputState>>, wanted: &str, theme: &Theme) -> Div {
     let text = match input {
-        Some(input) => typed_text(input, look.size, look.line_height),
-        None if wanted.is_empty() => div().flex_1().text_color(look.faint).child("Search"),
+        Some(input) => typed_text(input, theme.size, theme.line_height),
+        None if wanted.is_empty() => div().flex_1().text_color(theme.faint).child("Search"),
         None => div().flex_1().min_w_0().truncate().child(SharedString::from(wanted.to_owned())),
     };
-    let sign = div().text_color(look.dim).child(icon(Icon::Search, look.size));
-    let field = field(look).flex().items_center().gap(px(8.0)).w(px(220.0)).cursor_pointer();
-    field.child(sign).child(text).child(key("/", look))
+    let sign = div().text_color(theme.dim).child(icon(Icon::Search, theme.size));
+    let field = field(theme).flex().items_center().gap(px(8.0)).w(px(220.0)).cursor_pointer();
+    field.child(sign).child(text).child(key("/", theme))
 }
 
 /// The same text with a capital at its start.
@@ -158,52 +195,52 @@ pub fn capitalized(text: &str) -> SharedString {
 }
 
 /// A heading in the font of names.
-pub fn heading(text: impl Into<SharedString>, size: f32, look: &Look) -> Div {
-    let size = look.size * (size / 13.0);
-    div().font(look.name_font.clone()).text_size(size).line_height(size * 1.3).child(text.into())
+pub fn heading(text: impl Into<SharedString>, size: f32, theme: &Theme) -> Div {
+    let size = theme.size * (size / 13.0);
+    div().font(theme.name_font.clone()).text_size(size).line_height(size * 1.3).child(text.into())
 }
 
 /// A bar that is filled up to a share of its length.
-pub fn bar(share: f32, look: &Look) -> Div {
-    let filled = div().h_full().w(relative(share.clamp(0.0, 1.0))).bg(look.current);
-    div().h(px(5.0)).bg(look.faint).child(filled)
+pub fn bar(share: f32, theme: &Theme) -> Div {
+    let filled = div().h_full().w(relative(share.clamp(0.0, 1.0))).bg(theme.current);
+    div().h(px(5.0)).bg(theme.faint).child(filled)
 }
 
 /// A switch. Where chats have frames, it is text.
-pub fn switch(is_on: bool, look: &Look) -> Div {
-    if look.is_framed {
-        let color = if is_on { look.current } else { look.text };
+pub fn switch(is_on: bool, theme: &Theme) -> Div {
+    if theme.is_framed {
+        let color = if is_on { theme.current } else { theme.text };
         return div().flex_none().text_color(color).child(if is_on { "[x]" } else { "[ ]" });
     }
-    let round = if look.radius > px(0.0) { px(9.0) } else { px(0.0) };
-    let knob = div().size(px(12.0)).bg(look.panel).rounded(round);
+    let round = if theme.radius > px(0.0) { px(9.0) } else { px(0.0) };
+    let knob = div().size(px(12.0)).bg(theme.panel).rounded(round);
     let switch = div().flex_none().flex().w(px(34.0)).h(px(18.0)).p(px(3.0)).rounded(round);
-    let switch = switch.bg(if is_on { look.current } else { look.faint });
+    let switch = switch.bg(if is_on { theme.current } else { theme.faint });
     if is_on { switch.justify_end().child(knob) } else { switch.child(knob) }
 }
 
 /// One of several things to choose from.
-pub fn choice(text: impl Into<SharedString>, is_chosen: bool, look: &Look) -> Div {
-    let choice = div().flex_none().px(px(10.0)).py(px(2.0)).rounded(look.radius).cursor_pointer().child(text.into());
+pub fn choice(text: impl Into<SharedString>, is_chosen: bool, theme: &Theme) -> Div {
+    let choice = div().flex_none().px(px(10.0)).py(px(2.0)).rounded(theme.radius).cursor_pointer().child(text.into());
     if is_chosen {
-        choice.bg(look.current).text_color(look.on_current)
+        choice.bg(theme.current).text_color(theme.on_current)
     } else {
-        choice.bg(look.key).text_color(look.dim)
+        choice.bg(theme.key).text_color(theme.dim)
     }
 }
 
 /// A round dot, which marks a recording.
-pub fn dot(look: &Look) -> Div {
-    div().flex_none().size(px(7.0)).rounded_full().bg(look.recording)
+pub fn dot(theme: &Theme) -> Div {
+    div().flex_none().size(px(7.0)).rounded_full().bg(theme.recording)
 }
 
 /// A name in its font.
-pub fn name(text: impl Into<SharedString>, look: &Look) -> Div {
-    div().font(look.name_font.clone()).text_size(look.size + look.name_growth).child(text.into())
+pub fn name(text: impl Into<SharedString>, theme: &Theme) -> Div {
+    div().font(theme.name_font.clone()).text_size(theme.size + theme.name_growth).child(text.into())
 }
 
 /// The picture of a channel, or its first letter while there is none.
-pub fn face(info: Option<&Info>, name: &str, size: Pixels, look: &Look, cx: &App) -> AnyElement {
+pub fn face(info: Option<&Info>, name: &str, size: Pixels, theme: &Theme, cx: &App) -> AnyElement {
     let url = info.and_then(|info| info.face.as_ref());
     if let Some(image) = url.and_then(|url| cx.global::<Images>().0.get(url)) {
         return img(image.clone()).flex_none().size(size).rounded_full().into_any_element();
@@ -213,8 +250,8 @@ pub fn face(info: Option<&Info>, name: &str, size: Pixels, look: &Look, cx: &App
         .flex_none()
         .size(size)
         .rounded_full()
-        .bg(look.key)
-        .text_color(look.dim)
+        .bg(theme.key)
+        .text_color(theme.dim)
         .text_size(size * 0.45)
         .font_weight(FontWeight::BOLD)
         .flex()
@@ -226,7 +263,7 @@ pub fn face(info: Option<&Info>, name: &str, size: Pixels, look: &Look, cx: &App
 
 #[cfg(test)]
 mod tests {
-    use gpui::{FontFallbacks, TestAppContext};
+    use gpui::{AppContext, Context, FontFallbacks, Render, TestAppContext, Window};
 
     use super::super::player::{Area, remember};
     use super::*;
@@ -234,29 +271,29 @@ mod tests {
     /// The same field at rest and while something is typed in it.
     struct Fields {
         input: Entity<InputState>,
-        look: Look,
+        theme: Theme,
         areas: [Area; 2],
     }
 
     impl Render for Fields {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let look = &self.look;
+            let theme = &self.theme;
             let [at_rest, typed_in] = &self.areas;
-            let column = div().flex().flex_col().items_start().text_size(look.size).line_height(look.line_height);
+            let column = div().flex().flex_col().items_start().text_size(theme.size).line_height(theme.line_height);
             column
-                .child(search_field(None, "", look).relative().child(remember(at_rest)))
-                .child(search_field(Some(&self.input), "", look).relative().child(remember(typed_in)))
+                .child(search_field(None, "", theme).relative().child(remember(at_rest)))
+                .child(search_field(Some(&self.input), "", theme).relative().child(remember(typed_in)))
         }
     }
 
     #[gpui::test]
     fn a_field_keeps_its_size_when_it_is_typed_in(cx: &mut TestAppContext) {
-        for text in [include_str!("../../files/looks/quiet.kdl"), include_str!("../../files/looks/paper.kdl")] {
-            let look = Look::read(text, &FontFallbacks::from_fonts(Vec::new())).expect("a look that ships");
+        for text in [include_str!("../../files/themes/quiet.kdl"), include_str!("../../files/themes/paper.kdl")] {
+            let theme = Theme::read(text, &FontFallbacks::from_fonts(Vec::new())).expect("a theme that ships");
             cx.update(gpui_component::init);
             let areas: [Area; 2] = Default::default();
             let drawn = areas.clone();
-            cx.add_window(|window, cx| Fields { input: cx.new(|cx| InputState::new(window, cx)), look, areas });
+            cx.add_window(|window, cx| Fields { input: cx.new(|cx| InputState::new(window, cx)), theme, areas });
             cx.run_until_parked();
             let [at_rest, typed_in] = drawn.map(|area| area.get().size);
             assert!(at_rest.height > px(0.0));
