@@ -14,6 +14,7 @@ mod playback;
 mod record;
 mod recording;
 mod room;
+mod script;
 mod segment;
 mod source;
 
@@ -62,7 +63,7 @@ fn main() -> Result<()> {
     ffmpeg_next::init()?;
     let arguments = Arguments::parse();
     let (_, look) = LOOKS.iter().find(|(name, _)| *name == arguments.look).context("no such look")?;
-    let look = Look::read(look)?;
+    let look = Look::read(look, &script::fallback_fonts())?;
     gpui_platform::application().run(move |cx| {
         cx.set_global(look);
         cx.set_global(Images::default());

@@ -4,8 +4,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, FontWeight, Global, Image, InteractiveElement, IntoElement, ListAlignment, ListState,
-    ParentElement, Render, SharedString, Styled, Window, div, img, list, px,
+    AnyElement, Context, Global, Image, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement,
+    Render, SharedString, Styled, Window, div, img, list, px,
 };
 
 use crate::chat::{Line, Piece};
@@ -78,7 +78,7 @@ impl Room {
             row = row.bg(look.alert_fill).child(div().w_full().text_color(look.alert).child(notice.clone()));
         }
         let color = line.color.map_or(look.dim, |color| look.readable(color));
-        let name = div().font_family(look.name_font.clone()).font_weight(FontWeight::SEMIBOLD).text_color(color);
+        let name = div().font(look.name_font.clone()).text_color(color);
         row = row.child(name.child(SharedString::from(format!("{}:", line.name))));
         if line.is_deleted {
             return row.child(div().text_color(look.faint).child("removed")).into_any_element();
@@ -91,7 +91,7 @@ impl Room {
         let mut words: Vec<AnyElement> = Vec::new();
         for (place, piece) in line.pieces.iter().enumerate() {
             match piece {
-                Piece::Word(word) => words.push(div().child(word.clone()).into_any_element()),
+                Piece::Word(word) => words.push(div().min_w_0().child(word.clone()).into_any_element()),
                 Piece::Emote { name, url, is_stacked } => {
                     let id = SharedString::from(format!("{}-{index}-{place}", line.id));
                     let emote = match images.0.get(url) {
@@ -120,7 +120,7 @@ impl Render for Room {
             .size_full()
             .bg(look.panel)
             .text_color(look.text)
-            .font_family(look.font.clone())
+            .font(look.font.clone())
             .text_size(look.size)
             .line_height(look.line_height)
             .child(list(self.list.clone(), move |index, _, cx| room.read(cx).row(index, cx)).size_full())

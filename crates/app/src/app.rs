@@ -17,10 +17,12 @@ use recorder::{Library, Rules};
 
 use crate::channel::{Channel, EndOnDrop, Screen};
 use crate::chat::{Chat, Event};
+use crate::look::Look;
 use crate::measure::Measurements;
 use crate::picture::Picture;
 use crate::record::record;
 use crate::room::{Images, Room};
+use crate::script::warm_up;
 
 /// Seconds on a channel after which its best quality is worth the download.
 const STAY: f64 = 0.3;
@@ -63,6 +65,9 @@ struct Refresh {
 impl Refresh {
     fn tick(&mut self, now: Instant) {
         let passed = (now - self.last).as_secs_f64();
+        if passed > 0.025 {
+            log::debug!("a frame took {:.0} ms", passed * 1e3);
+        }
         self.last = now;
         if (0.5..1.5).contains(&(passed / self.seconds)) {
             self.seconds += (passed - self.seconds) * 0.01;
@@ -79,6 +84,8 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Self> {
+        let look = cx.global::<Look>();
+        warm_up([&look.font, &look.name_font], look.size, window);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let (chat, events) = Chat::open(names)?;

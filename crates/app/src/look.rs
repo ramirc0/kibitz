@@ -1,6 +1,6 @@
 //! Looks: the fonts, sizes and colors of the app. Each one is a text file.
 
-use gpui::{Global, Hsla, Pixels, Rgba, SharedString, px};
+use gpui::{Font, FontFallbacks, FontWeight, Global, Hsla, Pixels, Rgba, px};
 
 use crate::file::{File, Mistake, number};
 
@@ -16,9 +16,9 @@ pub const LOOKS: [(&str, &str); 4] = [
 #[derive(Clone, Debug)]
 pub struct Look {
     /// The font of text.
-    pub font: SharedString,
+    pub font: Font,
     /// The font of names.
-    pub name_font: SharedString,
+    pub name_font: Font,
     /// The size of text.
     pub size: Pixels,
     /// The height of a line of text.
@@ -73,12 +73,15 @@ impl Global for Look {}
 
 impl Look {
     /// Reads a look from the text of its file. A file has to set everything.
-    pub fn read(text: &str) -> Result<Self, Mistake> {
+    ///
+    /// Characters that its fonts lack come from `fallbacks`.
+    pub fn read(text: &str, fallbacks: &FontFallbacks) -> Result<Self, Mistake> {
         let file = File::read(text)?;
         let font = |name| {
             let (node, value) = file.value(name)?;
             let font = value.as_string().ok_or_else(|| file.mistake(node, format!("{name} is the name of a font")))?;
-            Ok(SharedString::from(font.to_owned()))
+            let font = Font { fallbacks: Some(fallbacks.clone()), ..gpui::font(font.to_owned()) };
+            Ok(font)
         };
         let size = |name| {
             let (node, value) = file.value(name)?;
@@ -92,7 +95,7 @@ impl Look {
         let (node, timestamps) = file.value("timestamps")?;
         Ok(Self {
             font: font("font")?,
-            name_font: font("name-font")?,
+            name_font: Font { weight: FontWeight::SEMIBOLD, ..font("name-font")? },
             size: size("size")?,
             line_height: size("line-height")?,
             gap: size("gap")?,
@@ -146,10 +149,14 @@ fn contrast(one: f32, other: f32) -> f32 {
 mod tests {
     use super::*;
 
+    fn look(text: &str) -> Result<Look, Mistake> {
+        Look::read(text, &FontFallbacks::from_fonts(Vec::new()))
+    }
+
     #[test]
     fn every_look_that_ships_can_be_read() {
         for (name, text) in LOOKS {
-            Look::read(text).unwrap_or_else(|mistake| panic!("{name}, {mistake}"));
+            look(text).unwrap_or_else(|mistake| panic!("{name}, {mistake}"));
         }
     }
 
@@ -158,15 +165,15 @@ mod tests {
         let text = LOOKS[0].1;
         let line = text.lines().position(|line| line.starts_with("panel")).expect("a panel") + 1;
         let wrong = text.replace("panel \"#111113\"", "panel \"grayish\"");
-        let mistake = Look::read(&wrong).expect_err("a mistake");
+        let mistake = look(&wrong).expect_err("a mistake");
         assert_eq!(mistake, Mistake { line, problem: "panel is a color such as \"#1b1b1e\"".to_owned() });
-        assert_eq!(Look::read("size 1\nfont \"A").expect_err("a mistake").line, 2);
+        assert_eq!(look("size 1\nfont \"A").expect_err("a mistake").line, 2);
     }
 
     #[test]
     fn names_can_be_read_on_every_look() {
         for (name, text) in LOOKS {
-            let look = Look::read(text).expect("a look");
+            let look = look(text).expect("a look");
             for color in ["#0000ff", "#ffff00", "#000000", "#ffffff", "#8a2be2"] {
                 let color = look.readable(Rgba::try_from(color).expect("a color").into());
                 assert!(contrast(luminance(color), luminance(look.panel)) > 4.2, "{name}");
