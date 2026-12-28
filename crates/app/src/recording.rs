@@ -51,12 +51,14 @@ impl Recording {
                     continue;
                 }
                 let early = segment.end() + ahead - self.live.due(Instant::now());
-                thread::sleep(Duration::from_secs_f64(early.max(0.0)));
+                if early > 0.0 {
+                    shelf.begin();
+                    thread::sleep(Duration::from_secs_f64(early));
+                }
                 if ended.load(Ordering::Relaxed) {
                     return;
                 }
                 shelf.put(segment.moved(ahead));
-                shelf.begin();
             }
         }
     }
