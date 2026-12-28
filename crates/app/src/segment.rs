@@ -57,10 +57,7 @@ impl Segment {
     /// The same segment, moved by `seconds`.
     pub fn moved(&self, seconds: f64) -> Self {
         let moved = |track: &Track| {
-            let mut track = Track {
-                parameters: track.parameters.clone(),
-                packets: track.packets.clone(),
-            };
+            let mut track = Track { parameters: track.parameters.clone(), packets: track.packets.clone() };
             for packet in &mut track.packets {
                 packet.set_pts(packet.pts().map(|time| (Moment(time) + seconds).0));
                 packet.set_dts(packet.dts().map(|time| (Moment(time) + seconds).0));
@@ -93,10 +90,7 @@ fn tracks(input: &mut Input) -> Result<(Raw, Option<Raw>)> {
     let find = |kind| {
         input.streams().best(kind).map(|stream| {
             let raw = Raw {
-                track: Track {
-                    parameters: stream.parameters().clone(),
-                    packets: Vec::new(),
-                },
+                track: Track { parameters: stream.parameters().clone(), packets: Vec::new() },
                 unit: stream.time_base(),
             };
             (stream.index(), raw)
@@ -116,13 +110,7 @@ fn tracks(input: &mut Input) -> Result<(Raw, Option<Raw>)> {
 
 /// The time of the first picture in seconds, on the clock of the stream.
 fn first_time(video: &Raw) -> Result<f64> {
-    let first = video
-        .track
-        .packets
-        .iter()
-        .filter_map(Packet::pts)
-        .min()
-        .context("no timestamps")?;
+    let first = video.track.packets.iter().filter_map(Packet::pts).min().context("no timestamps")?;
     Ok(first as f64 * f64::from(video.unit))
 }
 
@@ -142,17 +130,9 @@ pub fn read_recording(path: &Path, start: Moment) -> Result<Vec<Segment>> {
     let mut input = format::input(path).with_context(|| path.display().to_string())?;
     let (video, audio) = tracks(&mut input)?;
     let first = first_time(&video)?;
-    let (video, audio) = (
-        dated(video, first, start),
-        audio.map(|track| dated(track, first, start)),
-    );
-    let starts: Vec<Moment> = video
-        .packets
-        .iter()
-        .filter(|packet| packet.is_key())
-        .filter_map(Packet::pts)
-        .map(Moment)
-        .collect();
+    let (video, audio) = (dated(video, first, start), audio.map(|track| dated(track, first, start)));
+    let starts: Vec<Moment> =
+        video.packets.iter().filter(|packet| packet.is_key()).filter_map(Packet::pts).map(Moment).collect();
     if starts.len() < 2 {
         bail!("{} has fewer than two keyframes", path.display());
     }
@@ -162,11 +142,7 @@ pub fn read_recording(path: &Path, start: Moment) -> Result<Vec<Segment>> {
         packets: track
             .packets
             .iter()
-            .filter(|packet| {
-                packet
-                    .pts()
-                    .is_some_and(|time| (from.0..to.0).contains(&time))
-            })
+            .filter(|packet| packet.pts().is_some_and(|time| (from.0..to.0).contains(&time)))
             .cloned()
             .collect(),
     };
@@ -195,12 +171,7 @@ pub struct Shelf {
 impl Shelf {
     /// An empty shelf that keeps the last `kept` seconds.
     pub fn new(kept: f64) -> Self {
-        Self {
-            segments: Mutex::default(),
-            arrival: Condvar::new(),
-            arrived: Mutex::new(Instant::now()),
-            kept,
-        }
+        Self { segments: Mutex::default(), arrival: Condvar::new(), arrived: Mutex::new(Instant::now()), kept }
     }
 
     fn segments(&self) -> MutexGuard<'_, VecDeque<Arc<Segment>>> {
@@ -212,10 +183,7 @@ impl Shelf {
         let mut segments = self.segments();
         let oldest = segment.end() + -self.kept;
         segments.push_back(Arc::new(segment));
-        while segments
-            .front()
-            .is_some_and(|segment| segment.end() < oldest)
-        {
+        while segments.front().is_some_and(|segment| segment.end() < oldest) {
             segments.pop_front();
         }
         *self.arrived.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
@@ -228,24 +196,15 @@ impl Shelf {
     pub fn clock(&self, delay: f64) -> Option<Clock> {
         let segments = self.segments();
         let arrived = *self.arrived.lock().unwrap_or_else(PoisonError::into_inner);
-        segments
-            .back()
-            .map(|newest| Clock::new(arrived, newest.end() + -delay))
+        segments.back().map(|newest| Clock::new(arrived, newest.end() + -delay))
     }
 
     /// The segment that holds `moment`, or else the first one after it. Waits up to `patience` for it to arrive.
     pub fn at(&self, moment: Moment, patience: Duration) -> Option<Arc<Segment>> {
-        let find = |segments: &VecDeque<Arc<Segment>>| {
-            segments
-                .iter()
-                .find(|segment| segment.end() > moment)
-                .cloned()
-        };
+        let find = |segments: &VecDeque<Arc<Segment>>| segments.iter().find(|segment| segment.end() > moment).cloned();
         let (segments, _) = self
             .arrival
-            .wait_timeout_while(self.segments(), patience, |segments| {
-                find(segments).is_none()
-            })
+            .wait_timeout_while(self.segments(), patience, |segments| find(segments).is_none())
             .unwrap_or_else(PoisonError::into_inner);
         find(&segments)
     }

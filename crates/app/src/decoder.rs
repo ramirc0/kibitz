@@ -62,9 +62,7 @@ impl Decoder {
             context.get_format = Some(on_the_chip);
             context.extra_hw_frames = PICTURES_OUTSIDE;
         }
-        Ok(Self {
-            decoder: context.decoder().video()?,
-        })
+        Ok(Self { decoder: context.decoder().video()? })
     }
 
     /// Hands over the next packet.

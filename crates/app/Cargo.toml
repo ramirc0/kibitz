@@ -1,5 +1,5 @@
 [package]
-name = "hop"
+name = "app"
 description = "Throwaway prototype of a Twitch client that changes channels as fast as an editor changes buffers"
 version.workspace = true
 edition.workspace = true
@@ -17,6 +17,10 @@ gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "runtime
 log = "0.4"
 player = { path = "../../../references/serumtoxin-other-place/crates/player" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "gzip", "rustls-tls"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = "0.3.2"
+objc2-core-video = { version = "0.3.2", features = ["CVPixelBuffer"] }
 
 [lints]
 workspace = true

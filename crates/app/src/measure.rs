@@ -36,13 +36,7 @@ pub struct Hop {
 impl Measurements {
     /// Notes that a hop was asked for at `pressed`.
     pub fn hop(&mut self, pressed: Instant) {
-        self.hops.push(Hop {
-            pressed,
-            picture: None,
-            sharp: None,
-            step: None,
-            shown: None,
-        });
+        self.hops.push(Hop { pressed, picture: None, sharp: None, step: None, shown: None });
     }
 
     /// Notes what the watched channel shows at `now`.
@@ -64,35 +58,18 @@ impl Measurements {
     /// Prints the results.
     pub fn print(&self) {
         println!("refresh: {:.3} ms", self.refresh * 1e3);
-        println!(
-            "drawn without a copy: {}",
-            if self.copied { "no" } else { "yes" }
-        );
+        println!("drawn without a copy: {}", if self.copied { "no" } else { "yes" });
         for (name, sharp, count) in &self.punctuality {
             let quality = if *sharp { "full" } else { "warm" };
-            println!(
-                "{name} ({quality}): {} of {} pictures late",
-                count.late, count.due
-            );
+            println!("{name} ({quality}): {} of {} pictures late", count.late, count.due);
         }
         if !self.hops.is_empty() {
             let count = self.hops.len();
             let shown = self.hops.iter().filter(|hop| hop.picture.is_some()).count();
             println!("hops: {shown} of {count} showed a picture");
-            print_spread(
-                "key to picture",
-                self.hops.iter().filter_map(|hop| hop.picture),
-            );
-            print_spread(
-                "key to best quality",
-                self.hops.iter().filter_map(|hop| hop.sharp),
-            );
-            print_spread(
-                "step at the change",
-                self.hops
-                    .iter()
-                    .filter_map(|hop| hop.step.map(|step| step * 1e3)),
-            );
+            print_spread("key to picture", self.hops.iter().filter_map(|hop| hop.picture));
+            print_spread("key to best quality", self.hops.iter().filter_map(|hop| hop.sharp));
+            print_spread("step at the change", self.hops.iter().filter_map(|hop| hop.step.map(|step| step * 1e3)));
         }
     }
 }
@@ -101,9 +78,7 @@ impl Measurements {
 fn print_spread(name: &str, values: impl Iterator<Item = f64>) {
     let mut values: Vec<f64> = values.collect();
     values.sort_by(f64::total_cmp);
-    let at = |share: f64| {
-        values.get(((values.len() as f64 * share) as usize).min(values.len().saturating_sub(1)))
-    };
+    let at = |share: f64| values.get(((values.len() as f64 * share) as usize).min(values.len().saturating_sub(1)));
     if let (Some(median), Some(most), Some(longest)) = (at(0.5), at(0.95), values.last()) {
         println!(
             "{name}: median {median:.1} ms, 95 of 100 within {most:.1} ms, longest {longest:.1} ms, n = {}",

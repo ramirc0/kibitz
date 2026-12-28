@@ -50,9 +50,7 @@ impl Queue {
     fn push(&self, picture: Picture) {
         let mut pictures = self
             .room
-            .wait_while(self.pictures(), |pictures| {
-                pictures.len() >= AHEAD && !self.stopped()
-            })
+            .wait_while(self.pictures(), |pictures| pictures.len() >= AHEAD && !self.stopped())
             .unwrap_or_else(PoisonError::into_inner);
         pictures.push_back(picture);
     }
@@ -70,12 +68,8 @@ impl Playback {
     /// Starts to decode what is due on `clock`, from the segments on `shelf`.
     pub fn start(shelf: Arc<Shelf>, clock: Arc<Clock>) -> Self {
         let queue = Arc::new(Queue::default());
-        let playback = Self {
-            clock: clock.clone(),
-            queue: queue.clone(),
-            current: None,
-            punctuality: Punctuality::default(),
-        };
+        let playback =
+            Self { clock: clock.clone(), queue: queue.clone(), current: None, punctuality: Punctuality::default() };
         thread::spawn(move || {
             if let Err(error) = decode(&shelf, &clock, &queue) {
                 log::error!("decoding stopped: {error:#}");
@@ -87,20 +81,14 @@ impl Playback {
     /// Whether another picture is due at `now`.
     pub fn is_due(&self, now: Instant) -> bool {
         let due = self.clock.due(now);
-        self.queue
-            .pictures()
-            .front()
-            .is_some_and(|picture| picture.moment <= due)
+        self.queue.pictures().front().is_some_and(|picture| picture.moment <= due)
     }
 
     /// The picture that is due at `now`. The screen refreshes every `refresh` seconds.
     pub fn picture(&mut self, now: Instant, refresh: f64) -> Option<Picture> {
         let due = self.clock.due(now);
         let mut pictures = self.queue.pictures();
-        let count = pictures
-            .iter()
-            .take_while(|picture| picture.moment <= due)
-            .count();
+        let count = pictures.iter().take_while(|picture| picture.moment <= due).count();
         let picture = pictures.drain(..count).next_back();
         drop(pictures);
         if let Some(picture) = picture {

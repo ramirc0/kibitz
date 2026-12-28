@@ -3,8 +3,8 @@
 use std::time::Instant;
 
 use gpui::{
-    Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, Render, SharedString, Styled, Window, black, canvas, div, white,
+    Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
+    SharedString, Styled, Window, black, canvas, div, white,
 };
 
 use crate::channel::{Channel, Screen};
@@ -55,23 +55,14 @@ impl Refresh {
 impl App {
     /// Opens these channels and watches the first one.
     pub fn new(names: &[String], wall: bool, cx: &mut Context<Self>) -> Self {
-        let tabs = names
-            .iter()
-            .map(|name| Tab {
-                channel: Channel::open(name),
-                screen: None,
-            })
-            .collect();
+        let tabs = names.iter().map(|name| Tab { channel: Channel::open(name), screen: None }).collect();
         Self {
             tabs,
             current: 0,
             since: Instant::now(),
             last: None,
             wall,
-            refresh: Refresh {
-                last: Instant::now(),
-                seconds: 1.0 / 60.0,
-            },
+            refresh: Refresh { last: Instant::now(), seconds: 1.0 / 60.0 },
             focus: cx.focus_handle(),
             measurements: Measurements::default(),
         }
@@ -84,11 +75,7 @@ impl App {
             app.update(cx, |app, cx| {
                 app.refresh.tick(now);
                 app.open_screens(now);
-                if app
-                    .tabs
-                    .iter()
-                    .any(|tab| tab.screen.as_ref().is_some_and(|screen| screen.is_due(now)))
-                {
+                if app.tabs.iter().any(|tab| tab.screen.as_ref().is_some_and(|screen| screen.is_due(now))) {
                     cx.notify();
                 }
             });
@@ -123,11 +110,6 @@ impl App {
         }
     }
 
-    /// The number of open channels, and the one that is watched.
-    pub fn position(&self) -> (usize, usize) {
-        (self.tabs.len(), self.current)
-    }
-
     fn press(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let count = self.tabs.len();
         match event.keystroke.key.as_str() {
@@ -147,11 +129,7 @@ impl App {
             .iter()
             .filter_map(|tab| {
                 let screen = tab.screen.as_ref()?;
-                Some((
-                    tab.channel.name.clone(),
-                    screen.is_sharp(),
-                    screen.punctuality(),
-                ))
+                Some((tab.channel.name.clone(), screen.is_sharp(), screen.punctuality()))
             })
             .collect();
     }
@@ -175,10 +153,7 @@ impl Render for App {
         let mut large = None;
         let mut small = Vec::new();
         for (index, tab) in self.tabs.iter_mut().enumerate() {
-            let picture = tab
-                .screen
-                .as_mut()
-                .and_then(|screen| screen.picture(now, refresh));
+            let picture = tab.screen.as_mut().and_then(|screen| screen.picture(now, refresh));
             if index == current {
                 let sharp = tab.screen.as_ref().is_some_and(Screen::is_sharp);
                 self.measurements.show(picture.as_ref(), sharp, now);
@@ -191,14 +166,8 @@ impl Render for App {
             self.last = large;
         }
         let names = self.tabs.iter().enumerate().map(|(index, tab)| {
-            let name = div()
-                .px_2()
-                .child(SharedString::from(tab.channel.name.clone()));
-            if index == current {
-                name.text_color(white())
-            } else {
-                name.text_color(gpui::opaque_grey(0.5, 1.0))
-            }
+            let name = div().px_2().child(SharedString::from(tab.channel.name.clone()));
+            if index == current { name.text_color(white()) } else { name.text_color(gpui::opaque_grey(0.5, 1.0)) }
         });
         div()
             .track_focus(&self.focus)
@@ -209,11 +178,6 @@ impl Render for App {
             .bg(black())
             .child(div().flex().children(names))
             .child(screen(self.last.clone()).flex_1())
-            .child(
-                div()
-                    .h(gpui::relative(if self.wall { 0.25 } else { 0.0 }))
-                    .flex()
-                    .children(small),
-            )
+            .child(div().h(gpui::relative(if self.wall { 0.25 } else { 0.0 })).flex().children(small))
     }
 }

@@ -38,8 +38,7 @@ struct Arguments {
 }
 
 fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,hop=info"))
-        .init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,app=info")).init();
     ffmpeg_next::init()?;
     let arguments = Arguments::parse();
     gpui_platform::application().run(move |cx| {
@@ -67,21 +66,14 @@ fn main() -> Result<()> {
 }
 
 /// Hops from channel to channel, waits, and prints what the window has shown.
-async fn measure(
-    window: WindowHandle<App>,
-    seconds: f64,
-    hops: u32,
-    cx: &mut AsyncApp,
-) -> Result<()> {
+async fn measure(window: WindowHandle<App>, seconds: f64, hops: u32, cx: &mut AsyncApp) -> Result<()> {
     let executor = cx.background_executor().clone();
     let pause = |seconds| executor.timer(Duration::from_secs_f64(seconds));
     // Every channel needs its first segments.
     pause(8.0).await;
     let next = Keystroke::parse("l")?;
     for hop in 0..hops {
-        window.update(cx, |_, window, cx| {
-            window.dispatch_keystroke(next.clone(), cx)
-        })?;
+        window.update(cx, |_, window, cx| window.dispatch_keystroke(next.clone(), cx))?;
         // Long enough for the best quality, but not in step with the segments.
         pause(1.9 + f64::from(hop % 7) * 0.13).await;
     }

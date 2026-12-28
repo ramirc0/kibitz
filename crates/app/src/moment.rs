@@ -38,11 +38,7 @@ impl Clock {
     /// The moment that is due at `time`.
     pub fn due(&self, time: Instant) -> Moment {
         let (start, moment) = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if time >= start {
-            moment + (time - start).as_secs_f64()
-        } else {
-            moment + -(start - time).as_secs_f64()
-        }
+        if time >= start { moment + (time - start).as_secs_f64() } else { moment + -(start - time).as_secs_f64() }
     }
 
     /// Moves the clock ahead by `seconds`, or back if they are negative.
@@ -62,10 +58,7 @@ mod tests {
     fn the_clock_runs_with_time_and_can_be_shifted() {
         let now = Instant::now();
         let clock = Clock::new(now, Moment(1_000_000));
-        assert_eq!(
-            clock.due(now + Duration::from_millis(500)),
-            Moment(1_500_000)
-        );
+        assert_eq!(clock.due(now + Duration::from_millis(500)), Moment(1_500_000));
         clock.shift(-0.25);
         assert_eq!(clock.due(now), Moment(750_000));
     }

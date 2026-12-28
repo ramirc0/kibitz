@@ -32,13 +32,7 @@ impl Recording {
     }
 
     /// Puts segments on `shelf`, each one when its last picture is live. It starts over at the end of the file.
-    pub fn follow(
-        &self,
-        quality: Quality,
-        shelf: &Shelf,
-        from: Option<Moment>,
-        ended: &AtomicBool,
-    ) {
+    pub fn follow(&self, quality: Quality, shelf: &Shelf, from: Option<Moment>, ended: &AtomicBool) {
         let segments = match quality {
             Quality::Warm => &self.warm,
             Quality::Full => &self.full,

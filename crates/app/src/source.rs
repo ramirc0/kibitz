@@ -31,9 +31,7 @@ impl Source {
     /// Opens the live channel with this name, or the recordings in `WARM:FULL`.
     pub fn open(name: &str) -> Result<Self> {
         match name.split_once(':') {
-            Some((warm, full)) => {
-                Recording::open(Path::new(warm), Path::new(full)).map(Self::Recording)
-            }
+            Some((warm, full)) => Recording::open(Path::new(warm), Path::new(full)).map(Self::Recording),
             None => Session::open(name).map(Self::Twitch),
         }
     }
@@ -41,13 +39,7 @@ impl Source {
     /// Puts the segments of one quality on `shelf` until the stream ends or `ended` is set.
     ///
     /// It begins with the segment that holds `from`, or else with the newest ones.
-    pub fn follow(
-        &self,
-        quality: Quality,
-        shelf: &Shelf,
-        from: Option<Moment>,
-        ended: &AtomicBool,
-    ) -> Result<()> {
+    pub fn follow(&self, quality: Quality, shelf: &Shelf, from: Option<Moment>, ended: &AtomicBool) -> Result<()> {
         match self {
             Self::Twitch(session) => session.follow(quality, shelf, from, ended),
             Self::Recording(recording) => {

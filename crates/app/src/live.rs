@@ -49,13 +49,7 @@ impl Session {
         if variants.is_empty() {
             bail!("no picture on offer");
         }
-        Ok(Self {
-            channel: channel.to_owned(),
-            client,
-            device: access::random_device_id(),
-            parameters,
-            variants,
-        })
+        Ok(Self { channel: channel.to_owned(), client, device: access::random_device_id(), parameters, variants })
     }
 
     /// What Twitch offers for this quality. Channels without 360p use the smallest quality above it.
@@ -64,44 +58,20 @@ impl Session {
         let best = &self.variants[0];
         match quality {
             Quality::Full => best,
-            Quality::Warm => self
-                .variants
-                .iter()
-                .filter(|variant| height(variant) >= 360)
-                .min_by_key(height)
-                .unwrap_or(best),
+            Quality::Warm => {
+                self.variants.iter().filter(|variant| height(variant) >= 360).min_by_key(height).unwrap_or(best)
+            }
         }
     }
 
     /// Puts the segments of one quality on `shelf` until the stream ends or `ended` is set.
     ///
     /// It begins with the segment that holds `from`, or else with the second newest.
-    pub fn follow(
-        &self,
-        quality: Quality,
-        shelf: &Shelf,
-        from: Option<Moment>,
-        ended: &AtomicBool,
-    ) -> Result<()> {
+    pub fn follow(&self, quality: Quality, shelf: &Shelf, from: Option<Moment>, ended: &AtomicBool) -> Result<()> {
         let variant = self.variant(quality);
-        let mut blocker = AdBlocker::new(
-            true,
-            &self.channel,
-            self.parameters.clone(),
-            self.device.clone(),
-            Vec::new(),
-        );
+        let mut blocker = AdBlocker::new(true, &self.channel, self.parameters.clone(), self.device.clone(), Vec::new());
         blocker.set_target_variant(variant);
-        Feed {
-            session: self,
-            blocker,
-            variant,
-            shelf,
-            next: from,
-            head: None,
-            ended,
-        }
-        .run()
+        Feed { session: self, blocker, variant, shelf, next: from, head: None, ended }.run()
     }
 }
 
@@ -134,11 +104,7 @@ impl Feed<'_> {
                 Err(error) if failures == PATIENCE => return Err(error),
                 Err(error) => {
                     failures += 1;
-                    log::info!(
-                        "{} in {}: {error:#}",
-                        self.session.channel,
-                        self.variant.name
-                    );
+                    log::info!("{} in {}: {error:#}", self.session.channel, self.variant.name);
                 }
             }
             let rest = PLAYLIST_INTERVAL - started.elapsed().as_secs_f64();
@@ -166,13 +132,7 @@ impl Feed<'_> {
 
     /// The playlist as it is now, without ads.
     fn playlist(&mut self) -> Result<MediaPlaylist> {
-        let text = self
-            .session
-            .client
-            .get(&self.variant.url)
-            .send()?
-            .error_for_status()?
-            .text()?;
+        let text = self.session.client.get(&self.variant.url).send()?.error_for_status()?.text()?;
         let before = self.blocker.status.clone();
         let text = self.blocker.process(&self.session.client, text);
         self.note_ads(&before);
@@ -182,14 +142,8 @@ impl Feed<'_> {
     /// Logs when an ad break begins, changes or ends.
     fn note_ads(&self, before: &AdStatus) {
         let now = &self.blocker.status;
-        if (now.showing_ad, &now.backup_player_type)
-            != (before.showing_ad, &before.backup_player_type)
-        {
-            log::info!(
-                "{} in {}: ads {now:?}",
-                self.session.channel,
-                self.variant.name
-            );
+        if (now.showing_ad, &now.backup_player_type) != (before.showing_ad, &before.backup_player_type) {
+            log::info!("{} in {}: ads {now:?}", self.session.channel, self.variant.name);
         }
     }
 
@@ -199,27 +153,13 @@ impl Feed<'_> {
             return Ok(Vec::new());
         };
         if self.head.as_ref().is_none_or(|head| head.url != url) {
-            self.head = Some(Head {
-                url: url.to_owned(),
-                bytes: self.fetch(url)?,
-            });
+            self.head = Some(Head { url: url.to_owned(), bytes: self.fetch(url)? });
         }
-        Ok(self
-            .head
-            .as_ref()
-            .map(|head| head.bytes.clone())
-            .unwrap_or_default())
+        Ok(self.head.as_ref().map(|head| head.bytes.clone()).unwrap_or_default())
     }
 
     fn fetch(&self, url: &str) -> Result<Vec<u8>> {
-        Ok(self
-            .session
-            .client
-            .get(url)
-            .send()?
-            .error_for_status()?
-            .bytes()?
-            .to_vec())
+        Ok(self.session.client.get(url).send()?.error_for_status()?.bytes()?.to_vec())
     }
 }
 
@@ -235,10 +175,9 @@ fn new_segments(playlist: &MediaPlaylist, next: Option<Moment>) -> Vec<(Moment, 
         })
         .collect();
     match next {
-        Some(next) => complete
-            .into_iter()
-            .filter(|(start, segment)| *start + (segment.duration - OVERLAP) > next)
-            .collect(),
+        Some(next) => {
+            complete.into_iter().filter(|(start, segment)| *start + (segment.duration - OVERLAP) > next).collect()
+        }
         None => complete[complete.len().saturating_sub(2)..].to_vec(),
     }
 }
@@ -254,17 +193,11 @@ mod tests {
                 format!("#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:00:0{second}.000Z\n#EXTINF:2.000,live\n{index}.ts\n")
             })
             .collect();
-        hls::parse_media(
-            &format!("#EXTM3U\n{segments}#EXT-X-TWITCH-PREFETCH:5.ts\n"),
-            "https://example.com/",
-        )
+        hls::parse_media(&format!("#EXTM3U\n{segments}#EXT-X-TWITCH-PREFETCH:5.ts\n"), "https://example.com/")
     }
 
     fn starts(next: Option<Moment>) -> Vec<i64> {
-        new_segments(&playlist(), next)
-            .iter()
-            .map(|(start, _)| start.0 / 1_000_000)
-            .collect()
+        new_segments(&playlist(), next).iter().map(|(start, _)| start.0 / 1_000_000).collect()
     }
 
     #[test]
