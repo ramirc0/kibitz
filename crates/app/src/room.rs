@@ -51,6 +51,23 @@ impl Images {
     }
 }
 
+/// Frees the decoded pictures of images, which GPUI keeps for good. One that shows again is decoded anew.
+pub fn drop_decoded(images: Vec<Arc<Image>>, cx: &mut gpui::App) {
+    for window in cx.windows() {
+        let dropped = window.update(cx, |_, window, cx| {
+            for image in &images {
+                if let Some(decoded) = image.clone().get_render_image(window, cx) {
+                    window.drop_image(decoded).ok();
+                }
+            }
+        });
+        if let Err(error) = dropped {
+            log::warn!("emotes stay in memory: {error:#}");
+        }
+    }
+    images.into_iter().for_each(|image| image.remove_asset(cx));
+}
+
 /// The messages of one channel, or of several.
 pub struct Room {
     lines: VecDeque<Line>,
@@ -832,5 +849,20 @@ mod tests {
             assert!((before.top() - after.top()).abs() <= px(1.0), "{before:?} {after:?}");
             place(cx, &Room::follow);
         }
+    }
+
+    #[gpui::test]
+    fn a_dropped_emote_leaves_nothing_behind(cx: &mut gpui::TestAppContext) {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#;
+        let image = Arc::new(Image::from_bytes(gpui::ImageFormat::Svg, svg.to_vec()));
+        let source = gpui::ImageSource::Image(image.clone());
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let decode = |_: &mut gpui::Empty, window: &mut Window, cx: &mut Context<gpui::Empty>| {
+            image.clone().get_render_image(window, cx);
+        };
+        window.update(cx, decode).expect("an open window");
+        assert!(cx.update(|cx| source.is_asset_cached(cx)));
+        cx.update(|cx| drop_decoded(vec![image.clone()], cx));
+        assert!(!cx.update(|cx| source.is_asset_cached(cx)));
     }
 }

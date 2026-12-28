@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use futures::StreamExt;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use gpui::{AppContext, Context, Entity, FocusHandle, Pixels, SharedString, Size, Window, WindowAppearance, px};
+use gpui::{AppContext, Context, Entity, FocusHandle, Image, Pixels, SharedString, Size, Window, WindowAppearance, px};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollbarMode;
 use gpui_component::theme::Theme as WidgetTheme;
@@ -49,7 +49,7 @@ use crate::media::MediaKeys;
 use crate::memory::Memory;
 use crate::moment::Moment;
 use crate::picture::Picture;
-use crate::room::{Click, Images, Kind, Room, kept_messages};
+use crate::room::{Click, Images, Kind, Room, drop_decoded, kept_messages};
 use crate::scheme::Scheme;
 use crate::script::warm_up;
 use crate::settings::{
@@ -430,6 +430,7 @@ impl App {
         app.use_keyring(cx);
         app.look_at_channels();
         Self::remember_tabs(cx);
+        Self::tidy_emotes(cx);
         cx.on_app_quit(|app, _| {
             app.desk.finish();
             std::future::ready(())
@@ -459,7 +460,6 @@ impl App {
             Ok(changes) => Self::follow_files(changes, window, cx),
             Err(error) => log::warn!("saved files count at the next start: {error:#}"),
         }
-        Self::tidy_emotes(window, cx);
         self.follow_sound_settings();
         self.follow_media_keys(window, cx);
         cx.observe_window_appearance(window, |app, window, cx| app.wear(window, cx)).detach();
@@ -517,6 +517,8 @@ impl App {
             sound.follow(None);
         }
         self.choose_warm();
+        let images = cx.global::<Images>().0.values().cloned().collect();
+        cx.defer(|cx| drop_decoded(images, cx));
         self.tell_tray();
         let text = self.shown_in_tray().in_words();
         if !text.is_empty() || !self.has_told {
@@ -826,19 +828,18 @@ impl App {
     }
 
     /// Drops the emotes that no message has any more, again and again.
-    fn tidy_emotes(window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |app, cx| {
+    fn tidy_emotes(cx: &mut Context<Self>) {
+        cx.spawn(async move |app, cx| {
             loop {
                 cx.background_executor().timer(TIDY_INTERVAL).await;
-                if app.update_in(cx, |app, window, cx| app.drop_unused_emotes(window, cx)).is_err() {
-                    return;
-                }
+                let Ok(unused) = app.update(cx, |app, cx| app.take_unused_emotes(cx)) else { return };
+                cx.update(|cx| drop_decoded(unused, cx));
             }
         })
         .detach();
     }
 
-    fn drop_unused_emotes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn take_unused_emotes(&mut self, cx: &mut Context<Self>) -> Vec<Arc<Image>> {
         let mut images = std::mem::take(cx.global_mut::<Images>());
         let recorded: Vec<&SharedString> = match &self.page {
             Some(Page::Recordings(page)) => page.titles().collect(),
@@ -860,13 +861,8 @@ impl App {
         let used = used.chain(stills).collect();
         let unused = images.take_unused(&used);
         cx.set_global(images);
-        for (url, image) in unused {
-            self.chat.forget(&url);
-            if let Some(decoded) = image.clone().get_render_image(window, cx) {
-                window.drop_image(decoded).ok();
-            }
-            image.remove_asset(cx);
-        }
+        unused.iter().for_each(|(url, _)| self.chat.forget(url));
+        unused.into_iter().map(|(_, image)| image).collect()
     }
 
     /// Reads the files again when one is saved.
