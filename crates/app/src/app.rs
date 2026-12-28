@@ -50,8 +50,9 @@ use crate::picture::Picture;
 use crate::room::{Click, Images, Kind, Room, kept_messages};
 use crate::script::warm_up;
 use crate::settings::{
-    self, ALWAYS, DELAY, FLOOR, LIMIT, NIGHT_THEME, NONE, PALETTE, QUALITY, REMEMBER_TABS, REWIND, SHARED_LIMIT,
-    SHARPEN_AFTER, SMALL_LAYOUT, Setting, TALL_LAYOUT, THEME, VERY_WIDE_LAYOUT, VOLUME, WARM, WHEN_FULL, WIDE_LAYOUT,
+    self, ALWAYS, DELAY, FLOOR, LIMIT, LOW_LATENCY, NIGHT_THEME, NONE, PALETTE, QUALITY, REMEMBER_TABS, REWIND,
+    SHARED_LIMIT, SHARPEN_AFTER, SMALL_LAYOUT, Setting, TALL_LAYOUT, THEME, VERY_WIDE_LAYOUT, VOLUME, WARM, WHEN_FULL,
+    WIDE_LAYOUT,
 };
 use crate::setup::{Setup, cache_folder, expanded};
 use crate::sound::Sound;
@@ -264,8 +265,6 @@ pub struct App {
     shows_list: bool,
     size: Size<Pixels>,
     is_fullscreen: bool,
-    /// Whether the picture is only a few seconds behind for now.
-    has_short_delay: bool,
     past: Arc<PastFolder>,
     /// The channel that shows small over the picture.
     second: Option<SharedString>,
@@ -377,7 +376,6 @@ impl App {
             shows_list: true,
             size: Size::default(),
             is_fullscreen: false,
-            has_short_delay: false,
             past,
             second: None,
             floating: Floating::default(),
@@ -699,7 +697,8 @@ impl App {
 
     /// Seconds between the newest segment and the picture.
     fn delay(&self) -> f64 {
-        if self.has_short_delay { SHORT_DELAY } else { self.setup.settings.amount(&DELAY) }
+        let settings = &self.setup.settings;
+        if settings.is_on(&LOW_LATENCY) { SHORT_DELAY } else { settings.amount(&DELAY) }
     }
 
     fn is_tall(&self) -> bool {

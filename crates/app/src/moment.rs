@@ -2,7 +2,7 @@
 
 use std::ops::{Add, Sub};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Seconds that the picture waits after a stop, so that the next small delay does not stop it again.
 const RESERVE: f64 = 2.0;
@@ -12,6 +12,13 @@ const RESERVE: f64 = 2.0;
 /// Every quality of a channel carries the same dates, so a moment means the same picture in each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Moment(pub i64);
+
+impl Moment {
+    /// What the streamer does right now.
+    pub fn now() -> Self {
+        Self(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_micros() as i64))
+    }
+}
 
 impl From<i64> for Moment {
     fn from(microseconds: i64) -> Self {

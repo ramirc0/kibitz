@@ -286,7 +286,7 @@ impl Screen {
 
     /// Whether it shows the newest picture that it can.
     pub fn is_live(&self) -> bool {
-        self.behind() < NEARLY_LIVE
+        self.stream.live(self.delay).is_none_or(|live| live - self.moment() < NEARLY_LIVE)
     }
 
     /// The oldest and the newest moment that it can show.
@@ -369,9 +369,9 @@ impl Screen {
         self.clock.is_paused()
     }
 
-    /// Seconds behind the newest picture that could show.
+    /// Seconds between what the streamer does now and what shows, the way through Twitch included.
     pub fn behind(&self) -> f64 {
-        self.stream.live(self.delay).map_or(0.0, |live| live - self.moment())
+        (Moment::now() - self.moment()).max(0.0)
     }
 
     /// What keeps the stream from going on as usual.

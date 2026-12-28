@@ -140,7 +140,7 @@ impl App {
             facts.push(part(screen.quality()));
         }
         let behind = if screen.is_live() {
-            format!("{:.0} s behind", self.delay())
+            format!("{:.0} s behind", screen.behind())
         } else {
             format!("{} behind", duration(screen.behind()))
         };

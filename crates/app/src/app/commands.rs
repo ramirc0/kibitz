@@ -12,7 +12,9 @@ use crate::keys::{Command, Order, Reading, name_of};
 use crate::layout::{Chatters, Pane};
 use crate::moment::Moment;
 use crate::room::Room;
-use crate::settings::{ALERT_LIVE, ALWAYS, CLIP_LENGTH, KEY_MENU, KEY_MENU_DELAY, KEY_TIMEOUT, Setting, THEME, Value};
+use crate::settings::{
+    ALERT_LIVE, ALWAYS, CLIP_LENGTH, KEY_MENU, KEY_MENU_DELAY, KEY_TIMEOUT, LOW_LATENCY, Setting, THEME, Value,
+};
 
 /// Messages that `Ctrl-d` skips.
 const HALF_A_PAGE: isize = 12;
@@ -429,10 +431,9 @@ impl App {
             },
             Command::Clip => self.save_last(self.setup.settings.amount(&CLIP_LENGTH) * seconds, cx),
             Command::ShortDelay => {
-                self.has_short_delay = !self.has_short_delay;
-                let delay = self.delay();
-                self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.stay_behind(delay));
-                self.say(format!("{delay:.0} s delay"), cx);
+                let is_on = !self.setup.settings.is_on(&LOW_LATENCY);
+                self.choose(&LOW_LATENCY, Some(Value::Switch(is_on)), window, cx);
+                self.say(if is_on { "Low latency on" } else { "Low latency off" }, cx);
             }
             Command::SecondPicture => self.toggle_second(cx),
             Command::ChannelList => self.shows_list = !self.shows_list,

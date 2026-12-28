@@ -242,7 +242,6 @@ impl App {
         parts
     }
 
-    /// The latest alert, or what a new recording takes.
     /// The numbers behind the picture.
     fn stats(&self, theme: &Theme) -> Div {
         let mut lines = Vec::new();
@@ -257,12 +256,13 @@ impl App {
             lines.push(("Last switch".to_owned(), format!("{change:.0} ms")));
         }
         let rows = lines.into_iter().map(|(name, value)| {
-            div().flex().gap(px(16.0)).child(div().w(px(100.0)).text_color(theme.over_dim).child(name)).child(value)
+            div().flex().gap(px(16.0)).child(div().w(px(124.0)).text_color(theme.over_dim).child(name)).child(value)
         });
         let stats = div().absolute().left(px(16.0)).top(px(16.0)).px(px(16.0)).py(px(12.0)).rounded(theme.radius);
         stats.bg(theme.over).text_color(theme.over_text).children(rows)
     }
 
+    /// The latest alert, or what a new recording takes.
     fn corner_card(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card =
             || div().bg(theme.over).text_color(theme.over_text).text_size(theme.size).line_height(theme.line_height);
