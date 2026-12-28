@@ -1,8 +1,8 @@
 //! The recent past of a stream on disk, to go back to.
 
 use std::collections::VecDeque;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -18,8 +18,10 @@ pub struct Piece<K> {
     pub key: K,
     /// Its length in seconds.
     pub seconds: f64,
-    size: u64,
-    path: PathBuf,
+    /// Where it begins in its file.
+    pub(crate) offset: u64,
+    pub(crate) size: u64,
+    pub(crate) path: PathBuf,
 }
 
 impl<K> Piece<K> {
@@ -33,7 +35,11 @@ impl<K> Piece<K> {
     ///
     /// See [`Rewind::put`].
     pub fn read(&self) -> io::Result<Vec<u8>> {
-        fs::read(&self.path)
+        let mut file = File::open(&self.path)?;
+        file.seek(SeekFrom::Start(self.offset))?;
+        let mut bytes = vec![0; self.size as usize];
+        file.read_exact(&mut bytes)?;
+        Ok(bytes)
     }
 }
 
@@ -108,7 +114,7 @@ impl<K> Rewind<K> {
         if let Some((_, room)) = &mut self.room {
             *room = room.saturating_sub(size);
         }
-        self.pieces.push_back(Piece { key, seconds, size, path });
+        self.pieces.push_back(Piece { key, seconds, offset: 0, size, path });
         Ok(true)
     }
 

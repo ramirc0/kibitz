@@ -163,7 +163,7 @@ fn run(disk: &Path, kind: &str, seed: u64, hours: f64) -> Result<String> {
     for (size, is_kept) in &plan.older {
         let mut recording = library.record("older", 10_000.0);
         for number in 0..(size / 20_000.0) as u32 {
-            ensure!(recording.write(&segment(number, 20_000), SEGMENT)? == Outcome::Saved, "no room at the start");
+            ensure!(recording.write(&segment(number, 20_000), 0, SEGMENT)? == Outcome::Saved, "no room at the start");
         }
         if *is_kept {
             library.keep(recording.folder())?;
@@ -207,7 +207,7 @@ fn run(disk: &Path, kind: &str, seed: u64, hours: f64) -> Result<String> {
             }
             let size = (stream.rate * SEGMENT * between(&mut random, 0.7, 1.3)) as usize;
             let parts = count_parts(&stream.recording);
-            let outcome = stream.recording.write(&segment(stream.next, size), SEGMENT)?;
+            let outcome = stream.recording.write(&segment(stream.next, size), 0, SEGMENT)?;
             stream.next += 1;
             if count_parts(&stream.recording) != parts {
                 let after = free(disk)?;
@@ -279,7 +279,7 @@ fn check_recordings(recordings: &Path) -> Result<usize> {
     let all = folders(recordings)?;
     for recording in &all {
         let mut expected = None;
-        for part in folders(recording)?.iter().filter(|part| part.extension().is_some()) {
+        for part in folders(recording)?.iter().filter(|part| part.extension().is_some_and(|kind| kind == "ts")) {
             let bytes = fs::read(part)?;
             let mut place = 0;
             if name_of(part).contains("after-gap") {

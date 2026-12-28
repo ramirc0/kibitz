@@ -11,6 +11,7 @@ use futures::StreamExt;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use gpui::{Hsla, Image, ImageFormat, Rgba, SharedString};
 use player::access::WEB_CLIENT_ID;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use twitch::badges::{Badge, SevenTvEvents, TwitchBadgeMap};
@@ -28,6 +29,9 @@ use crate::live;
 /// Time between two questions about what is on.
 const INFO_INTERVAL: Duration = Duration::from_secs(60);
 
+/// Twitch answers about this many channels at once.
+const MOST_AT_ONCE: usize = 100;
+
 /// Twitch ignores an account for an hour that writes more messages than this in half a minute.
 const MOST_MESSAGES: usize = 19;
 
@@ -38,7 +42,7 @@ const MESSAGE_WINDOW: Duration = Duration::from_secs(31);
 const PAST_MESSAGES: u32 = 200;
 
 /// Part of a message.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Piece {
     /// Text without spaces.
     Word(SharedString),
@@ -60,9 +64,11 @@ pub enum Piece {
 }
 
 /// A message as chat shows it.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Line {
     /// The channel, where messages of several channels show together.
+    #[serde(skip)]
     pub origin: Option<SharedString>,
     /// What Twitch calls this message.
     pub id: String,
@@ -75,12 +81,16 @@ pub struct Line {
     /// The color that the chatter chose.
     pub color: Option<Hsla>,
     /// The badges of the chatter.
+    #[serde(with = "badges::as_text")]
     pub badges: Vec<Arc<Badge>>,
     /// What Twitch says about it, for example that somebody subscribed.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<SharedString>,
     /// Who wrote the message that this one answers, and what it says.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub answers: Option<(SharedString, SharedString)>,
     /// The first message of that conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
     /// The words and emotes.
     pub pieces: Vec<Piece>,
@@ -95,6 +105,7 @@ pub struct Line {
     /// Whether a moderator removed it.
     pub is_deleted: bool,
     /// What the rules of the viewer say about it.
+    #[serde(skip)]
     pub verdict: Verdict,
 }
 
@@ -209,6 +220,8 @@ type Asked = Arc<Mutex<HashSet<SharedString>>>;
 pub struct Chat {
     client: ChatClient,
     channels: Arc<Mutex<Vec<String>>>,
+    /// Channels to look at that may not be joined.
+    looked_at: Arc<Mutex<Vec<String>>>,
     http: reqwest::Client,
     sender: UnboundedSender<Event>,
     asked: Asked,
@@ -244,9 +257,21 @@ impl Chat {
         };
         runtime.spawn(reader.run(arriving, loads, badges_arriving));
         let channels = Arc::new(Mutex::new(Vec::new()));
-        runtime.spawn(ask_again(http.clone(), channels.clone(), sender.clone()));
+        let looked_at = Arc::new(Mutex::new(Vec::new()));
+        runtime.spawn(ask_again(http.clone(), [channels.clone(), looked_at.clone()], sender.clone()));
         Ok((
-            Self { client, channels, http, sender, asked, wants_past, sent: VecDeque::new(), login: None, runtime },
+            Self {
+                client,
+                channels,
+                looked_at,
+                http,
+                sender,
+                asked,
+                wants_past,
+                sent: VecDeque::new(),
+                login: None,
+                runtime,
+            },
             receiver,
         ))
     }
@@ -316,6 +341,24 @@ impl Chat {
         Ok(())
     }
 
+    /// Fetches the images of messages that come from a recording.
+    pub fn fetch_images_of(&self, lines: &[Line]) {
+        let _runtime = self.runtime.enter();
+        let images = Images { http: self.http.clone(), sender: self.sender.clone(), asked: self.asked.clone() };
+        lines.iter().for_each(|line| images.fetch_all(line));
+    }
+
+    /// Looks again and again at what is on in these channels too, joined or not.
+    pub fn look_at(&self, channels: Vec<String>) {
+        let mut looked_at = self.looked_at.lock().unwrap_or_else(PoisonError::into_inner);
+        let new: Vec<String> = channels.iter().filter(|channel| !looked_at.contains(channel)).cloned().collect();
+        *looked_at = channels;
+        if !new.is_empty() {
+            let (http, sender) = (self.http.clone(), self.sender.clone());
+            self.runtime.spawn(async move { ask(&http, &new, &sender).await });
+        }
+    }
+
     /// Fetches an image that belongs to no message.
     pub fn fetch(&self, url: &SharedString) {
         let _runtime = self.runtime.enter();
@@ -373,11 +416,16 @@ async fn person(http: &reqwest::Client, login: &str) -> Result<Person> {
 }
 
 /// Asks again and again what is on.
-async fn ask_again(http: reqwest::Client, channels: Arc<Mutex<Vec<String>>>, sender: UnboundedSender<Event>) {
+async fn ask_again(http: reqwest::Client, lists: [Arc<Mutex<Vec<String>>>; 2], sender: UnboundedSender<Event>) {
     while !sender.is_closed() {
         tokio::time::sleep(INFO_INTERVAL).await;
-        let channels = channels.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        ask(&http, &channels, &sender).await;
+        let mut channels: Vec<String> =
+            lists.iter().flat_map(|list| list.lock().unwrap_or_else(PoisonError::into_inner).clone()).collect();
+        channels.sort();
+        channels.dedup();
+        for some in channels.chunks(MOST_AT_ONCE) {
+            ask(&http, some, &sender).await;
+        }
     }
 }
 
@@ -539,7 +587,7 @@ impl Reader {
             self.tell(Event::Past(channel, lines));
         }
         if let Some(Here::Loading(waiting)) = before {
-            waiting.into_iter().for_each(|message| self.receive(message));
+            missing_in(&past, waiting).into_iter().for_each(|message| self.receive(message));
         }
     }
 
@@ -577,6 +625,12 @@ impl Reader {
             verdict: Verdict::Plain,
         }
     }
+}
+
+/// The messages that arrived but are not part of the past, which may reach up to now.
+fn missing_in(past: &[ChatMessage], arrived: Vec<ChatMessage>) -> Vec<ChatMessage> {
+    let known: HashSet<&str> = past.iter().map(|message| message.id.as_str()).collect();
+    arrived.into_iter().filter(|message| !known.contains(message.id.as_str())).collect()
 }
 
 /// Who may write, in words.
@@ -729,6 +783,16 @@ mod tests {
         for word in ["ok.so", "3.5", "wait...what", ".com", "and/or", "a@b.com"] {
             assert_eq!(address(word), None, "{word}");
         }
+    }
+
+    #[test]
+    fn a_message_that_the_past_has_too_shows_once() {
+        let message = |id: &str| {
+            let line = format!("@id={id};room-id=1;user-id=2 :a!a@a.tmi.twitch.tv PRIVMSG #a :hello");
+            ChatMessage::from_irc(&IrcMessage::parse(&line).expect("a line")).expect("a message")
+        };
+        let left = missing_in(&[message("one"), message("two")], vec![message("two"), message("three")]);
+        assert_eq!(left.iter().map(|message| message.id.as_str()).collect::<Vec<_>>(), ["three"]);
     }
 
     #[test]

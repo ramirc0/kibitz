@@ -1,18 +1,20 @@
 //! The window: which channels are open, which one is watched, and what is going on in them.
 
+mod alerting;
 mod card;
 mod command_line;
 mod commands;
 mod first_page;
 pub mod labels;
+mod library_page;
 mod options;
 mod panes;
 mod player;
+mod recording;
 mod sign_in;
 mod writing;
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,11 +24,12 @@ use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{AppContext, Context, Entity, FocusHandle, Pixels, SharedString, Size, Window, WindowAppearance, px};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::theme::Theme;
-use recorder::{Library, Rules, WhenFull};
+use recorder::{Rules, WhenFull};
 use twitch::chat::ReplyTarget;
 use twitch::emotes::Emote;
 
-use crate::channel::{Channel, EndOnDrop, PastFolder, SHORT_DELAY, Screen, Stream, is_outdated};
+use crate::alerts::{Alert, Desktop};
+use crate::channel::{Channel, PastFolder, SHORT_DELAY, Screen, is_outdated};
 use crate::chat::{Chat, Event, Line};
 use crate::filter::Verdict;
 use crate::info::Info;
@@ -36,7 +39,6 @@ use crate::measure::Measurements;
 use crate::memory::Memory;
 use crate::moment::Moment;
 use crate::picture::Picture;
-use crate::record::record;
 use crate::room::{Click, Images, Room, kept_messages};
 use crate::script::warm_up;
 use crate::settings::{
@@ -47,8 +49,10 @@ use crate::setup::{Setup, cache_folder, expanded};
 use crate::sound::Sound;
 use card::Card;
 use labels::Labels;
+use library_page::{LibraryPage, Replay};
 use options::Options;
 use player::{Areas, Floating, Held};
+use recording::Desk;
 use sign_in::{Account, SignIn};
 
 /// Time between two looks at chat. Busy channels bring several messages in it, and they are drawn together.
@@ -80,8 +84,6 @@ pub struct Start {
     pub layout: Option<SharedString>,
     /// The name of a look. Without one, the settings decide.
     pub look: Option<SharedString>,
-    /// The folder for recordings.
-    pub recordings: Option<PathBuf>,
     /// Whether it starts without sound.
     pub is_muted: bool,
     /// What it remembers from last time.
@@ -116,6 +118,8 @@ enum Ask {
     Note(String),
     /// The number under which Twitch knows this app.
     Client,
+    /// What to search in all recordings.
+    Recordings,
 }
 
 /// What lies over everything.
@@ -130,6 +134,8 @@ enum Page {
     Mentions,
     /// Signing in.
     SignIn(SignIn),
+    /// All recordings.
+    Recordings(Box<LibraryPage>),
 }
 
 /// A chat on screen.
@@ -156,8 +162,8 @@ struct Tab {
     /// Who may write here, in words. Nothing if everybody may.
     limits: Option<SharedString>,
     room: Entity<Room>,
-    /// The stream that is recorded. A recording goes on when a channel comes back.
-    recording: Option<(Arc<Stream>, EndOnDrop)>,
+    /// What belongs to a recording that plays here. A live channel has none.
+    replay: Option<Replay>,
     /// The message that the draft answers.
     answers: Option<ReplyTarget>,
     /// What was typed and not sent.
@@ -168,6 +174,13 @@ struct Tab {
     shared: (Instant, u32),
     /// Moments that the viewer marked, by their letters.
     marks: BTreeMap<char, Moment>,
+}
+
+impl Tab {
+    /// The name of its channel on Twitch, also while a recording plays here.
+    fn channel_name(&self) -> &str {
+        self.name.split(',').next().unwrap_or_default()
+    }
 }
 
 /// Everything in the window.
@@ -237,7 +250,14 @@ pub struct App {
     chat: Chat,
     /// The emotes of each channel, and those that work everywhere.
     emotes: HashMap<Option<SharedString>, Vec<Emote>>,
-    library: Option<Arc<Library>>,
+    desk: Desk,
+    desktop: Desktop,
+    /// The last alerts, the newest one at the end.
+    alerts: Vec<Alert>,
+    /// What channels said last about their streams, open or not.
+    known: HashMap<String, Info>,
+    /// Whether the window has the focus.
+    is_active: bool,
     sound: Option<Sound>,
     volume: f32,
     is_muted: bool,
@@ -285,7 +305,8 @@ impl App {
         let rules = rules(&setup.settings);
         let past = PastFolder::open(&cache_folder(), rules.floor, setup.settings.amount(&REWIND) * 60.0)?;
         let past = Arc::new(past);
-        let library = start.recordings.map(|folder| Library::open(&folder, rules)).transpose()?;
+        let (desktop, clicks) = Desktop::new();
+        Self::follow_clicks(clicks, window, cx);
         let volume = setup.settings.amount(&VOLUME) as f32 / 100.0;
         let sound = Sound::open(if start.is_muted { 0.0 } else { volume });
         let now = Instant::now();
@@ -336,7 +357,11 @@ impl App {
             focus,
             chat,
             emotes: HashMap::new(),
-            library,
+            desk: Desk::new(),
+            desktop,
+            alerts: Vec::new(),
+            known: HashMap::new(),
+            is_active: true,
             sound: sound.inspect_err(|error| log::warn!("no sound: {error:#}")).ok(),
             volume,
             is_muted: start.is_muted,
@@ -346,6 +371,7 @@ impl App {
         app.wear(window, cx);
         app.open_first_channels(&start.channels, cx);
         app.use_keyring(cx);
+        app.look_at_channels();
         app.ask_for_channel(window, cx);
         Self::remember_tabs(cx);
         Ok(app)
@@ -371,7 +397,8 @@ impl App {
                 cx.background_executor().timer(REMEMBER_INTERVAL).await;
                 let saved = app.update(cx, |app, _| {
                     let now = &mut app.memory.now;
-                    now.tabs = app.tabs.iter().map(|tab| tab.name.to_string()).collect();
+                    now.tabs =
+                        app.tabs.iter().filter(|tab| tab.replay.is_none()).map(|tab| tab.name.to_string()).collect();
                     now.current = app.tabs.get(app.current).map(|tab| tab.name.to_string());
                     app.memory.save()
                 });
@@ -407,17 +434,24 @@ impl App {
     }
 
     fn open_channel_at(&mut self, place: usize, name: &str, cx: &mut Context<Self>) {
-        self.chat.join(name);
+        // A recording has joined it already.
+        if !self.desk.records(name) {
+            self.chat.join(name);
+        }
+        self.add_tab(place, Channel::open(name, &self.past), None, cx);
+    }
+
+    fn add_tab(&mut self, place: usize, channel: Channel, replay: Option<Replay>, cx: &mut Context<Self>) {
         let tab = Tab {
-            channel: Channel::open(name, &self.past),
-            name: name.to_owned().into(),
-            info: None,
+            name: channel.name.clone().into(),
+            info: self.known.get(&channel.name).cloned(),
+            channel,
+            replay,
             screen: None,
             picture: None,
             visited: Instant::now(),
             limits: None,
             room: Self::new_room(cx),
-            recording: None,
             answers: None,
             draft: SharedString::default(),
             mentions: 0,
@@ -428,14 +462,14 @@ impl App {
         self.choose_warm();
     }
 
-    /// Keeps the channels warm that show or are recorded, and as many of the last ones as the viewer wants.
+    /// Keeps the channels warm that show, and as many of the last ones as the viewer wants.
     fn choose_warm(&mut self) {
         let watched = self.watched();
         let most = self.setup.settings.amount(&WARM) as usize;
         let mut others: Vec<usize> = (0..self.tabs.len())
             .filter(|place| {
                 let tab = &self.tabs[*place];
-                *place != watched && Some(&tab.name) != self.second.as_ref() && tab.recording.is_none()
+                *place != watched && Some(&tab.name) != self.second.as_ref()
             })
             .collect();
         others.sort_by_key(|place| std::cmp::Reverse(self.tabs[*place].visited));
@@ -443,18 +477,6 @@ impl App {
         for (place, tab) in self.tabs.iter().enumerate() {
             tab.channel.stay_warm(!cold.contains(&place));
         }
-    }
-
-    /// Starts or stops the recording of a channel. Returns whether it records now.
-    pub fn record(&mut self, name: &str) -> bool {
-        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.name == name) else { return false };
-        tab.recording = match (&tab.recording, tab.channel.stream(), &self.library) {
-            (None, Some(stream), Some(library)) => Some((stream.clone(), record(stream, name, library))),
-            _ => None,
-        };
-        let is_recording = tab.recording.is_some();
-        self.choose_warm();
-        is_recording
     }
 
     /// The look that the settings name, for this time of day.
@@ -526,6 +548,7 @@ impl App {
         self.choose_warm();
         let delay = self.delay();
         self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.stay_behind(delay));
+        self.follow_recording_settings();
         self.judge_again(cx);
         self.wear(window, cx);
     }
@@ -611,6 +634,8 @@ impl App {
                 let hear = |app: &mut Self, cx: &mut Context<Self>| {
                     app.hear(arrived, cx);
                     app.move_chat(cx);
+                    app.move_saved_chat(cx);
+                    app.look_after_recordings(cx);
                 };
                 if app.update(cx, hear).is_err() {
                     return;
@@ -674,6 +699,10 @@ impl App {
             let (channel, change): (_, Change) = match event {
                 Event::Message(channel, mut line) => {
                     line.verdict = self.setup.filters.verdict(&line, &channel, self.own_name());
+                    self.record_chat(&channel, &line);
+                    if line.verdict == Verdict::Mention {
+                        self.tell_about_mention(&channel, &line, cx);
+                    }
                     if line.verdict != Verdict::Hide {
                         self.pass_on(&channel, &line, cx);
                     }
@@ -731,10 +760,7 @@ impl App {
                     }),
                 ),
                 Event::Info(channel, info) => {
-                    if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.name == channel) {
-                        tab.info = Some(info);
-                        cx.notify();
-                    }
+                    self.hear_info(&channel, info, cx);
                     continue;
                 }
                 Event::Image(url, image) => {
@@ -801,6 +827,7 @@ impl App {
             let now = Instant::now();
             app.update(cx, |app, cx| {
                 app.refresh.tick(now);
+                app.is_active = window.is_window_active();
                 app.size = window.viewport_size();
                 app.is_fullscreen = window.is_fullscreen();
                 app.open_screens(now);
@@ -823,12 +850,6 @@ impl App {
         let delay = self.delay();
         let watched = self.watched();
         for (index, tab) in self.tabs.iter_mut().enumerate() {
-            if let (Some((used, _)), Some(library)) = (&tab.recording, &self.library)
-                && let Some(live) = tab.channel.stream()
-                && is_outdated(Some(used), Some(&live))
-            {
-                tab.recording = Some((live.clone(), record(live, &tab.name, library)));
-            }
             let is_second = Some(&tab.name) == self.second.as_ref();
             if index != watched && !shows_all && !is_second {
                 tab.screen = None;
@@ -842,6 +863,7 @@ impl App {
                 }
             }
         }
+        self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(Screen::skip_gaps);
         let screen = self.tabs.get_mut(watched).and_then(|tab| tab.screen.as_mut());
         if let Some(sound) = &self.sound {
             sound.follow(screen.as_ref().map(|screen| screen.sound()));

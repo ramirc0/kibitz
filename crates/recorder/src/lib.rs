@@ -9,6 +9,6 @@ mod library;
 mod recording;
 mod rewind;
 
-pub use library::{Library, Rules, WhenFull};
+pub use library::{Library, Playing, Room, Rules, Saved, WhenFull};
 pub use recording::{Outcome, Recording};
 pub use rewind::{Piece, Rewind};

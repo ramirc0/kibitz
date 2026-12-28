@@ -118,6 +118,44 @@ fn switch_for(badge: &Badge) -> &'static Setting {
     }
 }
 
+/// Writes badges into a recording, and reads them again.
+pub mod as_text {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use twitch::badges::{Badge, BadgeProvider};
+
+    #[derive(Serialize, Deserialize)]
+    struct Written {
+        from: BadgeProvider,
+        key: String,
+        title: String,
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background: Option<String>,
+    }
+
+    /// Writes badges.
+    pub fn serialize<S: Serializer>(badges: &[Arc<Badge>], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(badges.iter().map(|badge| Written {
+            from: badge.provider,
+            key: badge.key.clone(),
+            title: badge.title.clone(),
+            url: badge.url.clone(),
+            background: badge.background.clone(),
+        }))
+    }
+
+    /// Reads badges.
+    pub fn deserialize<'a, D: Deserializer<'a>>(deserializer: D) -> Result<Vec<Arc<Badge>>, D::Error> {
+        let written = Vec::<Written>::deserialize(deserializer)?.into_iter();
+        let badge = |Written { from: provider, key, title, url, background }| {
+            Arc::new(Badge { provider, key, title, url, background })
+        };
+        Ok(written.map(badge).collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

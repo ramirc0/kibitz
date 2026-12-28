@@ -69,6 +69,7 @@ impl App {
             Ask::Filter => "highlight, mention or hide, then what it is about",
             Ask::Note(_) => "What do you want to remember?",
             Ask::Client => "Client ID",
+            Ask::Recordings => "A name, a title, or something from chat",
         };
         let text = text.into();
         self.enter(Mode::Asking, window, cx);
@@ -95,6 +96,7 @@ impl App {
                 };
                 self.choose(setting, value, window, cx);
             }
+            Some(Ask::Recordings) => self.search_library(text, cx),
             Some(Ask::Filter) if !text.is_empty() => self.add_filter(text, cx),
             Some(Ask::Note(chatter)) => {
                 let notes = &mut self.memory.now.notes;

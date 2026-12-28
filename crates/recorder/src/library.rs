@@ -2,19 +2,30 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, ErrorKind};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::disk::{self, Booked};
 use crate::recording::Recording;
+use crate::rewind::Piece;
 
 /// Marks a folder as a recording. Nothing without it is ever deleted.
 const MARK: &str = ".recording";
 
 /// Marks a recording that is never deleted to make room.
 const KEPT: &str = ".kept";
+
+/// Marks a recording that somebody deleted. It goes when they are sure, or when its room is needed.
+const DISCARDED: &str = ".deleted";
+
+/// Says where each segment of a recording is.
+pub(crate) const INDEX: &str = "index.tsv";
+
+/// The folder for what belongs to a recording besides its video.
+pub(crate) const NOTES: &str = "notes";
 
 /// What happens when a limit is reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,21 +71,68 @@ impl Default for Rules {
 #[derive(Default)]
 struct Shared {
     running: BTreeSet<PathBuf>,
+    playing: BTreeSet<PathBuf>,
     /// Bytes that must be booked before anything else is deleted. Half of what the last deletion freed.
     unpaid: u64,
+}
+
+/// A recording in a library.
+#[derive(Clone, Debug)]
+pub struct Saved {
+    /// Where its files are.
+    pub folder: PathBuf,
+    /// The name that it was recorded under.
+    pub name: String,
+    /// When it began.
+    pub started: SystemTime,
+    /// Its length in seconds, without what is missing or was deleted.
+    pub seconds: f64,
+    /// Bytes that it takes, with the room that it has booked.
+    pub size: u64,
+    /// Whether it is safe from being deleted to make room.
+    pub is_kept: bool,
+    /// Whether it still grows.
+    pub is_running: bool,
+    /// Whether somebody deleted it. It can still come back.
+    pub is_discarded: bool,
+}
+
+/// How much room a library has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Room {
+    /// Bytes that all recordings take.
+    pub used: u64,
+    /// Bytes that are free on the disk.
+    pub free: u64,
+    /// Bytes that can still be recorded before the nearer one of both limits.
+    pub left: u64,
+}
+
+/// Protects a recording from being deleted while it plays. The protection ends when this is dropped.
+pub struct Playing {
+    library: Arc<Library>,
+    recording: PathBuf,
+}
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        self.library.shared().playing.remove(&self.recording);
+    }
 }
 
 /// A folder with recordings.
 pub struct Library {
     folder: PathBuf,
     device: u64,
-    rules: Rules,
+    rules: Mutex<Rules>,
     shared: Mutex<Shared>,
 }
 
 /// A new part of a recording, and the room it has.
 pub(crate) struct Part {
     pub(crate) file: File,
+    /// The name of the file.
+    pub(crate) name: String,
     /// Bytes of whole segments in the file.
     pub(crate) written: u64,
     /// Bytes that can still be written.
@@ -84,7 +142,9 @@ pub(crate) struct Part {
 }
 
 impl Library {
-    /// Opens the folder `folder`, which must exist.
+    /// Opens the folder `folder`, which must exist. Room that a crash left booked there comes back.
+    ///
+    /// Nothing else may record there at the time.
     ///
     /// # Errors
     ///
@@ -103,7 +163,32 @@ impl Library {
     pub fn open(folder: &Path, rules: Rules) -> io::Result<Arc<Self>> {
         let folder = folder.canonicalize()?;
         let device = disk::device_of(&folder)?;
-        Ok(Arc::new(Self { folder, device, rules, shared: Mutex::default() }))
+        let library = Arc::new(Self { folder, device, rules: Mutex::new(rules), shared: Mutex::default() });
+        for part in library.recordings()?.iter().flat_map(|recording| parts_of(recording)).flatten() {
+            give_back_unused(&part)?;
+        }
+        Ok(library)
+    }
+
+    /// Uses other rules from now on.
+    ///
+    /// A lower limit deletes nothing by itself. Nothing is recorded until [`Library::trim`] or somebody makes room.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use recorder::{Library, Rules};
+    ///
+    /// let library = Library::open(&std::env::temp_dir(), Rules::default())?;
+    /// library.follow(Rules { limit: 50_000_000_000, ..Rules::default() });
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn follow(&self, rules: Rules) {
+        *self.rules.lock().unwrap_or_else(PoisonError::into_inner) = rules;
+    }
+
+    pub(crate) fn rules(&self) -> Rules {
+        *self.rules.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Starts a recording. Its folder appears with its first segment.
@@ -119,7 +204,7 @@ impl Library {
     /// std::fs::create_dir_all(&folder)?;
     /// let library = Library::open(&folder, Rules { limit: 1 << 20, floor: 0, step: 1 << 16, ..Rules::default() })?;
     /// let mut recording = library.record("channel", 500.0);
-    /// assert_eq!(recording.write(&[0; 1000], 2.0)?, Outcome::Saved);
+    /// assert_eq!(recording.write(&[0; 1000], 0, 2.0)?, Outcome::Saved);
     /// # std::fs::remove_dir_all(&folder)?;
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -127,7 +212,7 @@ impl Library {
         let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros();
         let folder = self.folder.join(format!("{started:017} {name}"));
         self.shared().running.insert(folder.clone());
-        Recording::new(self.clone(), folder, rate, self.rules)
+        Recording::new(self.clone(), folder, rate)
     }
 
     /// Bytes that all recordings take, with the room that they have booked.
@@ -154,12 +239,242 @@ impl Library {
     /// ```no_run
     /// # let library = recorder::Library::open(std::path::Path::new("."), recorder::Rules::default())?;
     /// let mut recording = library.record("channel", 500.0);
-    /// recording.write(&[0; 1000], 2.0)?;
+    /// recording.write(&[0; 1000], 0, 2.0)?;
     /// library.keep(recording.folder())?;
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn keep(&self, recording: &Path) -> io::Result<()> {
         File::create(recording.join(KEPT)).map(drop)
+    }
+
+    /// Ends the protection that [`Library::keep`] gives.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the mark cannot be removed.
+    ///
+    /// # Examples
+    ///
+    /// See [`Library::saved`].
+    pub fn release(&self, recording: &Path) -> io::Result<()> {
+        remove_if_there(&recording.join(KEPT))
+    }
+
+    /// Protects a recording for as long as it plays.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use recorder::{Library, Rules};
+    /// # let library = Library::open(&std::env::temp_dir(), Rules::default())?;
+    /// for recording in library.saved()? {
+    ///     let _playing = library.play(&recording.folder);
+    /// }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn play(self: &Arc<Self>, recording: &Path) -> Playing {
+        self.shared().playing.insert(recording.to_owned());
+        Playing { library: self.clone(), recording: recording.to_owned() }
+    }
+
+    /// Marks a recording as deleted. It takes its room until [`Library::delete_discarded`], or until the room is needed.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the mark cannot be written.
+    ///
+    /// # Examples
+    ///
+    /// See [`Library::saved`].
+    pub fn discard(&self, recording: &Path) -> io::Result<()> {
+        File::create(recording.join(DISCARDED)).map(drop)
+    }
+
+    /// Brings back a recording that was marked as deleted.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the recording is gone.
+    ///
+    /// # Examples
+    ///
+    /// See [`Library::saved`].
+    pub fn restore(&self, recording: &Path) -> io::Result<()> {
+        fs::remove_file(recording.join(DISCARDED))
+    }
+
+    /// Deletes every recording that was marked as deleted, unless it runs or plays.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a file cannot be deleted.
+    ///
+    /// # Examples
+    ///
+    /// See [`Library::saved`].
+    pub fn delete_discarded(&self) -> io::Result<()> {
+        self.free_discarded(&self.shared()).map(drop)
+    }
+
+    /// All recordings, the newest first.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the folder cannot be read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use recorder::{Library, Rules};
+    ///
+    /// let folder = std::env::temp_dir().join(format!("saved-example-{}", std::process::id()));
+    /// std::fs::create_dir_all(&folder)?;
+    /// let library = Library::open(&folder, Rules { limit: 1 << 20, floor: 0, step: 1 << 16, ..Rules::default() })?;
+    /// library.record("channel", 500.0).write(&[0; 1000], 0, 2.0)?;
+    ///
+    /// let saved = &library.saved()?[0];
+    /// assert_eq!((saved.name.as_str(), saved.seconds), ("channel", 2.0));
+    /// library.keep(&saved.folder)?;
+    /// library.release(&saved.folder)?;
+    ///
+    /// library.discard(&saved.folder)?;
+    /// library.restore(&saved.folder)?;
+    /// library.discard(&saved.folder)?;
+    /// library.delete_discarded()?;
+    /// assert!(library.saved()?.is_empty());
+    /// # std::fs::remove_dir_all(&folder)?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn saved(&self) -> io::Result<Vec<Saved>> {
+        let running = self.shared().running.clone();
+        let mut saved = Vec::new();
+        for folder in self.recordings()?.into_iter().rev() {
+            let written = folder.file_name().unwrap_or_default().to_string_lossy();
+            let (started, name) = written.split_once(' ').unwrap_or(("", &written));
+            saved.push(Saved {
+                name: name.to_owned(),
+                started: UNIX_EPOCH + Duration::from_micros(started.parse().unwrap_or(0)),
+                seconds: self.pieces::<i64>(&folder)?.iter().map(|piece| piece.seconds).sum(),
+                size: size_of(&folder)?,
+                is_kept: folder.join(KEPT).exists(),
+                is_running: running.contains(&folder),
+                is_discarded: folder.join(DISCARDED).exists(),
+                folder,
+            });
+        }
+        Ok(saved)
+    }
+
+    /// The segments of a recording that are still there, the first one first.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the recording cannot be read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use recorder::{Library, Rules};
+    ///
+    /// let folder = std::env::temp_dir().join(format!("pieces-example-{}", std::process::id()));
+    /// std::fs::create_dir_all(&folder)?;
+    /// let library = Library::open(&folder, Rules { limit: 1 << 20, floor: 0, step: 1 << 16, ..Rules::default() })?;
+    /// let mut recording = library.record("channel", 500.0);
+    /// recording.write(b"first", 1_000, 2.0)?;
+    /// recording.write(b"second", 3_000, 2.0)?;
+    ///
+    /// let pieces = library.pieces::<i64>(recording.folder())?;
+    /// assert_eq!((pieces[1].key, pieces[1].read()?), (3_000, b"second".to_vec()));
+    /// # std::fs::remove_dir_all(&folder)?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn pieces<K: From<i64>>(&self, recording: &Path) -> io::Result<Vec<Piece<K>>> {
+        let index = match fs::read_to_string(recording.join(INDEX)) {
+            Ok(index) => index,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let parts: BTreeSet<PathBuf> = parts_of(recording)?.into_iter().collect();
+        let read = |line: &str| {
+            let mut fields = line.split('\t');
+            let (key, seconds) = (fields.next()?.parse::<i64>().ok()?, fields.next()?.parse().ok()?);
+            let path = recording.join(fields.next()?);
+            let (offset, size) = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
+            parts.contains(&path).then(|| Piece { key: K::from(key), seconds, offset, size, path })
+        };
+        Ok(index.lines().filter_map(read).collect())
+    }
+
+    /// How much room there is, as the system last counted it. On Btrfs, that can be 30 seconds ago.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the disk cannot be asked.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use recorder::{Library, Rules};
+    /// let library = Library::open(&std::env::temp_dir(), Rules::default())?;
+    /// println!("{} bytes left", library.room_left()?.left);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn room_left(&self) -> io::Result<Room> {
+        let (rules, used) = (self.rules(), self.size()?);
+        let free = disk::free_space_lately(&self.folder)?;
+        let left = rules.limit.saturating_sub(used).min(free.saturating_sub(rules.floor));
+        Ok(Room { used, free, left })
+    }
+
+    /// The recordings that [`Library::trim`] would delete, the oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the folder cannot be read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use recorder::{Library, Rules};
+    /// # let library = Library::open(&std::env::temp_dir(), Rules::default())?;
+    /// for recording in library.beyond_limit()? {
+    ///     println!("{} would go", recording.display());
+    /// }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn beyond_limit(&self) -> io::Result<Vec<PathBuf>> {
+        let shared = self.shared();
+        let mut surplus = self.size()?.saturating_sub(self.rules().limit);
+        let mut goes = Vec::new();
+        for recording in self.recordings()? {
+            if surplus == 0 {
+                break;
+            }
+            if !shared.is_in_use(&recording) && !recording.join(KEPT).exists() {
+                surplus = surplus.saturating_sub(size_of(&recording)?);
+                goes.push(recording);
+            }
+        }
+        Ok(goes)
+    }
+
+    /// Deletes the oldest recordings until the rest fits below the limit.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a file cannot be deleted.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # use recorder::{Library, Rules};
+    /// # let library = Library::open(std::path::Path::new("."), Rules::default())?;
+    /// library.follow(Rules { limit: 50_000_000_000, ..Rules::default() });
+    /// library.trim()?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn trim(&self) -> io::Result<()> {
+        self.beyond_limit()?.iter().try_for_each(|recording| delete(recording))
     }
 
     /// Whether the disk is still the one on which the library was opened.
@@ -169,8 +484,9 @@ impl Library {
 
     /// Bytes that recordings may still take: up to their limit, or down to the floor of the disk.
     pub(crate) fn room(&self) -> io::Result<u64> {
-        let below_limit = self.rules.limit.saturating_sub(self.size()?);
-        let above_floor = disk::free_space(&self.folder)?.saturating_sub(self.rules.floor);
+        let rules = self.rules();
+        let below_limit = rules.limit.saturating_sub(self.size()?);
+        let above_floor = disk::free_space(&self.folder)?.saturating_sub(rules.floor);
         Ok(below_limit.min(above_floor))
     }
 
@@ -180,9 +496,15 @@ impl Library {
         // Disks hand out whole blocks.
         let block = disk::block_size(&self.folder)?;
         let wanted = wanted.next_multiple_of(block);
+        let rules = self.rules();
         let mut room = self.room()?;
-        if room < wanted && shared.unpaid == 0 && self.rules.when_full == WhenFull::DeleteOldest {
-            let freed = self.make_room(wanted, &shared.running)?;
+        if room < wanted && self.free_discarded(&shared)? {
+            room = self.room()?;
+        }
+        // Somebody has lowered the limit. What goes for that is not decided here.
+        let is_beyond_limit = self.size()? > rules.limit;
+        if room < wanted && shared.unpaid == 0 && !is_beyond_limit && rules.when_full == WhenFull::DeleteOldest {
+            let freed = self.make_room(wanted, &shared)?;
             shared.unpaid = freed / 2;
             room = self.room()?;
         }
@@ -196,7 +518,7 @@ impl Library {
         }
         let path = recording.join(name);
         let file = File::create_new(&path)?;
-        let (room, is_booked) = match disk::book(&file, fitting, self.rules.step)? {
+        let (room, is_booked) = match disk::book(&file, fitting, rules.step)? {
             Booked::Bytes(booked) => (booked, true),
             Booked::Impossible => (fitting, false),
         };
@@ -205,7 +527,7 @@ impl Library {
             return Ok(None);
         }
         shared.unpaid = shared.unpaid.saturating_sub(room);
-        Ok(Some(Part { file, written: 0, room, is_booked }))
+        Ok(Some(Part { file, name: name.to_owned(), written: 0, room, is_booked }))
     }
 
     /// Notes that a recording has ended.
@@ -214,11 +536,11 @@ impl Library {
     }
 
     /// Deletes until `wanted` bytes are free or nothing is left to delete. Says how many bytes that were.
-    fn make_room(&self, wanted: u64, running: &BTreeSet<PathBuf>) -> io::Result<u64> {
+    fn make_room(&self, wanted: u64, shared: &Shared) -> io::Result<u64> {
         let mut freed = 0;
         while freed < wanted {
-            let size = match self.delete_oldest(running)? {
-                0 => self.cut_beginning(running)?,
+            let size = match self.delete_oldest(shared)? {
+                0 => self.cut_beginning(&shared.running)?,
                 size => size,
             };
             if size == 0 {
@@ -229,19 +551,26 @@ impl Library {
         Ok(freed)
     }
 
-    /// Deletes the oldest recording that is neither running nor kept, and says how large it was.
-    fn delete_oldest(&self, running: &BTreeSet<PathBuf>) -> io::Result<u64> {
+    /// Deletes what somebody marked as deleted. Says whether there was anything.
+    fn free_discarded(&self, shared: &Shared) -> io::Result<bool> {
+        let mut was_there = false;
+        for recording in self.recordings()? {
+            if recording.join(DISCARDED).exists() && !shared.is_in_use(&recording) {
+                delete(&recording)?;
+                was_there = true;
+            }
+        }
+        Ok(was_there)
+    }
+
+    /// Deletes the oldest recording that is neither in use nor kept, and says how large it was.
+    fn delete_oldest(&self, shared: &Shared) -> io::Result<u64> {
         for recording in self.recordings()? {
             let size = size_of(&recording)?;
-            if size == 0 || running.contains(&recording) || recording.join(KEPT).exists() {
+            if size == 0 || shared.is_in_use(&recording) || recording.join(KEPT).exists() {
                 continue;
             }
-            for part in parts_of(&recording)? {
-                fs::remove_file(part)?;
-            }
-            fs::remove_file(recording.join(MARK))?;
-            // Something else may lie in this folder. Then it stays.
-            let _ = fs::remove_dir(&recording);
+            delete(&recording)?;
             return Ok(size);
         }
         Ok(0)
@@ -284,7 +613,46 @@ impl Library {
     }
 }
 
-/// Bytes that the parts of a recording take.
+impl Shared {
+    fn is_in_use(&self, recording: &Path) -> bool {
+        self.running.contains(recording) || self.playing.contains(recording)
+    }
+}
+
+/// Deletes what the recorder has written into the folder of a recording.
+fn delete(recording: &Path) -> io::Result<()> {
+    for part in parts_of(recording)? {
+        fs::remove_file(part)?;
+    }
+    match fs::remove_dir_all(recording.join(NOTES)) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    for file in [INDEX, KEPT, DISCARDED, MARK] {
+        remove_if_there(&recording.join(file))?;
+    }
+    // Something else may lie in this folder. Then it stays.
+    let _ = fs::remove_dir(recording);
+    Ok(())
+}
+
+fn remove_if_there(file: &Path) -> io::Result<()> {
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Gives back the room that a part has booked and not used.
+fn give_back_unused(part: &Path) -> io::Result<()> {
+    let written = part.metadata()?;
+    if disk::taken_by(part)? > written.len().next_multiple_of(written.blksize()) {
+        File::options().write(true).open(part)?.set_len(written.len())?;
+    }
+    Ok(())
+}
+
+/// Bytes that the parts of a recording take. Its notes are too small to count.
 fn size_of(recording: &Path) -> io::Result<u64> {
     parts_of(recording)?.iter().map(|part| disk::taken_by(part)).sum()
 }

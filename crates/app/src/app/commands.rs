@@ -1,6 +1,5 @@
 //! What the keys do.
 
-use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{ClipboardItem, Context, Entity, KeyDownEvent, SharedString, Window};
@@ -11,9 +10,7 @@ use crate::channel::Screen;
 use crate::keys::{Command, Order, Reading, name_of};
 use crate::layout::{Chatters, Pane};
 use crate::moment::Moment;
-use crate::record::RATE;
 use crate::room::Room;
-use crate::segment::Arrived;
 use crate::settings::{ALERT_LIVE, ALWAYS, CLIP_LENGTH, KEY_MENU, KEY_MENU_DELAY, LOOK, Setting, Value};
 
 /// Messages that `Ctrl-d` skips.
@@ -172,13 +169,14 @@ impl App {
         }
         let Some(page) = &self.page else { return false };
         if matches!(name, "Escape" | "q") {
-            self.page = None;
+            self.close_page(cx);
             return true;
         }
         match page {
             Page::Options(_) => self.press_on_options(name, window, cx),
             Page::Card(_) => self.press_on_card(name, window, cx),
             Page::SignIn(_) => self.press_on_sign_in(name, window, cx),
+            Page::Recordings(_) => self.press_on_library(name, window, cx),
             Page::Help => self.page = None,
             // Its messages take the same keys as a chat.
             Page::Mentions => return false,
@@ -276,7 +274,8 @@ impl App {
                     _ => Some(Page::Mentions),
                 }
             }
-            Command::Recordings | Command::LatestAlert => self.say("This is not built yet", cx),
+            Command::Recordings => self.show_library(cx),
+            Command::LatestAlert => self.go_to_latest_alert(window, cx),
             Command::Stats => self.shows_stats = !self.shows_stats,
             Command::Chat => self.shows_chat = !self.shows_chat,
             Command::Fullscreen => window.toggle_fullscreen(),
@@ -367,7 +366,9 @@ impl App {
                 Some(address) => cx.open_url(&address),
                 None => self.say("There is no link", cx),
             },
-            Command::OpenOnTwitch => cx.open_url(&format!("https://www.twitch.tv/{}", self.tabs[self.current].name)),
+            Command::OpenOnTwitch => {
+                cx.open_url(&format!("https://www.twitch.tv/{}", self.tabs[self.current].channel_name()))
+            }
             Command::NextChat => self.focus_next_chat(cx),
             Command::AlwaysRecord => self.toggle_channel(&ALWAYS, "is recorded whenever it is live", window, cx),
             Command::AlertAbout => self.toggle_channel(&ALERT_LIVE, "alerts you when it goes live", window, cx),
@@ -381,13 +382,11 @@ impl App {
             Command::PlayFromMessage => self.play_from_message(window, cx),
             Command::Pause => self.on_screen(Screen::pause_or_go_on),
             Command::Record => {
-                let name = self.tabs[self.current].name.clone();
-                let was_recording = self.tabs[self.current].recording.is_some();
-                let note = match (self.record(&name), was_recording) {
-                    (true, _) => format!("Recording {name}"),
-                    (false, true) => format!("The recording of {name} is saved"),
-                    (false, false) if self.library.is_none() => "Start with --recordings FOLDER to record".to_owned(),
-                    (false, false) => format!("{name} is not live"),
+                let name = self.tabs[self.current].channel_name().to_owned();
+                let note = match self.record(&name, cx) {
+                    Ok(true) => format!("Recording {name}"),
+                    Ok(false) => format!("The recording of {name} is saved"),
+                    Err(error) => format!("{error:#}"),
                 };
                 self.say(note, cx);
             }
@@ -478,7 +477,7 @@ impl App {
 
     /// Puts the current channel on a list, or takes it from there.
     fn toggle_channel(&mut self, setting: &'static Setting, does: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.tabs[self.current].name.clone();
+        let name = SharedString::from(self.tabs[self.current].channel_name().to_owned());
         let mut names = self.setup.settings.words(setting);
         let was_there = names.contains(&name);
         if was_there {
@@ -590,11 +589,13 @@ impl App {
     /// Closes the channel at `place`.
     fn forget_tab(&mut self, place: usize) {
         let tab = self.tabs.remove(place);
-        self.chat.leave(&tab.name);
+        self.leave_unused(&tab.name);
         for shown in [&mut self.pinned, &mut self.second] {
             shown.take_if(|name| *name == tab.name);
         }
-        self.closed.push((place, tab.name));
+        if tab.replay.is_none() {
+            self.closed.push((place, tab.name));
+        }
         self.choose_warm();
     }
 
@@ -678,29 +679,6 @@ impl App {
             Some(now) => self.save_clip(now + -seconds, now, cx),
             None => self.say("There is nothing to save", cx),
         }
-    }
-
-    fn save_clip(&mut self, from: Moment, to: Moment, cx: &mut Context<Self>) {
-        let Some(library) = self.library.clone() else {
-            return self.say("Start with --recordings FOLDER to save clips", cx);
-        };
-        let name = self.tabs[self.watched()].name.clone();
-        let segments = self.screen().map(|screen| screen.stretch(from, to)).unwrap_or_default();
-        if segments.is_empty() {
-            return self.say("There is nothing to save", cx);
-        }
-        let length: f64 = segments.iter().map(Arrived::duration).sum();
-        thread::spawn(move || {
-            let mut clip = library.record(&format!("{name} clip"), RATE);
-            for segment in segments {
-                let written = segment.bytes().and_then(|bytes| Ok(clip.write(&bytes, segment.duration())?));
-                match written {
-                    Ok(recorder::Outcome::Saved) => {}
-                    other => return log::error!("the clip of {name} ended early: {other:?}"),
-                }
-            }
-        });
-        self.say(format!("A clip of {length:.0} seconds is saved"), cx);
     }
 
     /// The names of channels that fit what was typed: open ones, then followed ones that are live, then any name.

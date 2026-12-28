@@ -1,10 +1,12 @@
 //! One recording, and the part that it writes to.
 
+use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::library::{Library, Part, Rules};
+use crate::disk;
+use crate::library::{INDEX, Library, NOTES, Part};
 
 /// What became of a segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +25,6 @@ pub enum Outcome {
 pub struct Recording {
     library: Arc<Library>,
     folder: PathBuf,
-    rules: Rules,
     part: Option<Part>,
     /// The number of parts so far.
     parts: u32,
@@ -36,8 +37,8 @@ pub struct Recording {
 }
 
 impl Recording {
-    pub(crate) fn new(library: Arc<Library>, folder: PathBuf, announced: f64, rules: Rules) -> Self {
-        Self { library, folder, rules, announced, part: None, parts: 0, seen: (0.0, 0.0), has_gap: false }
+    pub(crate) fn new(library: Arc<Library>, folder: PathBuf, announced: f64) -> Self {
+        Self { library, folder, announced, part: None, parts: 0, seen: (0.0, 0.0), has_gap: false }
     }
 
     /// The folder with the parts of this recording.
@@ -49,7 +50,7 @@ impl Recording {
         &self.folder
     }
 
-    /// Adds the next segment, which lasts `seconds`.
+    /// Adds the next segment, which lasts `seconds`. `key` is what [`Library::pieces`] gives back for it.
     ///
     /// # Errors
     ///
@@ -58,7 +59,7 @@ impl Recording {
     /// # Examples
     ///
     /// See [`Library::record`].
-    pub fn write(&mut self, segment: &[u8], seconds: f64) -> io::Result<Outcome> {
+    pub fn write(&mut self, segment: &[u8], key: i64, seconds: f64) -> io::Result<Outcome> {
         if !self.library.is_there() {
             self.part = None;
             self.has_gap = true;
@@ -78,8 +79,10 @@ impl Recording {
         let written = if fits { part.file.write_all(segment) } else { Err(ErrorKind::StorageFull.into()) };
         match written {
             Ok(()) => {
+                let place = format!("{key}\t{seconds}\t{}\t{}\t{size}\n", part.name, part.written);
                 part.written += size;
                 part.room -= size;
+                self.append(INDEX, place.as_bytes())?;
                 Ok(Outcome::Saved)
             }
             Err(error) if matches!(error.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => {
@@ -91,11 +94,55 @@ impl Recording {
         }
     }
 
+    /// Adds something small to a file beside the video, such as chat. Says whether there was room for it.
+    ///
+    /// The recording must have a segment already.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the disk has a problem other than being full or missing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # let folder = std::env::temp_dir().join(format!("note-example-{}", std::process::id()));
+    /// # std::fs::create_dir_all(&folder)?;
+    /// # let rules = recorder::Rules { limit: 1 << 20, floor: 0, step: 1 << 16, ..recorder::Rules::default() };
+    /// # let library = recorder::Library::open(&folder, rules)?;
+    /// let mut recording = library.record("channel", 500.0);
+    /// recording.write(&[0; 1000], 0, 2.0)?;
+    /// assert!(recording.write_note("chat.txt", b"hello\n")?);
+    /// assert!(recording.folder().join("notes/chat.txt").exists());
+    /// # std::fs::remove_dir_all(&folder)?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn write_note(&self, name: &str, text: &[u8]) -> io::Result<bool> {
+        if !self.library.is_there() || !self.folder.exists() {
+            return Ok(false);
+        }
+        fs::create_dir_all(self.folder.join(NOTES))?;
+        self.append(&format!("{NOTES}/{name}"), text)
+    }
+
+    fn append(&self, name: &str, text: &[u8]) -> io::Result<bool> {
+        let free = disk::free_space_lately(&self.folder)?;
+        if free < self.library.rules().floor + text.len() as u64 {
+            return Ok(false);
+        }
+        let mut file = OpenOptions::new().create(true).append(true).open(self.folder.join(name))?;
+        match file.write_all(text) {
+            Ok(()) => Ok(true),
+            Err(error) if matches!(error.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Books the next part. After a stop, a whole part has to fit.
     fn next_part(&mut self, segment: u64) -> io::Result<Option<Part>> {
-        let rate = if self.seen.1 > self.rules.least { self.seen.0 / self.seen.1 } else { self.announced };
-        let wanted = ((rate * self.rules.part) as u64).max(segment);
-        let least = if self.has_gap { wanted } else { ((rate * self.rules.least) as u64).max(segment) };
+        let rules = self.library.rules();
+        let rate = if self.seen.1 > rules.least { self.seen.0 / self.seen.1 } else { self.announced };
+        let wanted = ((rate * rules.part) as u64).max(segment);
+        let least = if self.has_gap { wanted } else { ((rate * rules.least) as u64).max(segment) };
         let mark = if self.has_gap { "-after-gap" } else { "" };
         let name = format!("{:05}{mark}.ts", self.parts);
         let part = self.library.book(&self.folder, &name, wanted, least)?;

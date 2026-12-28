@@ -69,8 +69,36 @@ impl Waiting {
     }
 }
 
+/// A short sound for an alert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// Two high notes.
+    Chime,
+    /// Two low beats.
+    Knock,
+}
+
+impl Tone {
+    /// Its samples at `rate` per second.
+    fn samples(self, rate: f64) -> impl Iterator<Item = f32> {
+        let (notes, length) = match self {
+            Self::Chime => ([880.0, 1318.5], 0.35),
+            Self::Knock => ([150.0, 120.0], 0.12),
+        };
+        notes.into_iter().flat_map(move |note| {
+            (0..(length * rate) as u32).map(move |sample| {
+                let time = f64::from(sample) / rate;
+                let fades = (-time * 5.0 / length).exp() * (time * 500.0).min(1.0);
+                ((time * note * std::f64::consts::TAU).sin() * fades * 0.25) as f32
+            })
+        })
+    }
+}
+
 /// What the threads share.
 struct Shared {
+    /// What is left of a sound for an alert.
+    ringing: Mutex<VecDeque<f32>>,
     /// The stream that is heard.
     playing: Mutex<Option<(Arc<Shelf>, Arc<Clock>)>>,
     waiting: Mutex<Waiting>,
@@ -86,6 +114,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The sound of the app.
 pub struct Sound {
     shared: Arc<Shared>,
+    rate: f64,
     _output: cpal::Stream,
 }
 
@@ -96,6 +125,7 @@ impl Sound {
         let config = cpal::StreamConfig { channels: 2, ..device.default_output_config()?.config() };
         let rate = config.sample_rate.0;
         let shared = Arc::new(Shared {
+            ringing: Mutex::default(),
             playing: Mutex::default(),
             waiting: Mutex::default(),
             volume: AtomicU32::new(volume.to_bits()),
@@ -118,6 +148,11 @@ impl Sound {
                     }
                     let volume = f32::from_bits(shared.volume.load(Ordering::Relaxed));
                     out.iter_mut().for_each(|sample| *sample *= volume);
+                    let mut ringing = lock(&shared.ringing);
+                    let count = ringing.len().min(out.len() / 2);
+                    for (pair, tone) in out.as_chunks_mut::<2>().0.iter_mut().zip(ringing.drain(..count)) {
+                        pair.iter_mut().for_each(|sample| *sample += tone);
+                    }
                 }
             },
             |error| log::warn!("sound: {error}"),
@@ -135,7 +170,7 @@ impl Sound {
                 }
             }
         });
-        Ok(Self { shared, _output: output })
+        Ok(Self { shared, rate: f64::from(rate), _output: output })
     }
 
     /// Plays the sound of this stream from now on, or none.
@@ -150,6 +185,11 @@ impl Sound {
             *playing = stream;
             *lock(&self.shared.waiting) = Waiting::default();
         }
+    }
+
+    /// Plays the sound of an alert over everything else.
+    pub fn ring(&self, tone: Tone) {
+        *lock(&self.shared.ringing) = tone.samples(self.rate).collect();
     }
 
     /// Sets the volume, from 0 to 1.

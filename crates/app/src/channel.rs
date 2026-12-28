@@ -9,8 +9,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use recorder::Rewind;
+use recorder::{Piece, Rewind};
 
+use crate::info::duration;
 use crate::moment::{Clock, Moment};
 use crate::picture::Picture;
 use crate::playback::{Playback, Punctuality};
@@ -101,8 +102,11 @@ pub struct Stream {
 }
 
 impl Stream {
-    /// The moment that is `delay` seconds behind the newest one.
+    /// The moment that is `delay` seconds behind the newest one, or the end of a recording.
     pub fn live(&self, delay: f64) -> Option<Moment> {
+        if let Some(end) = self.warm.saved_until() {
+            return Some(end);
+        }
         self.warm.clock(delay).map(|clock| clock.due(Instant::now()))
     }
 
@@ -120,7 +124,8 @@ pub struct Channel {
     /// Whether its stream should not load now.
     is_cold: Arc<AtomicBool>,
     is_closed: Arc<AtomicBool>,
-    loader: thread::Thread,
+    /// The thread that loads it. A recording needs none.
+    loader: Option<thread::Thread>,
 }
 
 impl Channel {
@@ -146,13 +151,28 @@ impl Channel {
                 }
             }
         });
-        Self { name: name.to_owned(), stream, is_cold, is_closed, loader: loader.thread().clone() }
+        Self { name: name.to_owned(), stream, is_cold, is_closed, loader: Some(loader.thread().clone()) }
+    }
+
+    /// Opens a recording, whose pieces are in order.
+    pub fn saved(name: &str, pieces: Vec<Piece<Moment>>, past: &Arc<PastFolder>) -> Self {
+        let warm = Arc::new(Shelf::saved(pieces, name.to_owned()));
+        let stream = Stream { source: Source::Saved, warm, past: past.clone() };
+        Self {
+            name: name.to_owned(),
+            stream: Arc::new(Mutex::new(Some(Arc::new(stream)))),
+            is_cold: Arc::default(),
+            is_closed: Arc::default(),
+            loader: None,
+        }
     }
 
     /// Loads its stream in the background, or stops that.
     pub fn stay_warm(&self, is_warm: bool) {
-        if self.is_cold.swap(!is_warm, Ordering::Relaxed) == is_warm {
-            self.loader.unpark();
+        if self.is_cold.swap(!is_warm, Ordering::Relaxed) == is_warm
+            && let Some(loader) = &self.loader
+        {
+            loader.unpark();
         }
     }
 
@@ -166,7 +186,7 @@ impl Drop for Channel {
     fn drop(&mut self) {
         self.is_closed.store(true, Ordering::Relaxed);
         self.is_cold.store(true, Ordering::Relaxed);
-        self.loader.unpark();
+        self.loader.iter().for_each(thread::Thread::unpark);
     }
 }
 
@@ -208,10 +228,37 @@ struct Full {
 impl Screen {
     /// Starts to decode what is in memory. There is no screen before the first segment.
     pub fn open(stream: Arc<Stream>, delay: f64) -> Option<Self> {
-        let clock = Arc::new(stream.warm.clock(delay)?);
+        let is_saved = stream.warm.saved_until().is_some();
+        let clock = match is_saved {
+            true => Clock::new(Instant::now(), stream.warm.oldest()?),
+            false => stream.warm.clock(delay)?,
+        };
+        let clock = Arc::new(clock);
         clock.shift((stream.warm.oldest()? - clock.due(Instant::now())).max(0.0));
         let playback = Playback::start(stream.warm.clone(), clock.clone());
-        Some(Self { stream, clock, playback, sharper: None, full: None, is_sharp: false, delay })
+        Some(Self { stream, clock, playback, sharper: None, full: None, is_sharp: is_saved, delay })
+    }
+
+    /// Whether it shows a recording.
+    pub fn is_saved(&self) -> bool {
+        self.stream.warm.saved_until().is_some()
+    }
+
+    /// Where it is in a recording, and how long that is. The end shows the length alone.
+    pub fn place(&self) -> Option<String> {
+        let (start, end) = self.range()?;
+        Some(format!("{} of {}", duration(self.moment() - start), duration(end - start)))
+    }
+
+    /// Skips what is missing in a recording, and stops at its end.
+    pub fn skip_gaps(&mut self) {
+        let Some(end) = self.stream.warm.saved_until().filter(|_| !self.is_paused()) else { return };
+        if self.moment() >= end {
+            self.go_to(end + -0.1);
+            self.pause_or_go_on();
+        } else if let Some(gap) = self.stream.warm.gap_at(self.moment()) {
+            self.go_to(self.moment() + gap);
+        }
     }
 
     /// The stream that it shows.
@@ -240,7 +287,7 @@ impl Screen {
 
     /// Starts to download the best quality. It takes over by itself.
     pub fn sharpen(&mut self) {
-        if self.full.is_some() {
+        if self.full.is_some() || self.is_saved() {
             return;
         }
         let shelf =
@@ -286,7 +333,7 @@ impl Screen {
         let full = self.full.as_ref().map(|full| &full.shelf);
         let sharp = full.filter(|shelf| shelf.holds(moment));
         self.playback = Playback::start(sharp.unwrap_or(&self.stream.warm).clone(), self.clock.clone());
-        self.is_sharp = sharp.is_some();
+        self.is_sharp = sharp.is_some() || self.is_saved();
         // Full quality comes back where its part in memory begins.
         self.sharper = full.filter(|_| sharp.is_none()).map(|shelf| Playback::start(shelf.clone(), self.clock.clone()));
     }

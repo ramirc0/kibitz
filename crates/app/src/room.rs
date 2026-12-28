@@ -102,6 +102,19 @@ impl Room {
         self.show_until(self.until);
     }
 
+    /// Forgets all messages.
+    pub fn clear(&mut self) {
+        self.list.splice(0..self.shown, 0);
+        self.lines.clear();
+        (self.shown, self.count, self.read) = (0, 0, 0);
+        (self.cursor, self.anchor, self.left_at) = (None, None, None);
+    }
+
+    /// The messages that were sent between two times in milliseconds since 1970.
+    pub fn between(&self, from: i64, to: i64) -> impl Iterator<Item = &Line> {
+        self.lines.iter().filter(move |line| (from..=to).contains(&line.sent))
+    }
+
     /// Adds messages from before the first one. They come in order, and some may be here already.
     pub fn add_past(&mut self, past: Vec<Line>) {
         let first = self.lines.front().map_or(i64::MAX, |line| line.sent);

@@ -13,6 +13,12 @@ const RESERVE: f64 = 2.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Moment(pub i64);
 
+impl From<i64> for Moment {
+    fn from(microseconds: i64) -> Self {
+        Self(microseconds)
+    }
+}
+
 impl Add<f64> for Moment {
     type Output = Moment;
 

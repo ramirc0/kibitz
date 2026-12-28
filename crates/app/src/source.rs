@@ -25,6 +25,8 @@ pub enum Source {
     Twitch(Session),
     /// Two files that play in a loop.
     Recording(Recording),
+    /// A recording of the viewer, which is on disk as a whole.
+    Saved,
 }
 
 impl Source {
@@ -46,6 +48,7 @@ impl Source {
                 recording.follow(quality, shelf, from, ended);
                 Ok(())
             }
+            Self::Saved => Ok(()),
         }
     }
 }

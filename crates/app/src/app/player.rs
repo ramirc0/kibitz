@@ -169,12 +169,18 @@ impl App {
         let is_paused = is_paused(tab);
         let behind = tab.screen.as_ref().map_or(0.0, |screen| screen.behind());
         let is_live = tab.screen.as_ref().is_some_and(|screen| screen.is_live());
+        let text = match tab.screen.as_ref().filter(|screen| screen.is_saved()) {
+            Some(screen) => screen.place().unwrap_or_default(),
+            None if is_live => "LIVE".to_owned(),
+            None => format!("-{}  go live", duration(behind)),
+        };
+        let is_live = is_live && tab.replay.is_none();
         let live = div()
             .id("live")
             .px_1()
             .cursor_pointer()
             .text_color(if is_live { look.recording } else { look.over_dim })
-            .child(if is_live { "LIVE".to_owned() } else { format!("-{}  go live", duration(behind)) })
+            .child(text)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|app, _, window, cx| app.do_now(Command::Live, window, cx)));
         let loud = if self.is_muted { 0.0 } else { self.volume };
@@ -191,7 +197,7 @@ impl App {
             .child(live)
             .child(div().flex_1())
             .child(self.button("clip", Command::Clip, true, look, cx))
-            .child(self.button("record", Command::Record, tab.recording.is_some(), look, cx))
+            .child(self.button("record", Command::Record, self.desk.records(&tab.name), look, cx))
             .child(self.button("second", Command::SecondPicture, self.second.is_some(), look, cx))
             .child(self.button("chat", Command::Chat, self.shows_chat, look, cx))
             .child(self.button("fullscreen", Command::Fullscreen, true, look, cx));
@@ -235,7 +241,11 @@ impl App {
         if let Some(x) = self.mouse_on_timeline {
             let share = share_along(x, &self.areas.timeline);
             let seconds = f64::from(1.0 - share) * (live - oldest);
-            let text = if seconds < 1.0 { "live".to_owned() } else { format!("-{}", duration(seconds)) };
+            let text = match tab.replay {
+                Some(_) => duration(f64::from(share) * (live - oldest)).to_string(),
+                None if seconds < 1.0 => "live".to_owned(),
+                None => format!("-{}", duration(seconds)),
+            };
             let label = div().absolute().left(relative(share)).top(px(-22.0)).px_1().bg(look.over).child(text);
             bar = bar.child(label);
         }

@@ -306,7 +306,7 @@ impl App {
         if tab.mentions > 0 {
             marks.push(div().text_color(look.alert).child(format!("{}", tab.mentions)));
         }
-        if tab.recording.is_some() {
+        if self.desk.records(&tab.name) {
             marks.push(div().text_color(look.recording).child("REC"));
         }
         if self.pinned.as_ref() == Some(&tab.name) {
@@ -322,7 +322,8 @@ impl App {
             let about = tab
                 .info
                 .as_ref()
-                .map(|info| if info.since.is_some() { info.category.clone() } else { "offline".into() });
+                .map(|info| if info.since.is_some() { info.category.clone() } else { "offline".into() })
+                .or_else(|| tab.replay.as_ref().map(|replay| replay.about.title.clone()));
             let name = div()
                 .flex()
                 .gap_1()
@@ -354,6 +355,13 @@ impl App {
         let caption = div().px(look.padding).py_1().text_size(look.size).line_height(look.line_height);
         let Some(tab) = self.tabs.get(self.watched()) else { return caption };
         let dim = if is_over { look.over_dim } else { look.dim };
+        if let Some(replay) = &tab.replay {
+            let categories = replay.about.categories.join(", ");
+            let facts = format!("{}  recorded {}  {categories}", tab.channel_name(), replay.started);
+            return caption
+                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(replay.about.title.clone()))
+                .child(div().truncate().text_color(dim).child(facts));
+        }
         let Some(info) = &tab.info else { return caption.child(tab.name.clone()) };
         let Some(since) = info.since else { return caption.child(format!("{} is offline", info.name)) };
         let time = (chrono::Utc::now() - since).num_seconds() as f64;
@@ -423,7 +431,9 @@ impl App {
             Mode::Normal | Mode::Picking | Mode::Commanding | Mode::Asking => {
                 let draft = self.tabs.get(self.current).map(|tab| tab.draft.clone()).filter(|draft| !draft.is_empty());
                 let limits = self.tabs.get(self.current).and_then(|tab| tab.limits.clone());
+                let is_replay = self.tabs.get(self.current).is_some_and(|tab| tab.replay.is_some());
                 let text = draft.unwrap_or_else(|| match (&self.account, limits) {
+                    _ if is_replay => "This is a recording".into(),
                     (None, _) => format!("{} to sign in and write", self.key_of(&Command::SignIn)).into(),
                     (Some(_), Some(limits)) => format!("{} to write, {limits}", self.key_of(&Command::Write)).into(),
                     (Some(_), None) => format!("{} to write", self.key_of(&Command::Write)).into(),
@@ -469,6 +479,7 @@ impl App {
             if let Some(screen) = &tab.screen {
                 let behind = screen.behind();
                 let place = match (screen.is_paused(), behind > NEARLY_LIVE) {
+                    _ if screen.is_saved() => screen.place().unwrap_or_default(),
                     (true, _) => format!("paused, {} behind live", duration(behind)),
                     (false, true) => format!("{} behind live", duration(behind)),
                     (false, false) => "live".to_owned(),
@@ -479,7 +490,7 @@ impl App {
                     .child(part(place.into()).text_color(look.dim));
             }
         }
-        let recordings = self.tabs.iter().filter(|tab| tab.recording.is_some()).count();
+        let recordings = self.desk.count();
         if recordings > 0 {
             line = line.child(part(format!("REC {recordings}").into()).text_color(look.recording));
         }
@@ -652,6 +663,7 @@ impl Render for App {
                 Some(Page::Card(card)) => Some(self.card(card, &look, cx)),
                 Some(Page::SignIn(state)) => Some(self.sign_in_page(state, &look, cx)),
                 Some(Page::Mentions) => Some(self.mentions_page(&look)),
+                Some(Page::Recordings(page)) => Some(self.library_page(page, &look, cx)),
                 None if self.layout().is_none() => Some(self.first_page(&look, cx)),
                 None => None,
             },

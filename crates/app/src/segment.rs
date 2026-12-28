@@ -170,6 +170,9 @@ pub fn read_recording(path: &Path, start: Moment) -> Result<Vec<Segment>> {
         .collect())
 }
 
+/// Seconds without video that a viewer notices.
+const NOTICEABLE: f64 = 0.5;
+
 /// A segment as it arrived, in memory or on disk.
 pub enum Arrived {
     /// In memory.
@@ -179,6 +182,14 @@ pub enum Arrived {
 }
 
 impl Arrived {
+    /// The moment at which it starts.
+    pub fn start(&self) -> Moment {
+        match self {
+            Self::Here(segment) => segment.start,
+            Self::OnDisk(piece) => piece.key,
+        }
+    }
+
     /// Its length in seconds.
     pub fn duration(&self) -> f64 {
         match self {
@@ -196,6 +207,40 @@ impl Arrived {
     }
 }
 
+/// What a shelf has on disk.
+enum Past {
+    /// The last minutes of a live stream.
+    Rolling(Rewind<Moment>),
+    /// A recording, in order.
+    Saved(Vec<Piece<Moment>>),
+}
+
+impl Past {
+    /// The first piece that ends after `moment`.
+    fn first_after(&self, moment: Moment) -> Option<&Piece<Moment>> {
+        let ends_after = |piece: &Piece<Moment>| piece.key + piece.seconds > moment;
+        match self {
+            Self::Rolling(rewind) => rewind.pieces().find(|piece| ends_after(piece)),
+            Self::Saved(pieces) => pieces.get(pieces.partition_point(|piece| !ends_after(piece))),
+        }
+    }
+
+    fn oldest(&self) -> Option<&Piece<Moment>> {
+        match self {
+            Self::Rolling(rewind) => rewind.pieces().next(),
+            Self::Saved(pieces) => pieces.first(),
+        }
+    }
+
+    fn between(&self, from: Moment, to: Moment) -> Vec<Piece<Moment>> {
+        let is_wanted = |piece: &&Piece<Moment>| piece.key + piece.seconds > from && piece.key < to;
+        match self {
+            Self::Rolling(rewind) => rewind.pieces().filter(is_wanted).cloned().collect(),
+            Self::Saved(pieces) => pieces.iter().filter(is_wanted).cloned().collect(),
+        }
+    }
+}
+
 /// Keeps the segments of one quality: the newest in memory, and the older ones on disk.
 pub struct Shelf {
     segments: Mutex<VecDeque<Arc<Segment>>>,
@@ -204,7 +249,7 @@ pub struct Shelf {
     arrived: Mutex<Instant>,
     /// How many seconds it keeps in memory.
     kept: f64,
-    past: Mutex<Option<Rewind<Moment>>>,
+    past: Mutex<Option<Past>>,
     /// Whether everything that was there when it began to load has arrived.
     has_begun: AtomicBool,
     /// The channel and quality, for the log.
@@ -219,10 +264,36 @@ impl Shelf {
             arrival: Condvar::new(),
             arrived: Mutex::new(Instant::now()),
             kept,
-            past: Mutex::new(past),
+            past: Mutex::new(past.map(Past::Rolling)),
             has_begun: AtomicBool::new(false),
             name,
         }
+    }
+
+    /// A shelf with a recording, which stays on disk. Its pieces are in order.
+    pub fn saved(pieces: Vec<Piece<Moment>>, name: String) -> Self {
+        let shelf = Self::new(0.0, None, name);
+        *shelf.past.lock().unwrap_or_else(PoisonError::into_inner) = Some(Past::Saved(pieces));
+        shelf
+    }
+
+    /// The moment at which a recording ends, or nothing if this is a live stream.
+    pub fn saved_until(&self) -> Option<Moment> {
+        self.past(|past| match past {
+            Past::Saved(pieces) => pieces.last().map(|piece| piece.key + piece.seconds),
+            Past::Rolling(_) => None,
+        })
+    }
+
+    /// Seconds from `moment` until something of a recording is there. Nothing if it is there already, or if it ends.
+    pub fn gap_at(&self, moment: Moment) -> Option<f64> {
+        let next = self.on_disk(moment)?;
+        Some(next.key - moment).filter(|gap| *gap > NOTICEABLE)
+    }
+
+    /// The end of the newest segment in memory.
+    pub fn newest(&self) -> Option<Moment> {
+        self.segments().back().map(|segment| segment.end())
     }
 
     fn segments(&self) -> MutexGuard<'_, VecDeque<Arc<Segment>>> {
@@ -230,7 +301,7 @@ impl Shelf {
     }
 
     /// Looks at what is on disk.
-    fn past<T>(&self, look: impl FnOnce(&Rewind<Moment>) -> Option<T>) -> Option<T> {
+    fn past<T>(&self, look: impl FnOnce(&Past) -> Option<T>) -> Option<T> {
         self.past.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(look)
     }
 
@@ -242,12 +313,12 @@ impl Shelf {
 
     /// The first piece on disk that ends after `moment`.
     fn on_disk(&self, moment: Moment) -> Option<Piece<Moment>> {
-        self.past(|past| past.pieces().find(|piece| piece.key + piece.seconds > moment).cloned())
+        self.past(|past| past.first_after(moment).cloned())
     }
 
     /// The moment at which its oldest segment starts.
     pub fn oldest(&self) -> Option<Moment> {
-        let on_disk = self.past(|past| past.pieces().next().map(|piece| piece.key));
+        let on_disk = self.past(|past| past.oldest().map(|piece| piece.key));
         on_disk.or_else(|| self.segments().front().map(|segment| segment.start))
     }
 
@@ -257,11 +328,8 @@ impl Shelf {
         let in_memory: Vec<Arc<Segment>> =
             self.segments().iter().filter(|segment| is_wanted(segment.start, segment.duration)).cloned().collect();
         let before = in_memory.first().map_or(to, |segment| segment.start);
-        let on_disk = self.past(|past| {
-            let pieces = past.pieces().filter(|piece| piece.key < before && is_wanted(piece.key, piece.seconds));
-            Some(pieces.cloned().map(Arrived::OnDisk).collect::<Vec<_>>())
-        });
-        on_disk.into_iter().flatten().chain(in_memory.into_iter().map(Arrived::Here)).collect()
+        let on_disk = self.past(|past| Some(past.between(from, before))).unwrap_or_default();
+        on_disk.into_iter().map(Arrived::OnDisk).chain(in_memory.into_iter().map(Arrived::Here)).collect()
     }
 
     /// Notes that everything that was there when it began to load has arrived.
@@ -271,7 +339,7 @@ impl Shelf {
 
     /// Adds the newest segment and drops those that are too old.
     pub fn put(&self, segment: Segment) {
-        if let Some(past) = self.past.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
+        if let Some(Past::Rolling(past)) = self.past.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
             && let Err(error) = past.put(segment.start, &segment.bytes, segment.duration)
         {
             log::warn!("{} cannot be kept on disk: {error}", self.name);
@@ -300,9 +368,9 @@ impl Shelf {
 
     /// The segment that holds `moment`, or else the first one after it. Waits up to `patience` for it to arrive.
     pub fn at(&self, moment: Moment, patience: Duration) -> Option<Arc<Segment>> {
-        if self.segments().front().is_some_and(|oldest| oldest.start > moment)
+        if self.segments().front().is_none_or(|oldest| oldest.start > moment)
             && let Some(piece) = self.on_disk(moment)
-            && self.segments().front().is_some_and(|oldest| oldest.start > piece.key)
+            && self.segments().front().is_none_or(|oldest| oldest.start > piece.key)
         {
             let read = || Segment::read(piece.read()?, piece.key, piece.seconds);
             match read() {

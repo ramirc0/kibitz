@@ -1,7 +1,9 @@
 //! A Twitch client that changes channels as fast as an editor changes buffers.
 
 mod account;
+mod alerts;
 mod app;
+mod awake;
 mod badges;
 mod channel;
 mod chat;
@@ -22,6 +24,7 @@ mod playback;
 mod record;
 mod recording;
 mod room;
+mod saved;
 mod script;
 mod segment;
 mod settings;
@@ -30,7 +33,6 @@ mod sound;
 mod source;
 mod windowless;
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -68,11 +70,8 @@ struct Arguments {
     #[arg(long, default_value_t = 0)]
     changes: u32,
     /// Record these channels from the start.
-    #[arg(long, value_delimiter = ',', requires = "recordings")]
+    #[arg(long, value_delimiter = ',')]
     record: Vec<String>,
-    /// The folder for recordings, which must exist.
-    #[arg(long)]
-    recordings: Option<PathBuf>,
     /// Add this many made-up messages per second to the first chat.
     #[arg(long, default_value_t = 0)]
     flood: u32,
@@ -125,7 +124,6 @@ async fn run(arguments: Arguments, setup: Setup, cx: &mut AsyncApp) -> Result<()
         channels: arguments.channels.clone(),
         layout: arguments.layout.clone(),
         look: arguments.look.clone(),
-        recordings: arguments.recordings.clone(),
         is_muted: arguments.mute,
         memory: Memory::open(state_folder().join("remembered.kdl")),
     };
@@ -150,9 +148,11 @@ async fn measure(window: WindowHandle<App>, arguments: &Arguments, cx: &mut Asyn
     let pause = |seconds| executor.timer(Duration::from_secs_f64(seconds));
     // Every channel needs its first segments.
     pause(8.0).await;
-    window.update(cx, |app, _, _| {
+    window.update(cx, |app, _, cx| {
         for name in &arguments.record {
-            app.record(name);
+            if let Err(error) = app.record(name, cx) {
+                log::error!("{name}: {error:#}");
+            }
         }
     })?;
     for key in arguments.keys.iter().flat_map(|keys| keys.split(' ')) {
