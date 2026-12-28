@@ -8,6 +8,10 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[workspace.dependencies]
+anyhow = "1"
+libc = "0.2"
+
 [workspace.lints.rust]
 missing_docs = "warn"
 

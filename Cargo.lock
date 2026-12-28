@@ -261,6 +261,7 @@ dependencies = [
  "gpui-component",
  "gpui_platform",
  "kdl",
+ "libc",
  "log",
  "notify",
  "objc2-core-foundation",

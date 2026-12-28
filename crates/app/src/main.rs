@@ -87,6 +87,8 @@ fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,app=info")).init();
     ffmpeg_next::init()?;
     let arguments = Arguments::parse();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    return_large_blocks();
     if arguments.windowless {
         windowless::measure(&arguments.channels, arguments.seconds.unwrap_or(20.0), arguments.changes);
         return Ok(());
@@ -104,6 +106,15 @@ fn main() -> Result<()> {
         .detach();
     });
     Ok(())
+}
+
+/// Makes the allocator hand segments of video back to the system as soon as they are dropped.
+///
+/// By default, glibc raises this limit whenever a larger block is freed. It then kept 120 MB more after eight minutes.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn return_large_blocks() {
+    // SAFETY: `mallopt` only changes a setting, and no other thread runs yet.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024) };
 }
 
 /// Opens the window. Ends with it, or with the measurement if one was asked for.
