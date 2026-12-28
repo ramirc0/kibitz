@@ -2,10 +2,10 @@
 
 use gpui::{
     AnyElement, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
-    StyleRefinement, Styled, div, px, relative,
+    StyleRefinement, Styled, div, relative,
 };
 
-use super::elements::quiet_key;
+use super::elements::{key, quiet_key};
 use super::{App, ChatPane, Mode, Page, Tab};
 use crate::icons::{Icon, icon};
 use crate::info::{duration, short};
@@ -177,22 +177,22 @@ impl App {
 
     /// How many messages came since the cursor made chat stand still. A click goes to them.
     fn newer_note(&self, newer: usize, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let messages = if newer == 1 { "message" } else { "messages" };
         let note = div()
             .flex()
             .items_center()
-            .gap(theme.scaled(6.0))
-            .px(theme.scaled(10.0))
-            .py(px(2.0))
+            .gap(theme.scaled(8.0))
+            .px(theme.scaled(12.0))
+            .py(theme.scaled(5.0))
             .rounded(theme.radius)
-            .bg(theme.current)
-            .text_color(theme.on_current)
-            .child(
-                div()
-                    .font(theme.code_font.clone())
-                    .text_size(theme.scaled(11.5))
-                    .child(self.key_of(&Command::NewestMessage)),
-            )
-            .child(format!("{newer} newer"));
+            .bg(theme.raised)
+            .border_1()
+            .border_color(theme.edge)
+            .shadow_md()
+            .text_color(theme.text)
+            .child(icon(Icon::Newest, theme.scaled(14.0)))
+            .child(format!("{newer} new {messages}"))
+            .child(key(self.key_of(&Command::NewestMessage), theme));
         let note = self.button("newer", note, Command::NewestMessage, cx);
         div().absolute().left_0().right_0().bottom(theme.scaled(8.0)).flex().justify_center().child(note)
     }

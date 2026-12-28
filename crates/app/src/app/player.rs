@@ -15,7 +15,7 @@ use souvlaki::MediaControlEvent;
 
 use super::elements::{bar, dot, face, heading, key, name, raised};
 use super::labels::Clickable;
-use super::panes::screen;
+use super::panes::{have, screen};
 use super::{App, Tab};
 use crate::icons::Icon;
 use crate::info::{duration, size};
@@ -433,6 +433,8 @@ impl App {
             right.push(control(Icon::Stats, Command::Stats));
             right.extend((self.tabs.len() > 1).then(|| control(Icon::PictureInPicture, Command::SecondPicture)));
         }
+        let has_list = have(self.layout().panes(self.shape(), false), |pane| *pane == Pane::Channels);
+        right.extend(has_list.then(|| control(Icon::ChannelList, Command::ChannelList)));
         right.push(control(Icon::Chat, Command::Chat));
         let size = if self.is_fullscreen { Icon::LeaveFullscreen } else { Icon::Fullscreen };
         right.push(control(size, Command::Fullscreen));

@@ -164,7 +164,7 @@ impl App {
     }
 
     pub(super) fn channels(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let title = |text: &'static str, count: Option<usize>| {
+        let title = |text: &'static str, count: usize| {
             div()
                 .flex_none()
                 .flex()
@@ -175,7 +175,7 @@ impl App {
                 .text_size(small(theme))
                 .text_color(theme.faint)
                 .child(text)
-                .children(count.map(|count| count.to_string()))
+                .child(count.to_string())
         };
         let open: Vec<_> = (0..self.tabs.len())
             .map(|index| {
@@ -197,20 +197,6 @@ impl App {
                     .on_click(cx.listener(move |app, _, window, cx| app.go_to(&channel, window, cx)))
             })
             .collect();
-        let signs_in = self.account.is_none().then(|| {
-            let sign_in = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(theme.scaled(6.0))
-                .px(theme.scaled(12.0))
-                .py(px(2.0))
-                .text_color(theme.dim)
-                .child(icon(Icon::SignIn, theme.scaled(14.0)))
-                .child("Sign in")
-                .child(quiet_key(self.key_of(&Command::SignIn), theme));
-            self.button("sign-in-from-list", sign_in, Command::SignIn, cx).hover(|row| row.text_color(theme.text))
-        });
         let more = div()
             .flex()
             .items_center()
@@ -230,11 +216,10 @@ impl App {
             .text_size(theme.size)
             .line_height(theme.scaled(18.0))
             .px(if theme.radius > px(0.0) { theme.scaled(8.0) } else { px(0.0) })
-            .child(title("Open", Some(self.tabs.len())))
+            .child(title("Open", self.tabs.len()))
             .children(open)
             .child(more)
-            .child(title("Live now", self.account.is_some().then_some(count)))
-            .children(signs_in)
+            .children(self.account.is_some().then(|| title("Live now", count)))
             .children(follows)
     }
 

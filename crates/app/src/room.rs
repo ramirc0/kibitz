@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FontWeight, Global, Image, InteractiveElement, IntoElement,
-    ListAlignment, ListState, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, img, list, px,
+    ListAlignment, ListState, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, img, list, px,
 };
 use twitch::emotes::Provider;
 
@@ -467,7 +467,7 @@ impl Room {
         let edged =
             |row: Div, width: f32, color| row.pl(theme.padding - px(width)).border_l(px(width)).border_color(color);
         let mut row = div().w_full().px(theme.padding).py(theme.gap).flex().flex_wrap().items_center();
-        row = row.gap_x(theme.size * 0.27);
+        row = row.gap_x(word_gap(theme));
         if number % 2 == 1 && !self.is_over {
             row = row.bg(theme.stripe);
         }
@@ -534,8 +534,8 @@ impl Room {
         if line.is_action {
             row = row.italic();
         }
-        if line.is_deleted && settings.text(&DELETED) != "shown" {
-            row = row.line_through().text_color(faint);
+        if is_struck(line, settings) {
+            row = row.text_color(faint);
         }
         row.children(self.words(line, theme, settings, cx)).into_any_element()
     }
@@ -565,6 +565,7 @@ impl Room {
         let services = settings.words(&EMOTES_FROM);
         let is_wanted =
             |from: &Provider| *from == Provider::Twitch || services.iter().any(|service| service == from.label());
+        let is_struck = is_struck(line, settings);
         let mut words: Vec<AnyElement> = Vec::new();
         for (place, piece) in line.pieces.iter().enumerate() {
             let id = || SharedString::from(format!("{}-{place}", line.id));
@@ -573,9 +574,7 @@ impl Room {
                     let emote = match images.0.get(url) {
                         Some(image) => {
                             let hint = hint::with_image(image.clone(), name.clone(), Some(from.label().into()));
-                            // Lines keep their height, so that a large emote reaches over its neighbors.
-                            let beyond = ((theme.line_height - theme.emote) / 2.0).min(px(0.0));
-                            let image = img(image.clone()).h(theme.emote).my(beyond);
+                            let image = img(image.clone()).h(theme.emote);
                             // Only an image with a name moves.
                             let image = match settings.is_on(&ANIMATE) {
                                 true => image.id("moving").into_any_element(),
@@ -599,7 +598,16 @@ impl Room {
                 }),
                 Piece::Word(word) | Piece::Name(word) | Piece::Link(word) | Piece::Emote { name: word, .. } => {
                     let is_found = !self.wanted.is_empty() && word.to_lowercase().contains(&self.wanted);
-                    let mut text = div().min_w_0().child(word.clone());
+                    let is_last = place + 1 == line.pieces.len();
+                    let mut text = match is_struck {
+                        // The space belongs to the word, so that the line goes on to the next one.
+                        true if !is_last => div().mr(-word_gap(theme)).child(format!("{word}\u{a0}")),
+                        _ => div().child(word.clone()),
+                    };
+                    text = text.min_w_0();
+                    if is_struck {
+                        text = text.line_through();
+                    }
                     if is_found {
                         text = text.bg(theme.alert).text_color(theme.panel);
                     }
@@ -620,6 +628,16 @@ impl Room {
         }
         words
     }
+}
+
+/// The room between two words.
+fn word_gap(theme: &Theme) -> Pixels {
+    theme.size * 0.27
+}
+
+/// Whether a message is struck through because a moderator deleted it.
+fn is_struck(line: &Line, settings: &Settings) -> bool {
+    line.is_deleted && settings.text(&DELETED) != "shown"
 }
 
 impl Render for Room {
@@ -880,6 +898,31 @@ mod tests {
             assert!((before.top() - after.top()).abs() <= px(1.0), "{before:?} {after:?}");
             place(cx, &Room::follow);
         }
+    }
+
+    #[gpui::test]
+    fn a_row_is_as_high_as_its_emotes(cx: &mut gpui::TestAppContext) {
+        let fonts = gpui::FontFallbacks::from_fonts(Vec::new());
+        let theme = Theme::read(include_str!("../files/themes/quiet.kdl"), &fonts).expect("a theme that ships");
+        let theme = Theme { emote: px(60.0), ..theme };
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#;
+        let image = Arc::new(Image::from_bytes(gpui::ImageFormat::Svg, svg.to_vec()));
+        cx.update(|cx| {
+            cx.set_global(theme);
+            cx.set_global(Settings::default());
+            cx.set_global(Images([("emote".into(), image)].into_iter().collect()));
+        });
+        let emote =
+            Piece::Emote { name: "emote".into(), url: "emote".into(), from: Provider::Twitch, is_stacked: false };
+        let window = cx.add_window(|_, _| {
+            let mut room = room([]);
+            room.add(Line { pieces: vec![emote], ..line(String::new()) }, KEPT);
+            room.move_by(-1);
+            room
+        });
+        cx.run_until_parked();
+        let row = window.read_with(cx, |room, _| room.cursor_area.get()).expect("an open window");
+        assert!(row.size.height >= px(60.0), "{row:?}");
     }
 
     #[gpui::test]

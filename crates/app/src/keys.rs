@@ -185,7 +185,7 @@ const COMMANDS: [(&str, Command, &str); 65] = [
     ("clip", Command::Clip, "Clip"),
     ("low-latency", Command::ShortDelay, "Low latency"),
     ("picture-in-picture", Command::SecondPicture, "Picture-in-picture"),
-    ("channel-list", Command::ChannelList, "Channel list"),
+    ("channel-list", Command::ChannelList, "Toggle channel list"),
     ("play-from-message", Command::PlayFromMessage, "Play from message"),
     ("pause", Command::Pause, "Pause"),
     ("mute", Command::Mute, "Mute"),

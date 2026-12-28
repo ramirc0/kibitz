@@ -79,5 +79,6 @@
 "q" "record"
 "f" "fullscreen"
 "C" "chat"
+"E" "channel-list"
 "I" "stats"
 "?" "help"

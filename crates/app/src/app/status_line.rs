@@ -83,11 +83,6 @@ impl App {
         line = line.child(div().flex_1()).child(typed).children(self.recording_facts(theme));
         let free = self.desk.room.filter(|_| !is_narrow);
         line = line.children(free.map(|free| part(format!("{:.0} GB free", free.free as f64 / 1e9))));
-        if self.account.is_none() {
-            let sign_in = div().flex().flex_none().items_center().gap(theme.scaled(5.0)).text_color(theme.current);
-            let sign_in = sign_in.child(icon(Icon::SignIn, theme.scaled(14.0))).child("Sign in");
-            line = line.child(self.button("status-sign-in", sign_in, Command::SignIn, cx));
-        }
         let pages = [(Icon::Recordings, Command::Recordings), (Icon::Settings, Command::Settings)];
         line.children(pages.map(|(sign, does)| {
             self.icon_button(sign, theme.scaled(15.0), does, theme, cx).hover(|page| page.text_color(theme.text))

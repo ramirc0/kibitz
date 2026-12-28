@@ -38,7 +38,7 @@ pub(super) fn screen(picture: Option<Picture>) -> gpui::Canvas<()> {
 }
 
 /// Whether these panes, or some inside them, are what `is_wanted` looks for.
-fn have(places: &[Place], is_wanted: impl Fn(&Pane) -> bool) -> bool {
+pub(super) fn have(places: &[Place], is_wanted: impl Fn(&Pane) -> bool) -> bool {
     places.iter().any(|place| place.contains(&is_wanted))
 }
 
