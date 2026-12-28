@@ -1,7 +1,7 @@
 //! Writing messages: completing emotes and names, answering somebody, and sending.
 
 use gpui::{
-    Context, Div, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, img,
+    Context, Div, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
 use super::elements::raised;
@@ -9,6 +9,7 @@ use super::panes::keeping_focus;
 use super::player::remember;
 use super::{App, Mode};
 use crate::chat::image_of;
+use crate::moving::Moving;
 use crate::room::Images;
 use crate::theme::Theme;
 
@@ -133,7 +134,7 @@ impl App {
         let picked = self.picked.min(completions.len() - 1);
         let rows = completions.into_iter().enumerate().map(|(place, completion)| {
             let image = completion.url.map(|url| {
-                let image = images.0.get(&url).map(|image| img(image.clone()).id("image").max_h(theme.emote));
+                let image = images.0.get(&url).map(|image| Moving { image: image.clone(), height: theme.emote });
                 div()
                     .flex_none()
                     .w(theme.emote * 1.2)

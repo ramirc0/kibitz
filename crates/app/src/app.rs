@@ -50,6 +50,7 @@ use crate::measure::Measurements;
 use crate::media::MediaKeys;
 use crate::memory::Memory;
 use crate::moment::Moment;
+use crate::moving::redraw_due;
 use crate::picture::Picture;
 use crate::room::{Click, Images, Kind, Room, drop_decoded, kept_messages};
 use crate::scheme::Scheme;
@@ -1008,6 +1009,7 @@ impl App {
     pub fn follow_the_display(app: Entity<Self>, window: &Window) {
         window.on_next_frame(move |window, cx| {
             let now = Instant::now();
+            redraw_due(now, cx);
             app.update(cx, |app, cx| {
                 app.refresh.tick(now);
                 app.is_active = window.is_window_active();

@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyView, App, AppContext, Context, Image, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    Styled, Window, div, img,
+    AnyView, App, AppContext, Context, Image, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
 };
 
+use crate::moving::Moving;
 use crate::theme::Theme;
 
 struct Hint {
@@ -36,8 +36,8 @@ impl Render for Hint {
             .border_1()
             .border_color(theme.edge)
             .rounded(theme.radius);
-        // Only an image with a name moves.
-        frame.children(self.image.clone().map(|image| img(image).id("image").h(theme.scaled(56.0)))).child(words)
+        let height = theme.scaled(56.0);
+        frame.children(self.image.clone().map(|image| Moving { image, height })).child(words)
     }
 }
 

@@ -16,6 +16,7 @@ use crate::badges::is_shown;
 use crate::chat::{Line, Piece, address};
 use crate::filter::{Filter, Verdict};
 use crate::hint;
+use crate::moving::Moving;
 use crate::settings::{ANIMATE, DELETED, EMOTES_FROM, KEPT_MESSAGES, LAST_READ, Settings};
 use crate::theme::Theme;
 
@@ -574,11 +575,9 @@ impl Room {
                     let emote = match images.0.get(url) {
                         Some(image) => {
                             let hint = hint::with_image(image.clone(), name.clone(), Some(from.label().into()));
-                            let image = img(image.clone()).h(theme.emote);
-                            // Only an image with a name moves.
                             let image = match settings.is_on(&ANIMATE) {
-                                true => image.id("moving").into_any_element(),
-                                false => image.into_any_element(),
+                                true => Moving { image: image.clone(), height: theme.emote }.into_any_element(),
+                                false => img(image.clone()).h(theme.emote).into_any_element(),
                             };
                             div().id(id()).child(image).tooltip(hint).into_any_element()
                         }
@@ -598,6 +597,12 @@ impl Room {
                 }),
                 Piece::Word(word) | Piece::Name(word) | Piece::Link(word) | Piece::Emote { name: word, .. } => {
                     let is_found = !self.wanted.is_empty() && word.to_lowercase().contains(&self.wanted);
+                    let is_plain = matches!(piece, Piece::Word(_)) && !is_found && !is_struck;
+                    // Only a long word needs a box, to break in it. Boxes for all words cost a fifth of the time to draw.
+                    if is_plain && word.len() < LONG_WORD {
+                        words.push(word.clone().into_any_element());
+                        continue;
+                    }
                     let is_last = place + 1 == line.pieces.len();
                     let mut text = match is_struck {
                         // The space belongs to the word, so that the line goes on to the next one.
@@ -629,6 +634,9 @@ impl Room {
         words
     }
 }
+
+/// The length in bytes from which a word may be wider than chat.
+const LONG_WORD: usize = 24;
 
 /// The room between two words.
 fn word_gap(theme: &Theme) -> Pixels {

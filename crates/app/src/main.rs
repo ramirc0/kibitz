@@ -24,6 +24,7 @@ mod measure;
 mod media;
 mod memory;
 mod moment;
+mod moving;
 mod mp4;
 mod picture;
 mod playback;
