@@ -193,7 +193,11 @@ async fn run(
 /// Opens a window with the app in it.
 async fn show(app: &Entity<App>, cx: &mut AsyncApp) -> Result<WindowHandle<App>> {
     // Video goes on at full rate while another window has the focus.
-    let options = WindowOptions { inactive_frame_interval: None, ..WindowOptions::default() };
+    let options = WindowOptions {
+        inactive_frame_interval: None,
+        app_id: Some("twitch-client".to_owned()),
+        ..WindowOptions::default()
+    };
     let app = app.clone();
     let window = cx.update(|cx| {
         cx.open_window(options, move |window, cx| {

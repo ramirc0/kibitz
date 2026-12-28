@@ -281,6 +281,8 @@ pub struct App {
     trouble: Option<(String, String)>,
     /// They count while there is a window.
     media_keys: Option<MediaKeys>,
+    /// What the window is called.
+    title: SharedString,
     /// What channels said last about their streams, open or not.
     known: HashMap<String, Info>,
     /// Whether the window has the focus.
@@ -378,6 +380,7 @@ impl App {
             alerts: Vec::new(),
             trouble: None,
             media_keys: None,
+            title: SharedString::default(),
             known: HashMap::new(),
             is_active: false,
             has_window: false,
@@ -401,6 +404,7 @@ impl App {
     /// Shows everything in a window, which can be the first one or one after another.
     pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.has_window = true;
+        self.title = SharedString::default();
         self.size = window.viewport_size();
         self.since = Instant::now();
         self.mode = Mode::Normal;
@@ -923,6 +927,7 @@ impl App {
                 app.size = window.viewport_size();
                 app.is_fullscreen = window.is_fullscreen();
                 app.open_screens(now);
+                app.name_window(window);
                 let is_over = app.note.take_if(|(_, end)| *end < now).is_some()
                     | app.brief_until.take_if(|end| *end < now).is_some()
                     | app.rest_mouse(now, cx)
@@ -934,6 +939,15 @@ impl App {
             });
             Self::follow_the_display(app, window);
         });
+    }
+
+    /// Names the window after the channel whose picture shows.
+    fn name_window(&mut self, window: &mut Window) {
+        let title = self.tabs.get(self.watched()).map_or("Twitch".into(), |tab| tab.name.clone());
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
     }
 
     /// Opens the screens of visible channels, closes the others, and sharpens the one that is watched.
