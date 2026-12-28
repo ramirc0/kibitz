@@ -185,7 +185,7 @@ impl App {
         let messages = div().flex().flex_col().gap(theme.scaled(5.0)).children(messages.collect::<Vec<_>>());
         let messages = div()
             .id("messages")
-            .max_h(theme.scaled(MESSAGES_HEIGHT))
+            .max_h(theme.scaled(MESSAGES_HEIGHT).min(self.size.height * 0.28))
             .overflow_y_scroll()
             .track_scroll(&card.scroll)
             .child(messages.pr(theme.scaled(12.0)));
