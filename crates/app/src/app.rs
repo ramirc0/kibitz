@@ -46,7 +46,6 @@ use crate::measure::Measurements;
 use crate::media::MediaKeys;
 use crate::memory::Memory;
 use crate::moment::Moment;
-use crate::pace::Pace;
 use crate::picture::Picture;
 use crate::room::{Click, Images, Kind, Room, kept_messages};
 use crate::script::warm_up;
@@ -198,8 +197,6 @@ struct Tab {
     answers: Option<ReplyTarget>,
     /// What was typed and not sent.
     draft: SharedString,
-    /// How fast its chat is.
-    pace: Pace,
     /// Mentions since the viewer was here.
     mentions: usize,
     /// The second in which messages went to the chat of all channels, and how many.
@@ -557,7 +554,6 @@ impl App {
             room: Self::new_room(Kind::Single, cx),
             answers: None,
             draft: SharedString::default(),
-            pace: Pace::default(),
             mentions: 0,
             shared: (Instant::now(), 0),
             marks: BTreeMap::new(),
@@ -821,9 +817,6 @@ impl App {
             let (channel, change): (_, Change) = match event {
                 Event::Message(channel, mut line) => {
                     line.verdict = self.setup.filters.verdict(&line, &channel, self.own_name());
-                    if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.name == channel) {
-                        tab.pace.note(line.sent);
-                    }
                     self.record_chat(&channel, &line);
                     if line.verdict == Verdict::Mention {
                         self.tell_about_mention(&channel, &line, cx);
@@ -836,9 +829,6 @@ impl App {
                 Event::Past(channel, mut past) => {
                     for line in &mut past {
                         line.verdict = self.setup.filters.verdict(line, &channel, self.own_name());
-                    }
-                    if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.name == channel) {
-                        past.iter().for_each(|line| tab.pace.note(line.sent));
                     }
                     (channel, Box::new(move |room| room.add_past(past)))
                 }

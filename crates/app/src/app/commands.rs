@@ -456,6 +456,7 @@ impl App {
             change(screen);
         }
         self.brief_until = Some(Instant::now() + BRIEF);
+        self.show_controls();
     }
 
     /// The room that chat keys act on. Where all channels share a chat, that is the shared one.

@@ -16,9 +16,6 @@ const LEAST_WIDTH: f32 = 240.0;
 /// The height that chat keeps below a picture.
 const LEAST_HEIGHT: f32 = 200.0;
 
-/// How much more room a page gets than each pane below it.
-const PAGE: f32 = 1.8;
-
 /// The share of the width that a second picture takes at most, beside what is on.
 const SECOND: f32 = 0.6;
 
@@ -33,10 +30,8 @@ pub struct Measures {
     pub channels: f32,
     /// The height of what is on, in a single line.
     pub line: f32,
-    /// The height of the name and the graph below a still.
+    /// The height of the name below a still.
     pub label: f32,
-    /// The height of the timeline.
-    pub timeline: f32,
 }
 
 /// A pane and where it is.
@@ -111,7 +106,7 @@ fn is_picture(place: &Place) -> bool {
 
 /// Whether the room that a pane does not need goes to the panes beside it.
 fn is_main(place: &Place) -> bool {
-    place.contains(&|pane| matches!(pane, Pane::Picture | Pane::Wall | Pane::Page))
+    place.contains(&|pane| matches!(pane, Pane::Picture | Pane::Wall))
 }
 
 /// The height that a pane has by itself.
@@ -123,7 +118,6 @@ fn own_height(place: &Place, area: Size<f32>, measures: &Measures) -> Option<f32
         Pane::Tabs => Some(measures.tabs),
         Pane::Status => Some(measures.status),
         Pane::Caption { is_line: true } => Some(measures.line),
-        Pane::Timeline => Some(measures.timeline),
         Pane::Stills if area.width > area.height / 3.0 => Some(area.width / STILLS / ASPECT + measures.label),
         _ => None,
     };
@@ -148,8 +142,7 @@ fn one_below_another(places: &[Place], area: Bounds<f32>, measures: &Measures) -
         (area.size.width / ASPECT).min(most).min(for_pictures / pictures as f32)
     };
     let left = rest - places.iter().filter(|place| is_picture(place)).map(picture).sum::<f32>();
-    let weight = |place: &Place| if place.pane == Pane::Page { PAGE } else { 1.0 };
-    let weights: f32 = others().map(|(place, _)| weight(place)).sum();
+    let sharing = others().count() as f32;
     let mut top = area.origin.y;
     let place_one = |(place, own): (&Place, &Option<f32>)| {
         let height = match own {
@@ -157,7 +150,7 @@ fn one_below_another(places: &[Place], area: Bounds<f32>, measures: &Measures) -
             // What lies over a picture that is alone can use the whole window.
             None if places.len() == 1 => area.size.height,
             None if is_picture(place) => picture(place),
-            None => left * weight(place) / weights,
+            None => left / sharing,
         };
         let one = bounds(point(area.origin.x, top), size(area.size.width, height));
         top += height;
@@ -176,7 +169,6 @@ fn useful_width(place: &Place, height: f32, measures: &Measures) -> f32 {
             let mut growth = 0.0;
             for place in inner {
                 match &place.pane {
-                    Pane::Page => return f32::INFINITY,
                     Pane::Stills => {
                         fixed += measures.label;
                         growth += 1.0 / STILLS / ASPECT;
@@ -258,8 +250,7 @@ mod tests {
     use super::*;
     use crate::layout::Layout;
 
-    const MEASURES: Measures =
-        Measures { tabs: 32.0, status: 24.0, channels: 232.0, line: 37.0, label: 41.0, timeline: 128.0 };
+    const MEASURES: Measures = Measures { tabs: 32.0, status: 24.0, channels: 232.0, line: 37.0, label: 25.0 };
 
     fn layout(name: &str) -> Layout {
         let file = format!("{}/files/layouts/{name}.kdl", env!("CARGO_MANIFEST_DIR"));
@@ -287,6 +278,14 @@ mod tests {
             assert_eq!(room_for(&layout(name), window, is_picture), picture, "{name}");
         }
         assert_eq!(room_for(&layout("wall"), (1920.0, 1169.0), |pane| *pane == Pane::Wall), (1580.0, 889.0));
+    }
+
+    #[test]
+    fn a_page_has_the_window_to_itself() {
+        let places = [Place::of(Pane::Page), Place::of(Pane::Status)];
+        let placed = arrange(&places, size(1920.0, 1169.0), &MEASURES);
+        assert_eq!(placed[0].area.size, size(1920.0, 1145.0));
+        assert_eq!(placed[1].area.size, size(1920.0, 24.0));
     }
 
     #[test]

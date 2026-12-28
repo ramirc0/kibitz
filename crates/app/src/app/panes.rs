@@ -1,13 +1,15 @@
 //! Puts the panes of a layout on screen, and everything that opens over them.
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
-    StatefulInteractiveElement, Styled, Window, black, bounds, canvas, div, point, px, size,
+    AnyElement, Bounds, Context, Div, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, black, bounds, canvas, div, point, px,
+    size,
 };
-use gpui_component::input::Input;
 
-use super::elements::{field, raised, tip, tips};
+use super::elements::{field, heading, hint, over_window, raised, tip, tips, typed_text};
+use super::labels::{Target, clickable};
 use super::{App, Mode, Page};
+use crate::icons::{Icon, icon};
 use crate::keys::Command;
 use crate::layout::arrangement::{ASPECT, Placed, arrange};
 use crate::layout::{Chatters, Edges, Length, Pane, Place};
@@ -15,11 +17,8 @@ use crate::look::Look;
 use crate::picture::Picture;
 use crate::settings::{CHAT_SIDE, CHAT_WIDTH, STATUS_LINE};
 
-/// The width below which a page covers a picture that has no panes beside it.
-const NARROW: f32 = 800.0;
-
-/// The width of a chat that lies over the picture.
-const CHAT_OVER: f32 = 380.0;
+/// The height of the bar above a page.
+const PAGE_BAR: f32 = 46.0;
 
 /// The share of the width that a second picture takes in the corner of the first one, and the chat above it.
 const CORNER: f32 = 0.26;
@@ -56,13 +55,17 @@ impl App {
         have(self.layout().panes(self.is_tall(), self.second.is_some()), |pane| *pane == Pane::Chat(Chatters::All))
     }
 
-    /// Whether a page stands where the picture was.
+    /// Whether a page has the window to itself.
     pub(super) fn shows_page(&self) -> bool {
         matches!(self.page, Some(Page::Options(_) | Page::Recordings(_)))
     }
 
     /// The panes that show now.
     pub(super) fn places(&self, look: &Look) -> Vec<Place> {
+        if self.shows_page() {
+            let status = self.shows_status(false).then(|| Place::of(Pane::Status));
+            return [Place::of(Pane::Page)].into_iter().chain(status).collect();
+        }
         let layout = self.layout().panes(self.is_tall(), self.second.is_some());
         layout.iter().filter_map(|place| self.shown(place, look)).collect()
     }
@@ -82,7 +85,7 @@ impl App {
             || !self.setup.mistakes.is_empty();
         match &*self.setup.settings.text(&STATUS_LINE) {
             // What is typed there has to show.
-            "never" => matches!(self.mode, Mode::Searching | Mode::Commanding),
+            "never" => self.mode == Mode::Searching,
             "always" => true,
             "on a key press" => has_news,
             _ => has_news || !is_brief,
@@ -91,15 +94,13 @@ impl App {
 
     /// The place as it is now, with what is inside it. Nothing if it does not show.
     fn shown(&self, place: &Place, look: &Look) -> Option<Place> {
-        let shows_page = self.shows_page();
         let shows = match &place.pane {
             Pane::Status => self.shows_status(place.is_brief),
             Pane::Channels => self.shows_list,
             Pane::Chat(_) | Pane::Mentions => self.shows_chat,
-            Pane::Second => self.second.is_some() && !shows_page,
+            Pane::Second => self.second.is_some(),
             Pane::Caption { is_line: true } => self.shows_chat,
-            Pane::Caption { .. } => !shows_page,
-            Pane::Names => self.is_busy() && !shows_page,
+            Pane::Names => self.is_busy(),
             _ => true,
         };
         if !shows {
@@ -108,9 +109,8 @@ impl App {
         let inside = |inner: &[Place]| inner.iter().filter_map(|place| self.shown(place, look)).collect::<Vec<_>>();
         let pane = match &place.pane {
             Pane::Row(inner) => Pane::Row(self.on_chosen_side(inside(inner))),
-            Pane::Column(inner) => Pane::Column(self.with_timeline(inside(inner))),
+            Pane::Column(inner) => Pane::Column(inside(inner)),
             Pane::Layers(inner) => Pane::Layers(self.over_each_other(inside(inner), look)),
-            Pane::Picture | Pane::Wall if shows_page => Pane::Page,
             // Without chat, the names of the channels are enough.
             Pane::Stills if !self.shows_chat => Pane::Tabs,
             pane => pane.clone(),
@@ -118,11 +118,10 @@ impl App {
         if matches!(&pane, Pane::Row(inner) | Pane::Column(inner) | Pane::Layers(inner) if inner.is_empty()) {
             return None;
         }
-        let height = place.height.filter(|_| pane != Pane::Page);
         let chosen = self.setup.settings.chosen_amount(&CHAT_WIDTH).map(Length::Pixels);
         let is_chat = matches!(pane, Pane::Chat(_)) && place.width.is_some();
         let width = place.width.map(|width| chosen.filter(|_| is_chat).unwrap_or(width));
-        Some(Place { pane, width, height, ..place.clone() })
+        Some(Place { pane, width, ..place.clone() })
     }
 
     /// Puts chat on the side that the viewer chose, if they did.
@@ -136,21 +135,10 @@ impl App {
         row
     }
 
-    /// Puts the timeline between the picture and what is on. Elsewhere it lies over the picture.
-    fn with_timeline(&self, mut column: Vec<Place>) -> Vec<Place> {
-        let has_picture = column.first().is_some_and(|place| place.pane == Pane::Picture);
-        let has_caption = have(&column, |pane| *pane == Pane::Caption { is_line: false });
-        if self.is_away() && self.shows_chat && has_picture && has_caption {
-            column.insert(1, Place::of(Pane::Timeline));
-        }
-        column
-    }
-
     /// Arranges what lies over a picture.
     fn over_each_other(&self, mut layers: Vec<Place>, look: &Look) -> Vec<Place> {
         let status = f32::from(look.status_height);
-        let (window, zero) = (f32::from(self.size.width), Some(Length::Pixels(0.0)));
-        if self.is_fullscreen && !self.shows_page() {
+        if self.is_fullscreen {
             self.change_switcher(&mut layers);
         }
         for place in &mut layers {
@@ -163,20 +151,6 @@ impl App {
                 }
                 _ => {}
             }
-        }
-        if let Some(first) = layers.first_mut().filter(|place| place.pane == Pane::Page) {
-            first.pane = Pane::Picture;
-            let mut page = Place::of(Pane::Page);
-            page.edges = if window < NARROW {
-                Edges { left: zero, right: zero, top: zero, bottom: Some(Length::Pixels(status)) }
-            } else {
-                let height = f32::from(self.size.height);
-                let edge = |share: f32| Some(Length::Share(share));
-                let bottom = Some(Length::Pixels(height * 0.04 + status));
-                page.width = Some(Length::Pixels((window * 0.94 - CHAT_OVER).min(1320.0)));
-                Edges { left: edge(0.02), right: None, top: edge(0.04), bottom }
-            };
-            layers.push(page);
         }
         layers
     }
@@ -198,7 +172,7 @@ impl App {
         (names.pane, names.edges) = (pane, edges);
     }
 
-    fn pane(&self, placed: &Placed, has_timeline: bool, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    fn pane(&self, placed: &Placed, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let mut room = placed.area;
         let is_moved = placed.is_over && matches!(placed.place.pane, Pane::Chat(_));
         if let Some(chosen) = self.floating.chat.filter(|_| is_moved) {
@@ -217,7 +191,7 @@ impl App {
             Pane::Row(_) | Pane::Column(_) | Pane::Layers(_) => area.into_any_element(),
             Pane::Tabs => {
                 let tabs = area.occlude().bg(look.bar).border_b_1().border_color(look.line);
-                tabs.child(self.tabs(size.width, look, cx)).into_any_element()
+                tabs.child(self.tabs(look, cx)).into_any_element()
             }
             Pane::Channels => {
                 let list = area.occlude().bg(look.panel).border_r_1().border_color(look.line);
@@ -229,10 +203,8 @@ impl App {
             Pane::Picture => {
                 let picture = self.watched_picture(place(fitted(room)).bg(black()), look, cx);
                 let nudge = self.nudge(look).filter(|_| !self.is_busy() && !self.shows_stats && !self.shows_switcher());
-                let timeline =
-                    (self.is_away() && !has_timeline && !self.shows_controls()).then(|| self.timeline_over(look, cx));
-                let picture = picture.children(self.pinned_label(look)).children(nudge).children(timeline);
-                let controls = self.shows_controls().then(|| self.controls(has_timeline, look, cx));
+                let picture = picture.children(self.pinned_label(look)).children(nudge);
+                let controls = self.shows_controls().then(|| self.controls(look, cx));
                 div().child(picture.children(controls)).into_any_element()
             }
             Pane::Wall => area.child(self.wall(look, cx)).into_any_element(),
@@ -241,13 +213,7 @@ impl App {
                 area.bg(look.panel).child(self.caption_line(look, cx)).into_any_element()
             }
             Pane::Caption { .. } => area.child(self.captions(look, cx)).into_any_element(),
-            Pane::Timeline => area.bg(look.panel).child(self.timeline(look, false, cx)).into_any_element(),
-            Pane::Page => {
-                let page = area.occlude().bg(look.panel);
-                let page = if is_over { page.border_1().border_color(look.edge) } else { page };
-                page.children(self.page_instead(size.width - if is_over { 2.0 } else { 0.0 }, look, cx))
-                    .into_any_element()
-            }
+            Pane::Page => area.occlude().bg(look.panel).children(self.page(size.width, look, cx)).into_any_element(),
             Pane::Names => {
                 area.flex().flex_col().justify_end().items_start().child(self.names(look, cx)).into_any_element()
             }
@@ -263,18 +229,60 @@ impl App {
         have(panes, |pane| matches!(pane, Pane::Tabs | Pane::Channels | Pane::Stills | Pane::Wall))
     }
 
-    /// The page that stands where the picture was.
-    fn page_instead(&self, width: f32, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        match &self.page {
-            Some(Page::Options(options)) => Some(self.options(options, width, look, cx).into_any_element()),
-            Some(Page::Recordings(page)) => Some(self.library_page(page, width, look, cx).into_any_element()),
-            _ => None,
-        }
+    /// The page that has the window to itself, below a bar with its name.
+    fn page(&self, width: f32, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
+        let (sign, title, body) = match &self.page {
+            Some(Page::Options(options)) => (Icon::Settings, "Settings", self.options(options, width, look, cx)),
+            Some(Page::Recordings(page)) => (Icon::Recordings, "Recordings", self.library_page(page, width, look, cx)),
+            _ => return None,
+        };
+        let close = div()
+            .id("close-page")
+            .p(px(6.0))
+            .rounded(look.radius)
+            .text_color(look.dim)
+            .cursor_pointer()
+            .hover(|close| close.bg(look.picked).text_color(look.text))
+            .child(icon(Icon::Close, px(18.0)))
+            .tooltip(hint("Close".into(), "Escape".to_owned()))
+            .on_click(cx.listener(|app, _, _, cx| app.close_page(cx)));
+        let bar = div()
+            .flex_none()
+            .h(px(PAGE_BAR))
+            .pl(px(18.0))
+            .pr(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .bg(look.bar)
+            .border_b_1()
+            .border_color(look.line)
+            .child(icon(sign, px(18.0)))
+            .child(heading(title, 16.0, look))
+            .child(div().flex_1())
+            .child(close);
+        let page = div().size_full().flex().flex_col().child(bar);
+        Some(page.child(div().flex_1().min_h_0().child(body)))
     }
 
     /// The line in which something is typed.
-    pub(super) fn text(&self) -> Div {
-        div().flex_1().min_w_0().child(Input::new(self.input()).appearance(false).p_0())
+    pub(super) fn text(&self, look: &Look) -> Div {
+        typed_text(self.input(), look.size, look.line_height)
+    }
+
+    /// An icon that does something when it is clicked. What that is shows when the mouse rests on it.
+    pub(super) fn icon_button(
+        &self,
+        sign: Icon,
+        size: Pixels,
+        does: Command,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let part = div().relative().flex().flex_none().items_center().justify_center().rounded(look.radius);
+        let part = part.child(clickable(&self.areas.clickable, Target::Command(does.clone()))).child(icon(sign, size));
+        let hint = hint(does.does(), self.key_of(&does));
+        button(SharedString::from(does.name()), part, does, cx).tooltip(hint)
     }
 
     /// The keys for a command, or its name if it has none.
@@ -294,7 +302,7 @@ impl App {
         }
         match self.mode {
             Mode::Picking if !self.tabs.is_empty() => boxes.push(self.picker(look, cx).into_any_element()),
-            Mode::Commanding => boxes.push(self.command_list(look, cx).into_any_element()),
+            Mode::Commanding => boxes.push(self.command_box(look, cx).into_any_element()),
             Mode::Asking if !self.asks_in_place() => boxes.push(self.question(look).into_any_element()),
             _ => {}
         }
@@ -304,17 +312,16 @@ impl App {
 
     /// A question that no page has a place for.
     fn question(&self, look: &Look) -> Div {
-        let footer =
-            tips([tip("Enter", "take it", look), tip("Escape", "leave", look)].map(Div::into_any_element), look);
-        let question = raised(look).w(px(560.0)).child(field(look).m(px(16.0)).child(self.text())).child(footer);
-        div().absolute().inset_0().pt(px(160.0)).flex().justify_center().items_start().child(question)
+        let footer = tips([tip("Enter", "OK", look), tip("Escape", "Cancel", look)].map(Div::into_any_element), look);
+        let question = raised(look).w(px(560.0)).child(field(look).m(px(16.0)).child(self.text(look))).child(footer);
+        over_window().pt(px(160.0)).flex().justify_center().items_start().child(question)
     }
 
     /// The messages that mention the viewer, where no chat shows.
     fn mentions_box(&self, look: &Look, cx: &mut Context<Self>) -> Div {
         let pane = self.mentions_pane(div().size_full().relative(), look, cx);
         let mentions = raised(look).w(px(620.0)).h(px(560.0)).overflow_hidden().child(pane);
-        div().absolute().inset_0().flex().items_center().justify_center().child(mentions)
+        over_window().flex().items_center().justify_center().child(mentions)
     }
 }
 
@@ -346,9 +353,8 @@ impl Render for App {
         let mut placed = arrange(&places, window_size, &look.measures());
         // The line at the bottom stays readable under everything that lies over a picture.
         placed.sort_by_key(|placed| placed.is_over);
-        let has_timeline = have(&places, |pane| *pane == Pane::Timeline);
         let is_bare = placed.iter().any(|placed| placed.is_over);
-        let panes: Vec<_> = placed.iter().map(|placed| self.pane(placed, has_timeline, &look, cx)).collect();
+        let panes: Vec<_> = placed.iter().map(|placed| self.pane(placed, &look, cx)).collect();
         let labels = self.labels(&look);
         let frame = if is_bare { frame.bg(black()) } else { frame };
         frame.children(panes).children(self.boxes(&look, cx)).children(labels)
@@ -356,7 +362,7 @@ impl Render for App {
 }
 
 /// A part that does something when it is clicked.
-pub(super) fn button(id: &'static str, part: Div, does: Command, cx: &mut Context<App>) -> gpui::Stateful<Div> {
+pub(super) fn button(id: impl Into<ElementId>, part: Div, does: Command, cx: &mut Context<App>) -> Stateful<Div> {
     part.id(id)
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

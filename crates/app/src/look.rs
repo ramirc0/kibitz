@@ -315,8 +315,7 @@ impl Look {
             status: self.status_height.into(),
             channels: self.list_width.into(),
             line: (line + px(15.0)).into(),
-            label: 41.0,
-            timeline: 128.0,
+            label: 25.0,
         }
     }
 

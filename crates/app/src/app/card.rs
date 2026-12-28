@@ -5,11 +5,12 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, div, img, point, px,
 };
 
-use super::elements::{heading, key, raised, tip, tips};
+use super::elements::{action, heading, key, raised, tips};
 use super::{App, Ask, Page};
 use crate::badges::is_shown;
 use crate::chat::{Line, Person};
 use crate::filter::about_chatter;
+use crate::icons::{Icon, icon};
 use crate::keys::Command;
 use crate::look::Look;
 use crate::room::{Images, time_of_day};
@@ -103,7 +104,7 @@ impl App {
             }
         };
         let since = card.person.as_ref().and_then(|person| person.since);
-        let since = since.map(|since| format!("since {}", since.format("%B %Y"))).unwrap_or_default();
+        let since = since.map(|since| format!("Since {}", since.format("%B %Y"))).unwrap_or_default();
         let name = heading(line.name.clone(), 18.0, look).text_color(color).truncate();
         let titles = div().min_w_0().child(name).child(div().text_color(look.dim).child(since));
         let head = div().flex().gap(px(12.0)).items_center().child(face).child(titles);
@@ -113,9 +114,9 @@ impl App {
         });
         let badges = div().flex().flex_wrap().gap_x(px(16.0)).gap_y(px(4.0)).children(badges.collect::<Vec<_>>());
         let note = match self.memory.now.notes.get(&line.chatter) {
-            _ if matches!(self.ask, Some(Ask::Note(_))) => self.text(),
+            _ if matches!(self.ask, Some(Ask::Note(_))) => self.text(look),
             Some(note) => div().min_w_0().child(SharedString::from(note.clone())),
-            None => div().text_color(look.faint).child("note"),
+            None => div().text_color(look.faint).child("Note"),
         };
         let note = div()
             .id("note")
@@ -127,8 +128,9 @@ impl App {
             .bg(look.shelf)
             .rounded(look.radius)
             .cursor_pointer()
+            .child(div().text_color(look.dim).child(icon(Icon::Note, px(14.0))))
+            .child(note.flex_1())
             .child(key("e", look))
-            .child(note)
             .on_click(cx.listener(|app, _, window, cx| app.press_on_card("e", window, cx)));
         let origin = line.origin.as_ref().or(self.tabs.get(self.current).map(|tab| &tab.name));
         let room = self.tabs.iter().find(|tab| Some(&tab.name) == origin).map(|tab| tab.room.read(cx));
@@ -140,10 +142,15 @@ impl App {
             div().flex().gap(px(9.0)).child(time).child(if line.is_deleted { text.line_through() } else { text })
         });
         let messages = div().flex().flex_col().gap(px(5.0)).children(messages.collect::<Vec<_>>());
-        let actions = [("r", "reply"), ("*", "step through"), ("h", "highlight"), ("x", "hide"), ("g", "Twitch")];
-        let actions = actions.map(|(key, does)| {
-            let action = tip(key, does, look).id(key).cursor_pointer().hover(|action| action.text_color(look.text));
-            let action = action.on_click(cx.listener(move |app, _, window, cx| {
+        let actions = [
+            (Icon::Reply, "r", "Reply"),
+            (Icon::NextOne, "*", "Step through"),
+            (Icon::Highlight, "h", "Highlight"),
+            (Icon::Hide, "x", "Hide"),
+            (Icon::Browser, "g", "Twitch"),
+        ];
+        let actions = actions.map(|(sign, key, does)| {
+            let action = action(sign, key, does, look).on_click(cx.listener(move |app, _, window, cx| {
                 app.press_on_card(key, window, cx);
                 cx.notify();
             }));

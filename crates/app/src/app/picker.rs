@@ -7,8 +7,9 @@ use gpui::{
 
 use super::App;
 use super::command_line::matching_commands;
-use super::elements::{face, heading, key, name, raised, tip, tips};
+use super::elements::{capitalized, face, heading, key, name, over_window, raised, tip, tips, typed_text};
 use super::panes::screen;
+use crate::icons::{Icon, icon};
 use crate::info::{Info, duration, short};
 use crate::keys::{Command, GROUPS};
 use crate::layout::arrangement::ASPECT;
@@ -37,7 +38,9 @@ impl App {
             .line_height(px(26.0))
             .border_b_1()
             .border_color(look.edge)
-            .child(self.text().h(px(26.0)))
+            .gap(px(12.0))
+            .child(div().text_color(look.dim).child(icon(Icon::Search, px(18.0))))
+            .child(typed_text(self.input(), look.size + px(5.0), px(26.0)))
             .child(count);
         let first = picked.saturating_sub(MOST - 1);
         let rows: Vec<_> = found
@@ -50,7 +53,7 @@ impl App {
         let list = div().flex_1().min_w_0().p(px(6.0)).min_h(px(240.0)).children(rows);
         let is_narrow = f32::from(self.size.width) < NARROW;
         let preview = found.get(picked).filter(|_| !is_narrow).map(|channel| self.preview(channel, look, cx));
-        let keys = [("Enter", "go"), ("Ctrl-s", "beside"), ("Ctrl-t", "in the background"), ("Ctrl-x", "close")];
+        let keys = [("Enter", "Go"), ("Ctrl-s", "Beside"), ("Ctrl-t", "In the background"), ("Ctrl-x", "Close")];
         let footer = tips(keys.map(|(name, does)| tip(name, does, look).into_any_element()), look);
         let picker = raised(look)
             .w(relative(0.94))
@@ -58,9 +61,9 @@ impl App {
             .child(field)
             .child(div().flex().child(list).children(preview))
             .child(footer);
-        div()
-            .absolute()
-            .inset_0()
+        let picker =
+            picker.on_mouse_down_out(cx.listener(|app, _, window, cx| app.enter(super::Mode::Normal, window, cx)));
+        over_window()
             .pt(self.size.height * if is_narrow { 0.04 } else { 0.13 })
             .flex()
             .justify_center()
@@ -81,7 +84,7 @@ impl App {
         let is_live = info.is_some_and(|info| info.since.is_some());
         let what = match info {
             Some(info) if is_live => info.category.clone(),
-            Some(_) => "offline".into(),
+            Some(_) => "Offline".into(),
             None => SharedString::default(),
         };
         let title: SharedString = match (info, index) {
@@ -143,7 +146,7 @@ impl App {
                 .text_color(look.dim)
                 .child(div().flex_none().child(info.category.clone()))
                 .child(div().flex_none().child(format!("{} watching", short(info.viewers))))
-                .children(live.map(|live| div().flex_none().child(format!("live for {}", duration(live)))));
+                .children(live.map(|live| div().flex_none().child(format!("Live for {}", duration(live)))));
             div().child(self.stream_title(&info.title, cx).mt(px(8.0)).mb(px(4.0))).child(facts)
         });
         div().flex_none().w(px(420.0)).p(px(12.0)).pl(px(6.0)).child(picture).children(about)
@@ -155,39 +158,33 @@ impl App {
         open.or_else(|| self.followed.iter().find(|(login, _)| login == name).map(|(_, info)| info))
     }
 
-    /// The commands that fit what was typed, above the line at the bottom.
-    pub(super) fn command_list(&self, look: &Look, cx: &mut Context<Self>) -> Div {
+    /// The line for a command, below the commands and options that fit it.
+    pub(super) fn command_box(&self, look: &Look, cx: &mut Context<Self>) -> Div {
         let names = matching_commands(&self.input().read(cx).value());
         let picked = self.picked.min(names.len().saturating_sub(1));
         let first = picked.saturating_sub(MOST - 1);
-        let rows: Vec<_> = names
-            .into_iter()
-            .enumerate()
-            .skip(first)
-            .take(MOST)
-            .map(|(place, name)| {
-                let command = Command::named(&name);
-                let about = settings::all()
-                    .find(|setting| name == setting.path)
-                    .map(|setting| SharedString::from(setting.name));
-                let about = about.or_else(|| command.as_ref().map(Command::does));
-                let keys = command.and_then(|command| self.setup.keys.key_for(&command));
-                let row = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(16.0))
-                    .h(px(28.0))
-                    .px(px(12.0))
-                    .rounded(look.radius)
-                    .child(div().flex_none().w(px(190.0)).truncate().font(look.code_font.clone()).child(name))
-                    .child(div().flex_1().min_w_0().truncate().text_color(look.dim).children(about))
-                    .children(keys.map(|keys| key(keys, look)));
-                if place == picked { row.bg(look.picked) } else { row }
-            })
-            .collect();
-        let list = raised(look).w(relative(0.94)).max_w(px(640.0));
-        let list = list.child(div().p(px(6.0)).children(rows));
-        div().absolute().left(px(14.0)).right(px(14.0)).bottom(look.status_height + px(8.0)).child(list)
+        let line = |sign: &'static str| {
+            let sign = div().flex_none().w(px(12.0)).text_color(look.dim).child(sign);
+            div().flex().items_center().h(px(28.0)).px(px(12.0)).child(sign)
+        };
+        let rows = names.into_iter().enumerate().skip(first).take(MOST).map(|(place, name)| {
+            let setting = settings::all().find(|setting| name == setting.path);
+            let value = setting.map(|setting| {
+                let value = div().ml(px(16.0)).max_w(relative(0.5)).truncate().text_color(look.dim);
+                value.child(self.value_in_words(setting, cx))
+            });
+            let keys = Command::named(&name).and_then(|command| self.setup.keys.key_for(&command));
+            let name = div().flex_1().min_w_0().truncate().font(look.code_font.clone()).child(name);
+            let row = line("").rounded(look.radius).child(name).children(value);
+            let row = row.children(keys.map(|keys| key(keys, look)));
+            if place == picked { row.bg(look.picked) } else { row }
+        });
+        let rows = div().p(px(6.0)).children(rows.collect::<Vec<_>>());
+        let typed = typed_text(self.input(), look.size, look.line_height);
+        let typed = line(":").h(px(36.0)).mx(px(6.0)).font(look.code_font.clone()).child(typed);
+        let command = raised(look).w(px(520.0)).max_w(self.size.width - px(16.0)).child(rows);
+        let command = command.child(div().border_t_1().border_color(look.edge).child(typed));
+        div().absolute().left(px(8.0)).bottom(look.status_height + px(8.0)).child(command)
     }
 
     /// The keys that can follow the ones that were typed.
@@ -243,10 +240,10 @@ impl App {
             .child(column(left))
             .child(column(right));
         let set = self.setup.settings.text(&settings::KEY_SET);
-        let title = heading(format!("Keys, {set}"), 22.0, look).px(px(28.0)).pt(px(22.0)).pb(px(12.0));
+        let title = heading(format!("Keys, {}", capitalized(&set)), 22.0, look).px(px(28.0)).pt(px(22.0)).pb(px(12.0));
         let help = raised(look).max_w(relative(0.96)).pb(px(14.0)).child(title).child(body);
         let close = cx.listener(|app, _: &gpui::MouseDownEvent, _, cx| app.close_page(cx));
         let help = help.on_mouse_down_out(close);
-        div().absolute().inset_0().flex().items_center().justify_center().child(help)
+        over_window().flex().items_center().justify_center().child(help)
     }
 }

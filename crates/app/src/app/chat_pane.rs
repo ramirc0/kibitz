@@ -9,6 +9,7 @@ use super::elements::quiet_key;
 use super::labels::{Target, clickable};
 use super::panes::button;
 use super::{App, ChatPane, Mode, Page, Tab};
+use crate::icons::{Icon, icon};
 use crate::info::{duration, short};
 use crate::keys::Command;
 use crate::layout::Chatters;
@@ -19,6 +20,8 @@ use crate::room::Room;
 struct Head {
     title: SharedString,
     note: Option<SharedString>,
+    /// Whether the note is a number of viewers.
+    counts_viewers: bool,
     /// Whether the note says that the messages are not those of now.
     is_away: bool,
 }
@@ -47,13 +50,21 @@ impl App {
                 Some(tab) => {
                     let viewers = tab.info.as_ref().filter(|info| info.since.is_some());
                     let note = viewers.map(|info| short(info.viewers));
-                    (Head { title: tab.title(), note, is_away: false }, Some(tab.room.clone()))
+                    (
+                        Head { title: tab.title(), counts_viewers: note.is_some(), note, is_away: false },
+                        Some(tab.room.clone()),
+                    )
                 }
-                None => (Head { title: "Last channel".into(), note: None, is_away: false }, None),
+                None => {
+                    (Head { title: "Last channel".into(), note: None, counts_viewers: false, is_away: false }, None)
+                }
             },
             Chatters::All => {
                 let note = Some(format!("{} chats", self.tabs.len()).into());
-                (Head { title: "All open channels".into(), note, is_away: false }, Some(self.everyone.clone()))
+                (
+                    Head { title: "All open channels".into(), note, counts_viewers: false, is_away: false },
+                    Some(self.everyone.clone()),
+                )
             }
         };
         let is_focused = match chatters {
@@ -85,7 +96,11 @@ impl App {
         let note_color = if head.is_away { look.alert } else { dim };
         let title_size = look.size + look.name_growth;
         let title = div().min_w_0().truncate().font(look.name_font.clone()).text_size(title_size).child(head.title);
-        let note = head.note.map(|note| div().flex_none().text_color(note_color).child(note));
+        let sign = head.counts_viewers.then(|| icon(Icon::Viewers, look.size));
+        let note = head.note.map(|note| {
+            let line = div().flex().flex_none().items_center().gap(px(6.0)).text_color(note_color);
+            line.children(sign).child(note)
+        });
         let area = area.text_size(look.size).line_height(look.line_height);
         if look.is_framed && !is_over {
             let color = if is_focused { look.current } else { look.line };
@@ -115,22 +130,25 @@ impl App {
     }
 
     fn head(&self, tab: Option<&Tab>) -> Head {
-        let Some(tab) = tab else { return Head { title: "Chat".into(), note: None, is_away: false } };
+        let Some(tab) = tab else {
+            return Head { title: "Chat".into(), note: None, counts_viewers: false, is_away: false };
+        };
         let is_shown = self.tabs.get(self.watched()).is_some_and(|watched| watched.name == tab.name);
         let screen = tab.screen.as_ref().filter(|_| is_shown);
         let info = tab.info.as_ref();
         let (note, is_away) = match screen {
             Some(screen) if screen.is_saved() => {
                 let start = screen.range().map_or(screen.moment(), |(start, _)| start);
-                (Some(format!("at {}", duration(screen.moment() - start)).into()), true)
+                (Some(format!("At {}", duration(screen.moment() - start)).into()), true)
             }
             Some(screen) if !screen.is_live() => (Some(format!("{} ago", duration(screen.behind())).into()), true),
             _ => {
                 let is_live = info.is_some_and(|info| info.since.is_some());
-                (info.map(|info| if is_live { short(info.viewers) } else { "offline".into() }), false)
+                (info.map(|info| if is_live { short(info.viewers) } else { "Offline".into() }), false)
             }
         };
-        Head { title: tab.title(), note, is_away }
+        let counts_viewers = !is_away && info.is_some_and(|info| info.since.is_some());
+        Head { title: tab.title(), note, counts_viewers, is_away }
     }
 
     fn messages(&self, room: Entity<Room>, is_over: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -161,12 +179,13 @@ impl App {
 
     /// The messages of all channels that mention the viewer.
     pub(super) fn mentions_pane(&self, area: Div, look: &Look, cx: &mut Context<Self>) -> Stateful<Div> {
-        let head = Head { title: "Mentions".into(), note: Some("all channels".into()), is_away: false };
+        let head =
+            Head { title: "Mentions".into(), note: Some("All channels".into()), counts_viewers: false, is_away: false };
         let is_focused = self.focused == ChatPane::Mentions || matches!(self.page, Some(Page::Mentions));
         let messages = self.messages(self.mentions.clone(), false, cx);
         let is_empty = self.mentions.read(cx).count() == 0;
         let hint = is_empty
-            .then(|| div().absolute().bottom_0().px(look.padding).py(px(6.0)).text_color(look.faint).child("none"));
+            .then(|| div().absolute().bottom_0().px(look.padding).py(px(6.0)).text_color(look.faint).child("None"));
         Self::framed(area, head, false, is_focused, look, |body| {
             body.child(div().relative().flex_1().min_h_0().child(messages).children(hint))
         })
@@ -203,16 +222,17 @@ impl App {
         let limits = tab.and_then(|tab| tab.limits.clone());
         let text: SharedString = match (&self.account, draft, limits) {
             (_, Some(draft), _) => draft,
-            (None, ..) => "sign in".into(),
-            (_, _, Some(limits)) => format!("write, {limits}").into(),
-            _ if chatters == Chatters::All => format!("write in {}", tab.map(Tab::title).unwrap_or_default()).into(),
-            _ => "write".into(),
+            (None, ..) => "Sign in".into(),
+            (_, _, Some(limits)) => format!("Write, {limits}").into(),
+            _ if chatters == Chatters::All => format!("Write in {}", tab.map(Tab::title).unwrap_or_default()).into(),
+            _ => "Write".into(),
         };
         let line = line
             .relative()
             .child(clickable(&self.areas.clickable, Target::Command(does.clone())))
-            .child(quiet_key(self.key_of(&does), look))
-            .child(div().min_w_0().truncate().child(text));
+            .child(icon(if self.account.is_some() { Icon::Chat } else { Icon::SignIn }, px(15.0)))
+            .child(div().flex_1().min_w_0().truncate().child(text))
+            .child(quiet_key(self.key_of(&does), look));
         button("write", line, does, cx).hover(|line| line.text_color(look.text)).into_any_element()
     }
 
@@ -232,7 +252,7 @@ impl App {
             .border_t_1()
             .border_color(look.current)
             .children(self.answered(look))
-            .child(self.text())
+            .child(self.text(look))
             .children(list)
     }
 }

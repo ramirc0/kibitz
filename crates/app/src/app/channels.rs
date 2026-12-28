@@ -5,23 +5,18 @@ use gpui::{
     ScrollEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, black, div, img, px, relative,
 };
 
-use super::elements::{dot, face, graph, name, quiet_key, small};
+use super::elements::{dot, face, name, quiet_key, small};
 use super::labels::{Target, clickable};
 use super::panes::screen;
 use super::{App, Tab};
 use crate::chat::Piece;
 use crate::emoji;
+use crate::icons::{Icon, icon};
 use crate::info::{Info, duration, short};
 use crate::keys::Command;
 use crate::layout::arrangement::ASPECT;
 use crate::look::{CurrentTab, Look};
 use crate::room::Images;
-
-/// The width below which tabs have no graph.
-const TIGHT: f32 = 1000.0;
-
-/// The width of a tab with a short name and nothing else.
-const TAB: f32 = 130.0;
 
 /// The least width of a still. With more channels, those around the current one show.
 const STILL: f32 = 120.0;
@@ -34,19 +29,10 @@ fn cells(others: usize) -> usize {
     (others + 1).div_ceil(2).max(2)
 }
 
-/// Milliseconds since 1970.
-pub(super) fn now() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
-
 impl Tab {
     /// The name as the channel writes it.
     pub(super) fn title(&self) -> SharedString {
         self.info.as_ref().filter(|_| self.replay.is_none()).map_or(self.name.clone(), |info| info.name.clone())
-    }
-
-    fn graph(&self, stretches: usize, color: gpui::Hsla) -> impl IntoElement {
-        graph(self.pace.lately(now(), stretches), color)
     }
 }
 
@@ -63,33 +49,31 @@ impl App {
             marks.push(dot(look));
         }
         if self.pinned.as_ref() == Some(&tab.name) {
-            let screen = div().flex_none().w(px(14.0)).h(px(9.0)).border_1().border_color(look.text).bg(look.alert);
-            marks.push(screen);
+            marks.push(div().flex_none().text_color(look.alert).child(icon(Icon::Pin, px(13.0))));
         }
         marks
     }
 
-    pub(super) fn tabs(&self, width: f32, look: &Look, cx: &mut Context<Self>) -> Div {
+    pub(super) fn tabs(&self, look: &Look, cx: &mut Context<Self>) -> Div {
         let mut row = div().size_full().flex().overflow_hidden().text_size(look.size).line_height(look.line_height);
         if look.radius > px(0.0) {
             row = row.p(px(6.0)).gap(px(4.0));
         }
-        let has_graphs = width >= TIGHT && width / self.tabs.len().max(1) as f32 >= TAB * 1.3;
         for (index, tab) in self.tabs.iter().enumerate() {
             let is_current = index == self.current;
             let is_filled = is_current && look.current_tab == CurrentTab::Filled;
             let number_color = if is_filled { look.on_current } else { look.faint };
             let face = look.has_faces_in_tabs.then(|| face(tab.info.as_ref(), &tab.name, px(22.0), look, cx));
-            let graph =
-                has_graphs.then(|| div().flex_none().w(px(46.0)).h(px(13.0)).child(tab.graph(18, number_color)));
             let mut one = div()
                 .id(("tab", index))
+                .group("tab")
                 .relative()
                 .min_w(px(40.0))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .px(px(14.0))
+                .pl(px(14.0))
+                .pr(px(8.0))
                 .rounded(look.radius)
                 .text_color(look.dim)
                 .cursor_pointer()
@@ -98,7 +82,7 @@ impl App {
                 .child(div().flex_none().text_color(number_color).child((index + 1).to_string()))
                 .child(name(tab.title(), look).min_w_0().truncate())
                 .children(self.marks(index, look))
-                .children(graph)
+                .child(self.close_button(index, look, cx))
                 .on_click(cx.listener(move |app, _, window, cx| app.watch(index, window, cx)))
                 .on_mouse_down(
                     MouseButton::Middle,
@@ -115,20 +99,25 @@ impl App {
             }
             row = row.child(one);
         }
-        let more = div()
-            .id("more-channels")
-            .relative()
+        let more = self.icon_button(Icon::Add, px(16.0), Command::PickChannel, look, cx).px(px(12.0));
+        row.child(more.text_color(look.dim).hover(|more| more.text_color(look.text)))
+    }
+
+    /// Closes a tab. It shows while the mouse is on that.
+    fn close_button(&self, index: usize, look: &Look, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id(("close-tab", index))
             .flex_none()
-            .flex()
-            .items_center()
-            .px(px(14.0))
-            .text_color(look.faint)
-            .cursor_pointer()
-            .hover(|more| more.text_color(look.text))
-            .child(clickable(&self.areas.clickable, Target::Command(Command::PickChannel)))
-            .child("+")
-            .on_click(cx.listener(|app, _, window, cx| app.do_now(Command::PickChannel, window, cx)));
-        row.child(more)
+            .p(px(2.0))
+            .rounded(look.radius)
+            .invisible()
+            .group_hover("tab", |close| close.visible())
+            .hover(|close| close.bg(look.key).text_color(look.text))
+            .child(icon(Icon::Close, px(13.0)))
+            .on_click(cx.listener(move |app, _, window, cx| {
+                cx.stop_propagation();
+                app.close_at(index, window, cx);
+            }))
     }
 
     pub(super) fn channels(&self, look: &Look, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -177,8 +166,9 @@ impl App {
                 .text_color(look.dim)
                 .cursor_pointer()
                 .hover(|hint| hint.text_color(look.text))
+                .child(icon(Icon::SignIn, px(14.0)))
+                .child("Sign in")
                 .child(quiet_key(self.key_of(&Command::SignIn), look))
-                .child("sign in")
                 .on_click(cx.listener(|app, _, window, cx| app.do_now(Command::SignIn, window, cx)))
         });
         let more = div()
@@ -191,8 +181,9 @@ impl App {
             .text_color(look.faint)
             .cursor_pointer()
             .hover(|more| more.text_color(look.text))
+            .child(icon(Icon::Add, px(14.0)))
+            .child("Open")
             .child(quiet_key(self.key_of(&Command::PickChannel), look))
-            .child("open")
             .on_click(cx.listener(|app, _, window, cx| app.do_now(Command::PickChannel, window, cx)));
         div()
             .id("channels")
@@ -222,13 +213,11 @@ impl App {
         let is_current = index == Some(self.current);
         let viewers = info.filter(|info| info.since.is_some()).map(|info| short(info.viewers));
         let what = about
-            .or_else(|| info.map(|info| if info.since.is_some() { info.category.clone() } else { "offline".into() }));
+            .or_else(|| info.map(|info| if info.since.is_some() { info.category.clone() } else { "Offline".into() }));
         let number =
             index.map(|index| div().flex_none().text_color(look.faint).child((index + 1).to_string()).mr(px(5.0)));
         let title = name(channel.clone(), look).min_w_0().truncate();
         let title = if index.is_none() { title.font(look.font.clone()).text_color(look.dim) } else { title };
-        let graph =
-            index.map(|index| div().flex_none().w(px(46.0)).h(px(13.0)).child(self.tabs[index].graph(14, look.faint)));
         let first = div().flex().items_center().h(px(18.0)).children(number).child(title).child(div().flex_1()).child(
             div()
                 .flex_none()
@@ -236,8 +225,7 @@ impl App {
                 .items_center()
                 .gap(px(7.0))
                 .pl(px(8.0))
-                .children(index.map(|index| self.marks(index, look)).unwrap_or_default())
-                .children(graph),
+                .children(index.map(|index| self.marks(index, look)).unwrap_or_default()),
         );
         let second = div()
             .flex()
@@ -269,9 +257,8 @@ impl App {
     }
 
     /// The name of a channel over its picture.
-    pub(super) fn label_over(&self, index: usize, role: Option<&'static str>, look: &Look) -> Div {
+    pub(super) fn label_over(&self, index: usize, role: Option<Icon>, look: &Look) -> Div {
         let tab = &self.tabs[index];
-        let graph = div().flex_none().w(px(46.0)).h(px(13.0)).child(tab.graph(24, look.over_dim));
         div()
             .absolute()
             .left_0()
@@ -290,8 +277,7 @@ impl App {
             .child(div().flex_none().text_color(look.over_dim).child((index + 1).to_string()))
             .child(name(tab.title(), look).min_w_0().truncate())
             .children(self.marks(index, look))
-            .children(role.map(|role| div().flex_none().text_color(look.over_dim).child(role)))
-            .child(graph)
+            .children(role.map(|role| div().flex_none().text_color(look.over_dim).child(icon(role, px(14.0)))))
     }
 
     /// Puts the watched picture into `area`, and over it what belongs there.
@@ -331,7 +317,7 @@ impl App {
         let is_offline = self.tabs[index].info.as_ref().is_some_and(|info| info.since.is_none());
         is_offline.then(|| {
             let note = div().absolute().inset_0().flex().items_center().justify_center();
-            note.text_color(look.over_dim).text_size(small(look)).child("offline")
+            note.text_color(look.over_dim).text_size(small(look)).child("Offline")
         })
     }
 
@@ -340,8 +326,8 @@ impl App {
         let others: Vec<usize> = (0..self.tabs.len()).filter(|index| *index != watched).collect();
         let area = div().size_full();
         let large = |app: &Self, area: Div, cx: &mut Context<Self>| {
-            let label = (!app.tabs.is_empty()).then(|| app.label_over(watched, Some("sound"), look));
-            let controls = app.shows_controls().then(|| app.controls(false, look, cx));
+            let label = (!app.tabs.is_empty()).then(|| app.label_over(watched, Some(Icon::Sound), look));
+            let controls = app.shows_controls().then(|| app.controls(look, cx));
             app.watched_picture(area.overflow_hidden().bg(black()), look, cx).children(label).children(controls)
         };
         if others.is_empty() {
@@ -406,7 +392,6 @@ impl App {
                 .child(name(self.tabs[index].title(), look).min_w_0().truncate())
                 .child(div().flex_1())
                 .children(self.marks(index, look));
-            let graph = div().h(px(16.0)).mx(px(8.0)).child(self.tabs[index].graph(48, look.faint));
             let mut one = div()
                 .relative()
                 .flex_none()
@@ -414,8 +399,7 @@ impl App {
                 .h_full()
                 .text_color(look.dim)
                 .child(picture)
-                .child(label)
-                .child(graph);
+                .child(label);
             if is_current {
                 let line = div().absolute().left_0().right_0().top_0().h(px(3.0)).bg(look.current);
                 one = one.bg(look.picked).text_color(look.text).child(line);
@@ -449,17 +433,17 @@ impl App {
     pub(super) fn about(&self, tab: &Tab) -> (SharedString, Vec<SharedString>) {
         if let Some(replay) = &tab.replay {
             let mut facts = vec![replay.about.categories.join(", ").into()];
-            facts.push(format!("recorded {}", replay.started).into());
+            facts.push(format!("Recorded {}", replay.started).into());
             facts.extend(tab.screen.as_ref().and_then(|screen| screen.length()).map(duration));
             return (replay.about.title.clone(), facts);
         }
         let Some(info) = &tab.info else { return (SharedString::default(), Vec::new()) };
-        let Some(since) = info.since else { return (SharedString::default(), vec!["offline".into()]) };
+        let Some(since) = info.since else { return (SharedString::default(), vec!["Offline".into()]) };
         let time = (chrono::Utc::now() - since).num_seconds() as f64;
         let facts = vec![
             info.category.clone(),
             format!("{} watching", short(info.viewers)).into(),
-            format!("live for {}", duration(time)).into(),
+            format!("Live for {}", duration(time)).into(),
         ];
         (info.title.clone(), facts.into_iter().filter(|fact| !fact.is_empty()).collect())
     }

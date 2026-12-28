@@ -9,7 +9,7 @@ use gpui::{
 use twitch::chat::ChatAuth;
 use twitch::helix::Token;
 
-use super::elements::{heading, raised};
+use super::elements::{heading, over_window, raised};
 use super::{App, Page};
 use crate::account::Code;
 use crate::info::duration;
@@ -173,7 +173,7 @@ impl App {
                 .child(div().flex().child(button("Try again"))),
         };
         let page = page.on_mouse_down_out(cx.listener(|app, _, _, cx| app.close_page(cx)));
-        div().absolute().inset_0().flex().items_center().justify_center().child(page)
+        over_window().flex().items_center().justify_center().child(page)
     }
 }
 

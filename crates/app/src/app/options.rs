@@ -5,9 +5,10 @@ use gpui::{
     ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, black, div, px, relative, size,
 };
 
-use super::elements::{bar, choice, face, field, heading, key, name, switch};
+use super::elements::{bar, capitalized, choice, face, field, heading, key, name, search_field, switch};
 use super::player::{Area, remember, share_along};
 use super::{App, Ask, Page};
+use crate::icons::{Icon, icon};
 use crate::keys::{Command, GROUPS};
 use crate::layout::arrangement::arrange;
 use crate::layout::{Layout, Pane};
@@ -76,6 +77,25 @@ enum Row {
     File(&'static str, &'static str),
     Log,
     WriteExamples,
+}
+
+/// The icon beside the name of a page.
+fn icon_of(page: &str) -> Option<Icon> {
+    let icon = match page {
+        "Keys" => Icon::Keys,
+        "Look" => Icon::Look,
+        "Layout" => Icon::Layout,
+        "Chat" => Icon::Chat,
+        "Badges" => Icon::Badges,
+        "Filters" => Icon::Filters,
+        "Video" => Icon::Video,
+        "Recording" => Icon::Record,
+        "Alerts" => Icon::Alerts,
+        "Account" => Icon::Account,
+        "Files" => Icon::Folder,
+        _ => return None,
+    };
+    Some(icon)
 }
 
 impl Options {
@@ -316,6 +336,20 @@ impl App {
         choices
     }
 
+    /// What counts for an option, as people write it.
+    pub(super) fn value_in_words(&self, setting: &Setting, cx: &gpui::App) -> SharedString {
+        match (self.setup.settings.value(setting), &setting.kind) {
+            (Value::Switch(is_on), _) => if is_on { "On" } else { "Off" }.into(),
+            (Value::Amount(_), Kind::Amount(_, unit, _)) => {
+                format!("{} {unit}", (self.shown_amount(setting, cx) * 10.0).round() / 10.0).into()
+            }
+            (Value::Amount(amount), _) => amount.to_string().into(),
+            (Value::Text(text), Kind::Choice(..)) => capitalized(&text),
+            (Value::Text(text), _) => text,
+            (Value::Words(words), _) => words.join(", ").into(),
+        }
+    }
+
     /// The number that counts for an option, which may come from the look.
     fn shown_amount(&self, setting: &Setting, cx: &gpui::App) -> f64 {
         if self.setup.settings.chosen(setting).is_some() {
@@ -390,36 +424,29 @@ impl App {
     fn page_names(&self, options: &Options, width: f32, look: &Look, cx: &mut Context<Self>) -> Div {
         let shelf_width = if width < 1000.0 { 200.0 } else { 224.0 };
         let entry = |id: &'static str| {
-            let entry = div().id(id).flex().items_center().h(px(32.0)).mx(px(6.0)).px(px(12.0)).rounded(look.radius);
+            let entry = div().id(id).flex().items_center().gap(px(10.0)).h(px(32.0));
+            let entry = entry.mx(px(6.0)).px(px(12.0)).rounded(look.radius);
             entry.cursor_pointer().hover(|entry| entry.bg(look.picked))
         };
         let names = PAGES.iter().enumerate().map(|(place, (page, _))| {
             let row = entry(page).on_click(cx.listener(move |app, _, _, cx| app.turn_options_to(place, cx)));
+            let row = row.children(icon_of(page).map(|sign| icon(sign, px(16.0))));
             if place == options.page && options.wanted.is_empty() {
                 row.bg(look.picked).child(name(*page, look))
             } else {
                 row.child(*page)
             }
         });
-        let search = match () {
-            () if matches!(self.ask, Some(Ask::Option)) => self.text(),
-            () if options.wanted.is_empty() => div().text_color(look.dim).child("search"),
-            () => div().child(options.wanted.clone()),
-        };
-        let search = field(look)
+        let input = matches!(self.ask, Some(Ask::Option)).then(|| self.input());
+        let search = search_field(input, &options.wanted, look)
             .id("search-options")
+            .w_auto()
             .mx(px(12.0))
             .mb(px(12.0))
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .cursor_pointer()
-            .child(key("/", look))
-            .child(search)
             .on_click(cx.listener(|app, _, window, cx| app.press_on_options("/", window, cx)));
         let advanced = entry("advanced")
             .mt(px(14.0))
-            .gap(px(5.0))
+            .child(icon(Icon::Advanced, px(16.0)))
             .child("Advanced")
             .child(key("a", look))
             .child(div().flex_1())
@@ -433,7 +460,7 @@ impl App {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .child(heading("Settings", 22.0, look).px(px(18.0)).pt(px(22.0)).pb(px(12.0)))
+            .pt(px(14.0))
             .child(search)
             .children(names)
             .child(advanced);
@@ -489,9 +516,12 @@ impl App {
                 let filter = &self.setup.filters.0[place];
                 let counts = self.tabs.iter().map(|tab| tab.room.read(cx).count_of(filter, &tab.name, self.own_name()));
                 let count: usize = counts.sum();
-                let verdict = div().w(px(76.0)).flex_none().text_color(look.dim).child(filter.verdict());
+                let verdict = div().w(px(76.0)).flex_none().text_color(look.dim).child(capitalized(filter.verdict()));
                 let title = div().flex().child(verdict).child(div().min_w_0().child(filter.in_words()));
-                let delete = choice("×", false, look).id(("delete-filter", place));
+                let delete = choice("", false, look)
+                    .py(px(5.0))
+                    .child(icon(Icon::Delete, px(14.0)))
+                    .id(("delete-filter", place));
                 let delete = delete.on_click(cx.listener(move |app, _, window, cx| {
                     cx.stop_propagation();
                     app.delete_filter(place, window, cx);
@@ -499,8 +529,11 @@ impl App {
                 let count = div().text_color(look.dim).child(count.to_string());
                 (title, div().flex().items_center().gap(px(14.0)).child(count).child(delete))
             }
-            Row::AddFilter if matches!(self.ask, Some(Ask::Filter)) => (field(look).child(self.text()), div()),
-            Row::AddFilter => (text("Add filter").text_color(look.dim), key("o", look)),
+            Row::AddFilter if matches!(self.ask, Some(Ask::Filter)) => (field(look).child(self.text(look)), div()),
+            Row::AddFilter => {
+                let title = div().flex().items_center().gap(px(8.0)).text_color(look.dim);
+                (title.child(icon(Icon::Add, px(15.0))).child("Add filter"), key("o", look))
+            }
             Row::Account => match &self.account {
                 Some(account) => {
                     let info = self.info_of(&account.login);
@@ -512,8 +545,8 @@ impl App {
             },
             Row::WebsiteToken => {
                 let is_asked = matches!(self.ask, Some(Ask::WebsiteToken));
-                let state = if self.memory.now.has_website_token { "saved" } else { "none" };
-                let line = field(look).child(if is_asked { self.text().w(px(220.0)) } else { text(state) });
+                let state = if self.memory.now.has_website_token { "Saved" } else { "None" };
+                let line = field(look).child(if is_asked { self.text(look).w(px(220.0)) } else { text(state) });
                 (text("Website token"), line)
             }
             Row::File(title, file) => (text(title), path(self.setup.folder.join(file).display().to_string())),
@@ -578,7 +611,7 @@ impl App {
             Kind::Choice(..) => {
                 let now = settings.text(setting);
                 let choices = self.choices(setting).into_iter();
-                row.children(choices.map(|choice| button(choice.clone(), choice == now, Value::Text(choice))))
+                row.children(choices.map(|choice| button(capitalized(&choice), choice == now, Value::Text(choice))))
             }
             Kind::Words(_) => {
                 let now = settings.words(setting);
@@ -593,9 +626,9 @@ impl App {
                     button(choice, is_chosen, Value::Words(words))
                 });
                 let row = row.children(choices.collect::<Vec<_>>());
-                if self.asks_for(setting) { row.child(field(look).child(self.text().w(px(220.0)))) } else { row }
+                if self.asks_for(setting) { row.child(field(look).child(self.text(look).w(px(220.0)))) } else { row }
             }
-            Kind::Amount(_, unit, range) => {
+            Kind::Amount(_, _, range) => {
                 let amount = self.shown_amount(setting, cx);
                 let share = (amount - range[0]) / (range[1] - range[0]);
                 let area = Area::default();
@@ -628,13 +661,13 @@ impl App {
                             app.choose(setting, Some(Value::Amount(wanted)), window, cx);
                         }
                     }));
-                let shown = format!("{} {unit}", (amount * 10.0).round() / 10.0);
+                let shown = self.value_in_words(setting, cx);
                 row.flex_none().flex_nowrap().child(line).child(div().w(px(88.0)).text_right().child(shown))
             }
-            Kind::Text(_) if self.asks_for(setting) => row.child(field(look).child(self.text().w(px(220.0)))),
+            Kind::Text(_) if self.asks_for(setting) => row.child(field(look).child(self.text(look).w(px(220.0)))),
             Kind::Text(_) => {
                 let text = Some(settings.text(setting)).filter(|text| !text.is_empty());
-                row.min_w_0().child(field(look).truncate().child(text.unwrap_or_else(|| "none".into())))
+                row.min_w_0().child(field(look).truncate().child(text.unwrap_or_else(|| "None".into())))
             }
         }
     }
@@ -655,7 +688,7 @@ impl App {
             let colors = [card.text, card.dim, card.current, card.alert, card.recording];
             let colors = colors.map(|color| div().size(px(18.0)).rounded(card.radius).bg(color));
             let chosen = title.clone();
-            let title = heading(capital(title), 17.0, card);
+            let title = heading(capitalized(title), 17.0, card);
             div()
                 .id(title_of(&chosen))
                 .flex_1()
@@ -704,7 +737,7 @@ impl App {
                 None => div().w(px(84.0)).h(px(PLAN)).bg(look.void),
             };
             let frame = div().p(px(2.0)).bg(if is_chosen { look.current } else { look.edge }).child(drawing);
-            let title = capital(&chosen);
+            let title = capitalized(&chosen);
             let title = if is_chosen { name(title, look) } else { div().text_color(look.dim).child(title) };
             div()
                 .id(SharedString::from(format!("{} {chosen}", setting.path)))
@@ -738,12 +771,6 @@ fn is_drawn(setting: &Setting) -> bool {
 
 fn title_of(look: &str) -> SharedString {
     format!("look {look}").into()
-}
-
-/// A name with a capital letter.
-fn capital(name: &str) -> String {
-    let mut letters = name.chars();
-    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
 /// A small drawing of a layout in a window of this shape.

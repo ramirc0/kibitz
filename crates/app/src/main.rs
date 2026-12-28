@@ -12,6 +12,7 @@ mod decoder;
 mod emoji;
 mod file;
 mod filter;
+mod icons;
 mod info;
 mod instance;
 mod keys;
@@ -24,7 +25,6 @@ mod media;
 mod memory;
 mod moment;
 mod mp4;
-mod pace;
 mod picture;
 mod playback;
 mod record;
@@ -53,6 +53,7 @@ use gpui::{
 
 use app::{App, Start, rules};
 use chat::{Event, Line};
+use icons::Icons;
 use instance::{Instance, Request};
 use log_file::Log;
 use memory::Memory;
@@ -131,7 +132,7 @@ fn main() -> Result<()> {
         }
         log::info!("version {} starts", env!("CARGO_PKG_VERSION"));
     }
-    let application = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    let application = gpui_platform::application().with_assets(Icons).with_quit_mode(QuitMode::Explicit);
     application.run(move |cx| {
         gpui_component::init(cx);
         cx.set_global(Images::default());

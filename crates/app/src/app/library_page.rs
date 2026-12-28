@@ -12,10 +12,11 @@ use gpui::{
 };
 use recorder::{Library, Playing, Room, Saved};
 
-use super::elements::{choice, dot, field, heading, key, name, tip, tips};
+use super::elements::{action, choice, dot, heading, name, search_field, tips};
 use super::recording::CLIP;
 use super::{App, Ask, Page, rules};
 use crate::channel::Channel;
+use crate::icons::{Icon, icon};
 use crate::info::duration;
 use crate::look::Look;
 use crate::moment::Moment;
@@ -88,7 +89,7 @@ fn still_name(folder: &Path) -> SharedString {
 fn when(saved: &Saved) -> String {
     let started = DateTime::<Local>::from(saved.started);
     let is_today = started.date_naive() == Local::now().date_naive();
-    started.format(if is_today { "today, %H:%M" } else { "%A %-d %B, %H:%M" }).to_string()
+    started.format(if is_today { "Today, %H:%M" } else { "%A %-d %B, %H:%M" }).to_string()
 }
 
 /// A day and time as people write it.
@@ -262,7 +263,7 @@ impl App {
                 if let Some(Page::Recordings(page)) = &mut self.page {
                     page.is_deleting = true;
                 }
-                self.say("d again", cx);
+                self.say("Press d again", cx);
             }
             "d" => {
                 if let Some(Page::Recordings(page)) = &mut self.page {
@@ -406,9 +407,9 @@ impl App {
             let taken = running.map_or(saved.size, |figures| figures.bytes as u64);
             let state = match saved {
                 Saved { is_running: true, .. } => {
-                    Some(div().flex().items_center().gap(px(7.0)).child(dot(look)).child("recording"))
+                    Some(div().flex().items_center().gap(px(7.0)).child(dot(look)).child("Recording"))
                 }
-                Saved { is_kept: true, .. } => Some(div().text_color(look.current).child("kept")),
+                Saved { is_kept: true, .. } => Some(div().text_color(look.current).child(icon(Icon::Keep, px(15.0)))),
                 _ => None,
             };
             let facts = div()
@@ -465,18 +466,16 @@ impl App {
         }
         let list = div().id("recordings").flex_1().min_h_0().overflow_y_scroll().track_scroll(&page.scroll);
         let keys = [
-            ("Enter", "play"),
-            ("m", "keep"),
-            ("d", "delete"),
-            ("u", "restore"),
-            ("e", "MP4"),
-            ("y", "copy path"),
-            ("o", "files"),
-            ("/", "search"),
+            (Icon::Play, "Enter", "Play"),
+            (Icon::Keep, "m", "Keep"),
+            (Icon::Delete, "d", "Delete"),
+            (Icon::Restore, "u", "Restore"),
+            (Icon::VideoFile, "e", "MP4"),
+            (Icon::Copy, "y", "Copy path"),
+            (Icon::Folder, "o", "Files"),
         ];
-        let keys = keys.map(|(typed, does)| {
-            let entry = tip(typed, does, look).id(typed).cursor_pointer().hover(|entry| entry.text_color(look.text));
-            entry
+        let keys = keys.map(|(sign, typed, does)| {
+            action(sign, typed, does, look)
                 .on_click(cx.listener(move |app, _, window, cx| {
                     app.press_on_library(typed, window, cx);
                     cx.notify();
@@ -508,25 +507,15 @@ impl App {
             div().flex().items_center().gap(px(7.0)).child(div().size(px(10.0)).bg(color)).child(text)
         };
         let legend = div().flex().gap(px(22.0)).text_color(look.dim);
-        let legend = legend.child(entry(look.current, format!("kept, {}", size(kept))));
-        let legend = legend.child(entry(look.faint, format!("not kept, {}", size(others))));
-        let search = match &page.found {
-            _ if matches!(self.ask, Some(Ask::Recordings)) => self.text(),
-            Some((wanted, _)) => div().child(wanted.clone()),
-            None => div().text_color(look.faint).child("search"),
-        };
-        let search = field(look)
+        let legend = legend.child(entry(look.current, format!("Kept, {}", size(kept))));
+        let legend = legend.child(entry(look.faint, format!("Not kept, {}", size(others))));
+        let input = matches!(self.ask, Some(Ask::Recordings)).then(|| self.input());
+        let wanted = page.found.as_ref().map_or("", |(wanted, _)| wanted);
+        let search = search_field(input, wanted, look)
             .id("search-recordings")
-            .flex()
-            .items_center()
-            .gap(px(7.0))
-            .w(px(220.0))
-            .cursor_pointer()
-            .child(key("/", look))
-            .child(search)
             .on_click(cx.listener(|app, _, window, cx| app.press_on_library("/", window, cx)));
-        let title = div().flex().items_center().justify_between().gap(px(16.0));
-        let title = title.child(heading("Recordings", 22.0, look)).child(search);
+        let facts = div().flex().flex_wrap().gap_x(px(22.0)).text_color(look.dim).children(facts);
+        let facts = div().flex().items_center().justify_between().gap(px(16.0)).child(facts).child(search.flex_none());
         let beyond = (room.used > rules.limit).then(|| {
             let count = page.beyond.len();
             let delete = (count > 0).then(|| {
@@ -540,13 +529,12 @@ impl App {
         div()
             .flex_none()
             .px(px(28.0))
-            .pt(px(24.0))
+            .pt(px(16.0))
             .pb(px(16.0))
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(title)
-            .child(div().flex().flex_wrap().gap_x(px(22.0)).text_color(look.dim).children(facts))
+            .child(facts)
             .child(bar)
             .child(legend)
             .children(beyond)

@@ -6,17 +6,18 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use gpui::{
-    AnyElement, Bounds, Context, CursorStyle, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, Bounds, Context, CursorStyle, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, black, canvas, div, point, px, relative,
 };
 
 use souvlaki::MediaControlEvent;
 
-use super::elements::{bar, bars, dot, face, heading, key, name, raised};
-use super::labels::{Clickable, Target, clickable};
+use super::elements::{bar, dot, face, heading, key, name, raised};
+use super::labels::Clickable;
 use super::panes::{button, screen};
 use super::{App, Tab};
+use crate::icons::Icon;
 use crate::info::duration;
 use crate::keys::Command;
 use crate::layout::Pane;
@@ -39,11 +40,8 @@ pub const CARD: Duration = Duration::from_secs(8);
 /// The height of the controls.
 const CONTROLS_HEIGHT: Pixels = px(48.0);
 
-/// The bars of the graph on the timeline.
-const STRETCHES: usize = 180;
-
 /// The width of a picture below which the controls keep only what matters most.
-const NARROW: f32 = 760.0;
+const NARROW: f32 = 480.0;
 
 /// The width of the second picture, as a share of the large one.
 const SECOND: f32 = 0.28;
@@ -120,16 +118,16 @@ pub fn share_along(position: Pixels, area: &Area) -> f32 {
     ((position - bounds.left()) / bounds.size.width.max(px(1.0))).clamp(0.0, 1.0)
 }
 
-/// A line with a filled part, which the mouse can drag.
-fn slider(share: f32, area: &Area, look: &Look) -> Div {
+/// A line that is filled with a color up to a share of its length, which the mouse can drag.
+fn slider(share: f32, color: Hsla, area: &Area, look: &Look) -> Div {
     let line = |color| div().absolute().left_0().top(px(8.0)).h(px(4.0)).bg(color);
     div()
         .relative()
         .h(px(20.0))
         .cursor_pointer()
         .child(line(look.over_dim.opacity(0.4)).w_full())
-        .child(line(look.over_text).w(relative(share)))
-        .child(div().absolute().left(relative(share)).ml(px(-5.0)).top(px(5.0)).size(px(10.0)).bg(look.over_text))
+        .child(line(color).w(relative(share)))
+        .child(div().absolute().left(relative(share)).ml(px(-6.0)).top(px(4.0)).size(px(12.0)).rounded_full().bg(color))
         .child(remember(area))
 }
 
@@ -140,7 +138,13 @@ impl App {
         has_tabs
             && (self.mouse_until.is_some()
                 || self.held.is_some()
+                || self.picked_from.is_some()
                 || self.tabs.get(self.watched()).is_some_and(is_paused))
+    }
+
+    /// Shows the controls for a while.
+    pub(super) fn show_controls(&mut self) {
+        self.mouse_until = Some(Instant::now() + CONTROLS);
     }
 
     /// Hides the controls once the mouse has rested. Returns whether that was now.
@@ -342,70 +346,60 @@ impl App {
         }
     }
 
-    /// Whether the picture is not the newest one, so that the timeline shows.
-    pub(super) fn is_away(&self) -> bool {
-        let screen = self.tabs.get(self.watched()).and_then(|tab| tab.screen.as_ref());
-        !self.shows_page() && screen.is_some_and(|screen| screen.is_saved() || screen.is_paused() || !screen.is_live())
-    }
-
     /// The buttons along the lower side of the picture, below the part of the stream that can be played.
-    pub(super) fn controls(&self, has_timeline: bool, look: &Look, cx: &mut Context<Self>) -> Div {
+    pub(super) fn controls(&self, look: &Look, cx: &mut Context<Self>) -> Div {
         let tab = &self.tabs[self.watched()];
         let screen = tab.screen.as_ref();
-        let is_paused = is_paused(tab);
         let is_narrow = f32::from(self.areas.picture.get().size.width) < NARROW;
-        let mut control = |id: &'static str, text: SharedString, does: Command, is_on: bool| {
-            let part = div().relative().h_full().flex().flex_none().items_center();
-            let part = part.child(clickable(&self.areas.clickable, Target::Command(does.clone()))).child(text);
-            let color = if is_on { look.recording } else { look.over_text };
-            button(id, part, does, cx).text_color(color).hover(|part| part.text_color(look.over_dim))
+        let mut control = |sign: Icon, does: Command| {
+            let control = self.icon_button(sign, px(20.0), does, look, cx).size(px(34.0));
+            control.hover(|control| control.bg(look.over_text.opacity(0.14)))
         };
-        let pause = control("pause", if is_paused { "Play" } else { "Pause" }.into(), Command::Pause, false);
-        let place = match screen {
-            Some(screen) if screen.is_saved() => screen.place().unwrap_or_default().into(),
-            Some(screen) if screen.is_live() => "Live".into(),
-            Some(screen) => format!("{} behind", duration(screen.behind())).into(),
-            None => SharedString::default(),
-        };
-        let is_live = tab.replay.is_none() && screen.is_some_and(|screen| screen.is_live());
-        let live = control("live", place, Command::Live, is_live);
-        let mute = control("mute", if self.is_muted { "Muted" } else { "Sound" }.into(), Command::Mute, false);
+        let pause = control(if is_paused(tab) { Icon::Play } else { Icon::Pause }, Command::Pause);
+        let mute = control(if self.is_muted { Icon::Muted } else { Icon::Sound }, Command::Mute);
         let mut right = Vec::new();
-        if tab.replay.is_none() {
-            let is_recorded = self.desk.records(&tab.name);
-            let text = if is_recorded { "Stop" } else { "Record" };
-            right.push(control("record", text.into(), Command::Record, is_recorded));
+        if tab.replay.is_none() && self.desk.records(&tab.name) {
+            right.push(control(Icon::Stop, Command::Record).text_color(look.recording));
+        } else if tab.replay.is_none() {
+            right.push(control(Icon::Record, Command::Record));
         }
-        right.push(control("clip", "Clip".into(), Command::Clip, false));
+        right.push(control(Icon::Clip, Command::Clip));
         if !is_narrow {
-            right.push(control("stats", "Stats".into(), Command::Stats, false));
-            right.push(control("chat", "Chat".into(), Command::Chat, false));
+            right.push(control(Icon::Stats, Command::Stats));
         }
-        right.push(control("fullscreen", "Fullscreen".into(), Command::Fullscreen, false));
+        right.push(control(Icon::Chat, Command::Chat));
+        let size = if self.is_fullscreen { Icon::LeaveFullscreen } else { Icon::Fullscreen };
+        right.push(control(size, Command::Fullscreen));
+        let is_live = tab.replay.is_none() && screen.is_some_and(|screen| screen.is_live());
+        let place = match (screen, self.picked_from) {
+            (Some(screen), Some(from)) => format!("Clip of {:.0} s", (screen.moment() - from).abs()).into(),
+            (Some(screen), _) if screen.is_saved() => screen.place().unwrap_or_default().into(),
+            (Some(_), _) if is_live => "Live".into(),
+            (Some(screen), _) => format!("{} behind", duration(screen.behind())).into(),
+            (None, _) => SharedString::default(),
+        };
+        let place =
+            div().flex().flex_none().items_center().gap(px(7.0)).children(is_live.then(|| dot(look))).child(place);
+        let place = button("live", place, Command::Live, cx).hover(|place| place.text_color(look.over_dim));
         let quality =
             screen.filter(|_| !is_narrow).map(|screen| div().text_color(look.over_dim).child(screen.quality()));
         let loud = if self.is_muted { 0.0 } else { self.volume };
-        let volume = slider(loud, &self.areas.volume, look)
-            .w(px(90.0))
+        let volume = slider(loud, look.over_text, &self.areas.volume, look)
+            .w(px(if is_narrow { 56.0 } else { 90.0 }))
             .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::Volume, event, cx)));
         let row = div()
             .h(CONTROLS_HEIGHT)
-            .px(px(18.0))
+            .px(px(11.0))
             .flex()
             .items_center()
-            .gap(px(20.0))
+            .gap(px(4.0))
             .child(pause)
-            .child(live)
             .child(mute)
             .child(volume)
+            .child(place.ml(px(20.0)))
             .child(div().flex_1())
-            .children(quality)
+            .children(quality.map(|quality| quality.mr(px(8.0))))
             .children(right);
-        let above = match (has_timeline, self.is_away()) {
-            (true, _) => None,
-            (false, true) => Some(self.timeline(look, true, cx)),
-            (false, false) => Some(self.seek_bar(look, cx).mx(px(18.0)).mt(px(6.0))),
-        };
         div()
             .absolute()
             .left_0()
@@ -415,120 +409,54 @@ impl App {
             .text_color(look.over_text)
             .text_size(look.size)
             .line_height(look.line_height)
-            .children(above)
+            .children(self.seek_bar(look, cx).map(|bar| bar.mx(px(18.0)).mt(px(6.0))))
             .child(row)
     }
 
-    /// The timeline over a picture without controls.
-    pub(super) fn timeline_over(&self, look: &Look, cx: &mut Context<Self>) -> Div {
-        div().absolute().left_0().right_0().bottom_0().bg(look.over).child(self.timeline(look, true, cx))
-    }
-
-    /// The part of the stream that can be played, as a thin line.
-    fn seek_bar(&self, look: &Look, cx: &mut Context<Self>) -> Div {
-        slider(self.share_of_now().unwrap_or(1.0), &self.areas.timeline, look)
-            .children(self.hovered_moment(look))
-            .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::Timeline, event, cx)))
-    }
-
-    /// How far the picture is into what can be played, from 0 to 1.
-    fn share_of_now(&self) -> Option<f32> {
-        let screen = self.tabs.get(self.watched())?.screen.as_ref()?;
-        let (oldest, live) = screen.range()?;
-        Some(((screen.moment() - oldest) / (live - oldest).max(1.0)).clamp(0.0, 1.0) as f32)
-    }
-
-    /// The time under the mouse on the timeline.
-    fn hovered_moment(&self, look: &Look) -> Option<Div> {
+    /// The part of the stream that can be played, with the marks and the stretch that is picked.
+    fn seek_bar(&self, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
         let tab = self.tabs.get(self.watched())?;
-        let (oldest, live) = tab.screen.as_ref()?.range()?;
-        let share = share_along(self.mouse_on_timeline?, &self.areas.timeline);
-        let text = match tab.replay {
-            Some(_) => duration(f64::from(share) * (live - oldest)),
-            None => format!("-{}", duration(f64::from(1.0 - share) * (live - oldest))).into(),
-        };
-        let label = div().absolute().left(relative(share)).top(px(-24.0)).ml(px(-20.0));
-        Some(label.px(px(6.0)).bg(look.raised).text_color(look.text).child(text))
-    }
-
-    /// What can be played: how fast chat was, the marks, the stretch that is picked, and where the picture is.
-    pub(super) fn timeline(&self, look: &Look, is_over: bool, cx: &mut Context<Self>) -> Div {
-        let area = div().relative().w_full().h(px(128.0)).text_size(look.size).line_height(look.line_height);
-        let Some(tab) = self.tabs.get(self.watched()) else { return area };
-        let Some(screen) = &tab.screen else { return area };
-        let Some((oldest, live)) = screen.range() else { return area };
-        let (text, dim) = if is_over { (look.over_text, look.over_dim) } else { (look.text, look.dim) };
+        let screen = tab.screen.as_ref()?;
+        let (oldest, live) = screen.range()?;
         let length = (live - oldest).max(1.0);
-        let place = |moment: Moment| ((moment - oldest) / length).clamp(0.0, 1.0) as f32;
-        let now = place(screen.moment());
-        let counts = tab.pace.over(oldest.0 / 1000..live.0 / 1000, STRETCHES);
-        let most = counts.iter().copied().fold(1.0, f32::max);
-        let graph = bars(counts.into_iter().map(|count| count / most).collect(), dim);
-        let label = |share: f32, text: SharedString| {
-            let anchor = div().absolute().left(relative(share)).w(px(0.0)).flex().justify_center();
-            anchor.child(div().flex_none().whitespace_nowrap().child(text))
-        };
-        let clip = self.picked_from.map(|from| {
-            let (start, end) = (place(from).min(now), place(from).max(now));
-            let clip = div().absolute().top(px(-6.0)).bottom(px(-4.0)).left(relative(start));
-            clip.w(relative(end - start)).min_w(px(3.0)).bg(look.alert)
+        let share = |moment: Moment| ((moment - oldest) / length).clamp(0.0, 1.0) as f32;
+        let now = share(screen.moment());
+        let picked = self.picked_from.map(|from| {
+            let (start, end) = (share(from).min(now), share(from).max(now));
+            let picked = div().absolute().top(px(6.0)).h(px(8.0)).left(relative(start)).w(relative(end - start));
+            picked.min_w(px(3.0)).bg(look.alert)
         });
         let marks = tab.marks.iter().filter(|(_, moment)| **moment >= oldest).map(|(letter, moment)| {
-            let sign = div().flex_none().px(px(5.0)).font(look.code_font.clone()).font_weight(FontWeight::BOLD);
-            let sign = sign.text_size(px(11.5)).line_height(px(16.0)).bg(look.alert).text_color(look.panel);
-            let sign = sign.child(letter.to_string());
-            let anchor = div().absolute().left(relative(place(*moment))).top(px(-26.0)).w(px(0.0));
-            anchor.flex().justify_center().child(sign)
+            let sign = div().flex_none().px(px(4.0)).font(look.code_font.clone()).font_weight(FontWeight::BOLD);
+            let sign = sign.text_size(px(11.0)).line_height(px(14.0)).bg(look.alert).text_color(look.panel);
+            let anchor = div().absolute().left(relative(share(*moment))).top(px(-9.0)).w(px(0.0));
+            anchor.flex().justify_center().child(sign.child(letter.to_string()))
         });
-        let is_saved = screen.is_saved();
-        let where_text = match self.picked_from {
-            Some(from) => format!("clip of {:.0} s", (screen.moment() - from).abs()).into(),
-            None if is_saved => duration(screen.moment() - oldest),
-            None if screen.is_live() => "live".into(),
-            None => format!("{} ago", duration(screen.behind())).into(),
-        };
-        let step = if length > 3.0 * 3600.0 {
-            3600.0
-        } else if length > 1500.0 {
-            600.0
-        } else {
-            120.0
-        };
-        let ticks = (1..).map(|count| f64::from(count) * step).take_while(|time| *time < length * 0.94);
-        let ticks = ticks.map(|time| {
-            let share = (if is_saved { time / length } else { 1.0 - time / length }) as f32;
-            let text = if is_saved { duration(time) } else { format!("{:.0} min", time / 60.0).into() };
-            label(share, text).bottom(px(-23.0))
-        });
-        let end: SharedString = if is_saved { duration(length) } else { "live".into() };
-        let end = div().absolute().right_0().bottom(px(-23.0)).child(end);
-        let small_text = div().absolute().inset_0().text_size(px(11.5)).text_color(dim).children(ticks).child(end);
-        let line = div().absolute().left(relative(now)).top(px(-10.0)).bottom(px(-4.0)).w(px(2.0)).bg(text);
-        let body = div()
-            .absolute()
-            .left(px(20.0))
-            .right(px(20.0))
-            .top(px(34.0))
-            .bottom(px(26.0))
-            .cursor_pointer()
-            .children(clip)
-            .child(div().absolute().inset_0().child(graph))
+        let bar = slider(now, look.current, &self.areas.timeline, look)
+            .children(picked)
             .children(marks.collect::<Vec<_>>())
-            .child(small_text)
-            .child(line)
-            .child(label(now.clamp(0.04, 0.96), where_text).top(px(-31.0)).font_weight(FontWeight::SEMIBOLD))
-            .children(self.hovered_moment(look))
-            .child(remember(&self.areas.timeline))
+            .children(self.hovered_moment(length, look))
             .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::Timeline, event, cx)));
-        area.text_color(text).child(body)
+        Some(bar)
+    }
+
+    /// The time under the mouse on a seek bar of so many seconds.
+    fn hovered_moment(&self, length: f64, look: &Look) -> Option<Div> {
+        let share = share_along(self.mouse_on_timeline?, &self.areas.timeline);
+        let is_saved = self.tabs.get(self.watched())?.replay.is_some();
+        let text = match is_saved {
+            true => duration(f64::from(share) * length),
+            false => format!("-{}", duration(f64::from(1.0 - share) * length)).into(),
+        };
+        let label = div().absolute().left(relative(share)).top(px(-28.0)).ml(px(-20.0)).rounded(look.radius);
+        Some(label.px(px(6.0)).bg(look.raised).text_color(look.text).child(text))
     }
 
     /// The name of the channel on a picture that stays while chat changes.
     pub(super) fn pinned_label(&self, look: &Look) -> Option<Div> {
-        let is_free = self.is_away() || self.shows_controls();
-        let role = self.pinned.as_ref().map(|_| "pinned");
-        let role = role.or_else(|| self.has_second_pane().then_some("sound").filter(|_| self.second.is_some()));
-        role.filter(|_| !is_free).map(|role| self.label_over(self.watched(), Some(role), look))
+        let role = self.pinned.as_ref().map(|_| Icon::Pin);
+        let role = role.or_else(|| self.has_second_pane().then_some(Icon::Sound).filter(|_| self.second.is_some()));
+        role.filter(|_| !self.shows_controls()).map(|role| self.label_over(self.watched(), Some(role), look))
     }
 
     /// Whether the layout has a place for a second picture.
@@ -661,12 +589,12 @@ impl App {
     }
 
     pub(super) fn move_mouse(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.is_mouse_on_picture = self.areas.picture.get().contains(&event.position);
+        self.is_mouse_on_picture = !self.shows_page() && self.areas.picture.get().contains(&event.position);
         if self.is_mouse_on_picture {
             if self.mouse_until.is_none() {
                 cx.notify();
             }
-            self.mouse_until = Some(Instant::now() + CONTROLS);
+            self.show_controls();
         }
         let on_timeline = self.shows_controls() && self.areas.timeline.get().contains(&event.position);
         let place = on_timeline.then_some(event.position.x);

@@ -93,9 +93,7 @@ pub enum Pane {
         /// Whether it is a single line.
         is_line: bool,
     },
-    /// The part of the stream that can be played, while the viewer is not live.
-    Timeline,
-    /// A page that takes the place of the picture.
+    /// A page, which has the window to itself.
     Page,
     /// What is on, and the names of all channels.
     Names,

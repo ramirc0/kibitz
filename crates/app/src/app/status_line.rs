@@ -1,16 +1,25 @@
 //! The line at the bottom: what the keys do now, what plays, and what records.
 
-use gpui::{Context, Div, FontWeight, InteractiveElement, ParentElement, SharedString, Styled, div, px};
+use gpui::{Context, Div, FontWeight, InteractiveElement, ParentElement, Pixels, SharedString, Styled, div, px};
 
-use super::elements::{dot, quiet_key};
+use super::elements::{dot, quiet_key, typed_text};
 use super::panes::button;
 use super::{App, Mode, Page};
+use crate::icons::{Icon, icon};
 use crate::info::duration;
 use crate::keys::Command;
 use crate::look::{Look, ModeStyle};
 
 /// The width below which only what matters most has room.
 const NARROW: f32 = 1100.0;
+
+fn text_size(look: &Look) -> Pixels {
+    look.size.min(px(13.0)).max(px(12.0))
+}
+
+fn line_height(look: &Look) -> Pixels {
+    look.status_height - px(4.0)
+}
 
 impl App {
     /// What the keys do now, in a word.
@@ -32,7 +41,7 @@ impl App {
 
     pub(super) fn status(&self, area: Div, width: f32, look: &Look, cx: &mut Context<Self>) -> Div {
         let is_narrow = width < NARROW;
-        let mode = div().h_full().flex().flex_none().items_center().px(px(12.0));
+        let mode = div().h_full().flex().flex_none().items_center().min_w(px(96.0)).px(px(12.0));
         let mode = match look.mode {
             ModeStyle::Plain => mode.font_weight(FontWeight::BOLD).text_color(look.current),
             ModeStyle::Filled => mode.font_weight(FontWeight::BOLD).bg(look.current).text_color(look.on_current),
@@ -52,14 +61,10 @@ impl App {
             .border_t_1()
             .border_color(look.line)
             .text_color(look.dim)
-            .text_size(look.size.min(px(13.0)).max(px(12.0)))
-            .line_height(look.status_height - px(4.0))
+            .text_size(text_size(look))
+            .line_height(line_height(look))
             .child(mode.child(name));
         line = match self.mode {
-            Mode::Commanding => {
-                let sign = div().flex_none().text_color(look.text).child(":");
-                line.child(div().flex_1().flex().text_color(look.text).child(sign).child(self.text()))
-            }
             Mode::Searching => line.children(self.search_facts(look, cx)),
             _ if self.is_searching(cx) => line.children(self.search_facts(look, cx)),
             _ => line.children(self.playing_facts(is_narrow, look)),
@@ -78,26 +83,23 @@ impl App {
         line = line.child(div().flex_1()).child(typed).children(self.recording_facts(look));
         let free = self.desk.room.filter(|_| !is_narrow);
         line = line.children(free.map(|free| part(format!("{:.0} GB free", free.free as f64 / 1e9))));
-        let entry = |id, text: &'static str, does: Command, cx: &mut Context<Self>| {
-            button(id, div().flex_none().child(text), does, cx).hover(|entry| entry.text_color(look.text))
-        };
         if self.account.is_none() {
-            line = line.child(entry("status-sign-in", "Sign in", Command::SignIn, cx).text_color(look.current));
+            let sign_in = div().flex().flex_none().items_center().gap(px(5.0)).text_color(look.current);
+            let sign_in = sign_in.child(icon(Icon::SignIn, px(14.0))).child("Sign in");
+            line = line.child(button("status-sign-in", sign_in, Command::SignIn, cx));
         }
-        line.child(entry("status-recordings", "Recordings", Command::Recordings, cx)).child(entry(
-            "status-settings",
-            "Settings",
-            Command::Settings,
-            cx,
-        ))
+        let pages = [(Icon::Recordings, Command::Recordings), (Icon::Settings, Command::Settings)];
+        line.children(pages.map(|(sign, does)| {
+            self.icon_button(sign, px(15.0), does, look, cx).hover(|page| page.text_color(look.text))
+        }))
     }
 
     fn search_facts(&self, look: &Look, cx: &gpui::App) -> Vec<Div> {
         let (place, count) = self.room().map_or((0, 0), |room| room.read(cx).matching());
         let searched = self.room().map_or(SharedString::default(), |room| room.read(cx).searched());
-        let code = div().flex_none().flex().font(look.code_font.clone()).text_color(look.text);
+        let code = div().flex_none().flex().items_center().font(look.code_font.clone()).text_color(look.text);
         let code = if self.mode == Mode::Searching {
-            code.child("/").child(div().w(px(220.0)).child(self.text()))
+            code.child("/").child(typed_text(self.input(), text_size(look), line_height(look)).w(px(220.0)))
         } else {
             code.child(format!("/{searched}"))
         };
@@ -116,12 +118,12 @@ impl App {
         let second = self.tabs.iter().position(|tab| Some(&tab.name) == self.second.as_ref());
         let mut facts = match (&self.pinned, second) {
             (Some(_), _) if self.watched() != self.current => vec![
-                part("chat").flex().gap(px(5.0)).child(label(self.current)),
-                part("video").flex().gap(px(5.0)).child(label(self.watched())).child("pinned"),
+                part("Chat").flex().gap(px(5.0)).child(label(self.current)),
+                part("Video").flex().gap(px(5.0)).child(label(self.watched())).child(icon(Icon::Pin, px(13.0))),
             ],
             (_, Some(second)) => vec![
                 part("").flex().gap(px(5.0)).child(label(self.watched())).child("with").child(label(second)),
-                part(format!("sound from {}", tab.title())),
+                part(format!("Sound from {}", tab.title())),
             ],
             _ => vec![label(self.watched())],
         };
@@ -142,13 +144,13 @@ impl App {
         } else {
             format!("{} behind", duration(screen.behind()))
         };
-        facts.push(part(if screen.is_paused() { format!("paused, {behind}") } else { behind }));
+        facts.push(part(if screen.is_paused() { format!("Paused, {behind}") } else { behind }));
         if self.is_muted {
-            facts.push(part("muted"));
+            facts.push(div().flex_none().child(icon(Icon::Muted, px(14.0))));
         }
         if let Some(from) = self.picked_from {
             let seconds = (screen.moment() - from).abs();
-            facts.push(part(format!("clip of {seconds:.0} s")));
+            facts.push(part(format!("Clip of {seconds:.0} s")));
         }
         facts
     }

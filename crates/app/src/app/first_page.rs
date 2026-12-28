@@ -2,11 +2,10 @@
 
 use gpui::{Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px, relative};
 
-use gpui_component::input::Input;
-
-use super::elements::{face, field, heading, key, name, switch};
+use super::elements::{face, field, heading, key, name, switch, typed_text};
 use super::panes::button;
 use super::{App, Mode};
+use crate::icons::{Icon, icon};
 use crate::info::short;
 use crate::keys::Command;
 use crate::look::Look;
@@ -23,9 +22,9 @@ const SETS: [(&str, &str, [KeyTip; 4]); 2] = [
     (
         "familiar",
         "Familiar",
-        [("Ctrl-Tab", "next channel"), ("f", "fullscreen"), ("Enter", "write"), ("Ctrl-f", "search")],
+        [("Ctrl-Tab", "Next channel"), ("f", "Fullscreen"), ("Enter", "Write"), ("Ctrl-f", "Search")],
     ),
-    ("vim", "Vim", [("g t", "next channel"), ("F", "fullscreen"), ("i", "write"), ("/", "search")]),
+    ("vim", "Vim", [("g t", "Next channel"), ("F", "Fullscreen"), ("i", "Write"), ("/", "Search")]),
 ];
 
 impl App {
@@ -40,7 +39,7 @@ impl App {
             .child(div().flex_none().text_color(look.dim).child("twitch.tv/"));
         // The picker lies over the page and has the line then.
         let address = if self.mode == Mode::Picking {
-            address.child(div().flex_1().child(Input::new(self.input()).appearance(false).p_0().text_size(px(20.0))))
+            address.child(typed_text(self.input(), px(20.0), px(28.0)))
         } else {
             address
         };
@@ -85,21 +84,24 @@ impl App {
                 app.choose(&HISTORY, Some(Value::Switch(!has_past)), window, cx);
                 app.ask_for_channel(window, cx);
             }));
-        let entry = |id, text: &'static str, does: Command, cx: &mut Context<Self>| {
-            let entry = div().px(px(14.0)).py(px(6.0)).rounded(look.radius).bg(look.key).child(text);
+        let entry = |id, sign: Icon, text: &'static str, does: Command, cx: &mut Context<Self>| {
+            let entry = div().flex().items_center().gap(px(8.0)).px(px(14.0)).py(px(6.0)).rounded(look.radius);
+            let entry = entry.bg(look.key).child(icon(sign, px(16.0))).child(text);
             button(id, entry, does, cx).hover(|entry| entry.bg(look.edge))
         };
         let is_signed_in = self.account.is_some();
         let sign_in = (!is_signed_in).then(|| {
-            entry("first-sign-in", "Sign in", Command::SignIn, cx).bg(look.current).text_color(look.on_current)
+            entry("first-sign-in", Icon::SignIn, "Sign in", Command::SignIn, cx)
+                .bg(look.current)
+                .text_color(look.on_current)
         });
         let entries = div()
             .flex()
             .gap(px(8.0))
             .mt(px(10.0))
             .children(sign_in.map(|sign_in| sign_in.hover(|entry| entry.opacity(0.85))))
-            .child(entry("first-settings", "Settings", Command::Settings, cx))
-            .child(entry("first-recordings", "Recordings", Command::Recordings, cx));
+            .child(entry("first-settings", Icon::Settings, "Settings", Command::Settings, cx))
+            .child(entry("first-recordings", Icon::Recordings, "Recordings", Command::Recordings, cx));
         let page = div()
             .w(px(640.0))
             .max_w(relative(0.94))
