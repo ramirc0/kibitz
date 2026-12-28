@@ -4,7 +4,7 @@ panes {
     layers {
         picture
         chat side="right" width=340
-        names side="left" brief=#true
+        names side="left" width=300 brief=#true
         status brief=#true
     }
 }

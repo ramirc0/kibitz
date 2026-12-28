@@ -16,6 +16,9 @@ use crate::picture::Picture;
 /// Width divided by height of most streams.
 const ASPECT: f32 = 16.0 / 9.0;
 
+/// Seconds behind live that nobody has to know about. Segments arrive a little early or late.
+const NEARLY_LIVE: f64 = 2.5;
+
 /// How the panes around a pane are arranged.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Around {
@@ -42,6 +45,7 @@ fn sized(pane: Div, place: &Place, around: Around, is_first: bool) -> Div {
         Some(Length::Pixels(width)) => pane.w(px(width)).flex_none(),
         Some(Length::Share(share)) => pane.w(relative(share)).flex_none(),
         None if around == Around::Row => pane.flex_1().min_w_0(),
+        None if around == Around::Layers => pane,
         None => pane.w_full(),
     };
     let height = |pane: Div| match place.height {
@@ -55,8 +59,8 @@ fn sized(pane: Div, place: &Place, around: Around, is_first: bool) -> Div {
         Around::Layers => {
             let pane = pane.absolute();
             match place.side {
-                Side::Left => width(pane).left_0().top_0().bottom_0(),
-                Side::Right => width(pane).right_0().top_0().bottom_0(),
+                Side::Left => width(pane).max_w_full().left_0().top_0().bottom_0(),
+                Side::Right => width(pane).max_w_full().right_0().top_0().bottom_0(),
                 Side::Bottom => pane.left_0().right_0().bottom_0(),
             }
         }
@@ -149,10 +153,13 @@ impl App {
     fn picture(&self, place: &Place, around: Around, is_first: bool, look: &Look) -> Div {
         let area = match around {
             // It is as high as its width asks for, and gives way when that is too much.
-            Around::Column if place.height.is_none() => div().w_full().aspect_ratio(ASPECT).flex_shrink_1().min_h_0(),
-            _ => sized(div(), place, around, is_first),
+            Around::Column if place.height.is_none() => {
+                div().relative().w_full().aspect_ratio(ASPECT).flex_shrink_1().min_h_0()
+            }
+            Around::Layers => sized(div(), place, around, is_first),
+            _ => sized(div(), place, around, is_first).relative(),
         };
-        let area = area.relative().overflow_hidden().bg(look.void);
+        let area = area.overflow_hidden().bg(look.void);
         let area = area.child(screen(self.last.clone()).size_full());
         if self.shows_stats { area.child(self.stats(look)) } else { area }
     }
@@ -184,7 +191,7 @@ impl App {
     fn wall(&self, look: &Look, cx: &mut Context<Self>) -> Div {
         let watched = self.watched();
         let others: Vec<usize> = (0..self.tabs.len()).filter(|index| *index != watched).collect();
-        let area = div().relative().size_full().bg(look.void);
+        let area = div().size_full().bg(look.void);
         if others.is_empty() {
             return area.child(screen(self.last.clone()).size_full());
         }
@@ -202,7 +209,9 @@ impl App {
             let picture = self.small_picture(index, look, cx).size_full();
             div().absolute().left(at(column)).top(at(row)).w(cell).h(cell).p_px().child(picture)
         });
-        area.child(large).children(small.collect::<Vec<_>>())
+        // As large as it fits, so that no cell has black edges.
+        let grid = div().relative().w_full().max_h_full().aspect_ratio(ASPECT);
+        area.flex().items_center().justify_center().child(grid.child(large).children(small.collect::<Vec<_>>()))
     }
 
     fn stills(&self, look: &Look, cx: &mut Context<Self>) -> Div {
@@ -393,7 +402,7 @@ impl App {
             line = line.child(part(tab.name.clone()));
             if let Some(screen) = &tab.screen {
                 let behind = screen.behind();
-                let place = match (screen.is_paused(), behind > 1.0) {
+                let place = match (screen.is_paused(), behind > NEARLY_LIVE) {
                     (true, _) => format!("paused, {} behind live", duration(behind)),
                     (false, true) => format!("{} behind live", duration(behind)),
                     (false, false) => "live".to_owned(),
@@ -493,9 +502,13 @@ impl App {
     fn question(&self, look: &Look, cx: &mut Context<Self>) -> Div {
         let mut page =
             self.page(look).max_w(px(640.0)).child("Which layout? Press a key or click. Both can change at any time.");
-        for (index, (name, layout)) in self.setup.layouts.iter().enumerate() {
+        let key = |name: &str| {
             let command = format!("layout {name}");
-            let key = self.setup.keys.all().find(|(_, does)| *does == command).map(|(key, _)| key);
+            self.setup.keys.all().find(|(_, does)| *does == command).map(|(key, _)| key)
+        };
+        let mut layouts: Vec<_> = self.setup.layouts.iter().map(|(name, layout)| (key(name), name, layout)).collect();
+        layouts.sort_by(|one, other| one.0.cmp(&other.0));
+        for (index, (key, name, layout)) in layouts.into_iter().enumerate() {
             let chosen = name.clone();
             let row = div()
                 .id(("layout", index))
@@ -503,9 +516,9 @@ impl App {
                 .flex()
                 .gap_3()
                 .hover(|row| row.bg(look.picked))
-                .child(div().w(px(32.0)).text_color(look.dim).children(key))
-                .child(div().w(px(64.0)).font(look.name_font.clone()).child(name.clone()))
-                .child(div().flex_1().child(layout.about.clone()))
+                .child(div().w(px(32.0)).flex_none().text_color(look.dim).children(key))
+                .child(div().w(px(64.0)).flex_none().font(look.name_font.clone()).child(name.clone()))
+                .child(div().flex_1().min_w_0().child(layout.about.clone()))
                 .on_click(cx.listener(move |app, _, _, cx| app.change_layout(&chosen, cx)));
             page = page.child(row);
         }

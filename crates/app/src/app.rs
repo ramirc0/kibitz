@@ -304,6 +304,7 @@ impl App {
                 while changes.try_recv().is_ok() {}
                 let result = app.update_in(cx, |app, window, cx| {
                     app.setup.reload();
+                    log::debug!("read the files again, mistakes: {:?}", app.setup.mistakes);
                     let look = app.look.clone();
                     app.wear(&look, window, cx);
                     cx.notify();
@@ -467,6 +468,9 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let text = input.read(cx).value();
+        if matches!(event, InputEvent::Change) {
+            log::debug!("text {text:?} in {:?}", self.mode);
+        }
         match (event, self.mode) {
             // The viewer clicked on the line for messages.
             (InputEvent::Focus, Mode::Normal) => self.enter(Mode::Writing, window, cx),

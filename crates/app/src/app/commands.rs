@@ -121,6 +121,8 @@ impl App {
         }
         if let Reading::Complete(order) = reading {
             self.carry_out(&order, window, cx);
+            let channel = self.tabs.get(self.current).map(|tab| &tab.name);
+            log::debug!("{order:?} led to {channel:?}, {:?}, layout {:?}", self.mode, self.layout);
         }
         cx.notify();
     }
