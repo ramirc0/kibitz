@@ -7,51 +7,38 @@
 <nav><a href="index.html">Start</a><a href="guide.html">Guide</a><a href="settings.html">Settings</a><a href="keys.html">Keys and commands</a><a href="shell.html">Shell</a><a href="looks.html" aria-current="page">Layouts and themes</a><a href="schemes.html">Color schemes</a></nav>
 <main>
 <h1>Layouts and themes</h1>
-<p>Any layout goes with any theme. The settings take a layout each for wide, tall, very wide and small windows. A theme for the night follows the system.</p>
-
-<h2 id="layouts">Layouts</h2>
-<div class="gallery">
-<figure><a href="pictures/layout-cinema.webp"><img src="pictures/layout-cinema.webp" alt="cinema" loading="lazy"></a><figcaption><b>cinema</b> Names show only while you change channels. One large picture with chat on top of it.</figcaption></figure>
-<figure><a href="pictures/layout-desk.webp"><img src="pictures/layout-desk.webp" alt="desk" loading="lazy"></a><figcaption><b>desk</b> A list on the left. For a very wide monitor, with two chats.</figcaption></figure>
-<figure><a href="pictures/layout-film.webp"><img src="pictures/layout-film.webp" alt="film" loading="lazy"></a><figcaption><b>film</b> Moving stills under the picture. For watching what the others do.</figcaption></figure>
-<figure><a href="pictures/layout-rail.webp"><img src="pictures/layout-rail.webp" alt="rail" loading="lazy"></a><figcaption><b>rail</b> A list on the left. For seeing who else is live, as on twitch.tv.</figcaption></figure>
-<figure><a href="pictures/layout-stack.webp"><img src="pictures/layout-stack.webp" alt="stack" loading="lazy"></a><figcaption><b>stack</b> Text tabs in the middle. For a portrait monitor, with two chats.</figcaption></figure>
-<figure><a href="pictures/watching.webp"><img src="pictures/watching.webp" alt="strip" loading="lazy"></a><figcaption><b>strip</b> Text tabs on top. For any window, as in Chatterino.</figcaption></figure>
-<figure><a href="pictures/layout-tile.webp"><img src="pictures/layout-tile.webp" alt="tile" loading="lazy"></a><figcaption><b>tile</b> Picture and chat with nothing beside them. For a small tile.</figcaption></figure>
-<figure><a href="pictures/layout-wall.webp"><img src="pictures/layout-wall.webp" alt="wall" loading="lazy"></a><figcaption><b>wall</b> The streams themselves. For many streams with one chat.</figcaption></figure>
-</div>
-
-
-<h2 id="themes">Themes</h2>
-<div class="gallery">
-<figure><a href="pictures/theme-paper.webp"><img src="pictures/theme-paper.webp" alt="paper" loading="lazy"></a><figcaption><b>paper</b> Light, with serif names and thin lines.</figcaption></figure>
-<figure><a href="pictures/layout-rail.webp"><img src="pictures/layout-rail.webp" alt="quiet" loading="lazy"></a><figcaption><b>quiet</b> No lines. Areas differ by tone.</figcaption></figure>
-<figure><a href="pictures/theme-roomy.webp"><img src="pictures/theme-roomy.webp" alt="roomy" loading="lazy"></a><figcaption><b>roomy</b> Wide spacing, larger emotes, and every other message tinted.</figcaption></figure>
-<figure><a href="pictures/theme-terminal.webp"><img src="pictures/theme-terminal.webp" alt="terminal" loading="lazy"></a><figcaption><b>terminal</b> One font for everything, framed panes and tight rows.</figcaption></figure>
-</div>
-
-<p>A <a href="schemes.html">color scheme</a> changes the colors of a theme and leaves the rest.</p>
+<p>One layout and one theme ship, <code>rail</code> and <code>quiet</code>. Both are text files, and you can add your own.</p>
+<p>Drag the edge of the channel list or of the chat to change its width. A double click brings the usual width back. The font size scales the whole window.</p>
 
 <h2 id="own-layout">Your own layout</h2>
-<p>“Copy the shipped files” in the settings, under Files, puts all layouts and themes into <code>~/.config/app</code>. A file there wins over the shipped one with its name, and a new name adds one. This is <code>layouts/strip.kdl</code>:</p>
-<pre>// Text tabs on top. For any window, as in Chatterino.
+<p>“Write examples” in the settings, under Files, puts both files into <code>~/.config/app</code>. A file there wins over the shipped one with its name. A new name adds one, and <code>layout.name</code> or <code>theme.name</code> picks it. This is <code>layouts/rail.kdl</code>:</p>
+<pre>// The channels on the left, chat on the right.
 
 panes {
     row {
+        channels
         column {
-            tabs
             picture
             row {
                 second
                 caption
             }
         }
-        chat width=340
+        chat width=400
     }
     status
 }
 tall {
-    tabs
+    row {
+        channels
+        column {
+            picture
+            chat
+        }
+    }
+    status
+}
+small {
     picture
     chat
     status
@@ -68,7 +55,7 @@ tall {
 <tr><td><code>chat</code>, <code>mentions</code></td><td>Messages. <code>of="last"</code> shows the channel before, and <code>of="all"</code> merges all.</td></tr>
 <tr><td><code>status</code></td><td>The line at the bottom</td></tr>
 </table></div>
-<p><code>width</code> and <code>height</code> are pixels, or a share such as <code>"25%"</code>. <code>tall</code> is for windows higher than wide, and <code>two</code> for two videos.</p>
+<p><code>width</code> and <code>height</code> are pixels, or a share such as <code>"25%"</code>. <code>tall</code> is for windows higher than wide, <code>small</code> for those narrower than 800 pixels, and <code>two</code> for two videos.</p>
 
 <h2 id="own-theme">Your own theme</h2>
 <p>A theme sets every value. This is <code>themes/quiet.kdl</code>:</p>
@@ -77,16 +64,16 @@ tall {
 font &quot;Hanken Grotesk&quot;
 name-font &quot;Hanken Grotesk&quot;
 code-font &quot;CommitMono Nerd Font&quot;
-size 13
+size 16
 name-growth 0
-line-height 19
-gap 2.5
-emote 26
-badge 15
-padding 12
-bar-height 32
-status-height 24
-list-width 232
+line-height 24
+gap 3
+emote 28
+badge 18
+padding 14
+bar-height 40
+status-height 30
+list-width 286
 radius 0
 
 current-tab &quot;picked&quot;
@@ -117,10 +104,8 @@ recording &quot;#ff5a5a&quot;
 over &quot;#0a0a0bcc&quot;
 over-text &quot;#f4f2ee&quot;
 over-dim &quot;#b9b6b0&quot;
-plan-picture &quot;#6f6d68&quot;
-plan-chat &quot;#38383c&quot;
-plan-channels &quot;#55534f&quot;
 </pre>
 
+<p>A <a href="schemes.html">color scheme</a> changes the colors of a theme and leaves the rest.</p>
 </main>
 </html>

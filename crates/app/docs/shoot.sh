@@ -18,6 +18,7 @@ shoot() {
   case $wanted in "  " | *" $name "*) ;; *) return 0 ;; esac
   hyprctl --instance "$INSTANCE" repl \
     "hl.monitor({ output = \"HEADLESS-2\", mode = \"$size@60\", position = \"5000x0\", scale = $scale })" >/dev/null
+  hyprctl --instance "$INSTANCE" repl 'hl.dispatch(hl.dsp.focus({ monitor = "HEADLESS-2" }))' >/dev/null
   # shellcheck disable=SC2016,SC2086
   bwrap --die-with-parent --unshare-net --dev-bind / / --tmpfs /tmp --size 400000000000 --tmpfs /home \
     --tmpfs /run/user/1000 --ro-bind "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" /run/user/1000/wayland-0 \
@@ -38,18 +39,13 @@ shoot() {
   wait
 }
 
-shoot watching 1920x1200 1.5 '$' "$all"
-shoot first-launch 1920x1200 1.5 'Escape' ""
-shoot picker 1920x1200 1.5 '$ Space Space' "$all"
-shoot search 1920x1200 1.5 '$ / l e f t' "$all"
-shoot rewind 1920x1200 1.5 '$ h h' "$all"
-shoot recording 1920x1200 1.5 '$ q' "$all" --layout rail
-shoot recordings 1920x1200 1.5 'Space r' "$all"
-shoot settings 1920x1200 1.5 'Space , J J J J J J J' "$all"
-shoot key-hints 1920x1200 1.5 '$ Space' "$all"
-shoot schemes 1920x1200 1.5 'Space , J j j j j Enter r o s e' "$all"
-for layout in rail film cinema wall; do shoot "layout-$layout" 1920x1200 1.5 '$' "$all" --layout "$layout"; done
-shoot layout-stack 1080x1728 1.2 '$ L' "$all" --layout stack
-shoot layout-desk 2560x1040 1 '$ L' "$all" --layout desk
-shoot layout-tile 1280x960 2 '$' "$all" --layout tile
-for theme in paper roomy terminal; do shoot "theme-$theme" 1920x1200 1.5 '$' "$all" --layout rail --theme "$theme"; done
+shoot watching 1920x1200 1.25 '$' "$all"
+shoot first-launch 1920x1200 1.25 'Escape' ""
+shoot picker 1920x1200 1.25 '$ Space Space' "$all"
+shoot search 1920x1200 1.25 '$ / l e f t' "$all"
+shoot rewind 1920x1200 1.25 '$ h h' "$all"
+shoot recording 1920x1200 1.25 '$ q' "$all"
+shoot recordings 1920x1200 1.25 'Space r' "$all"
+shoot settings 1920x1200 1.25 'Space , J J J J J J J' "$all"
+shoot key-hints 1920x1200 1.25 '$ Space' "$all"
+shoot schemes 1920x1200 1.25 'Space , J j j Enter r o s e' "$all"

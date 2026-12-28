@@ -21,7 +21,7 @@
 </table></div>
 
 <h2 id="change">Changing keys</h2>
-<p>Press <kbd>Enter</kbd> on a key in the settings, or write it into <code>keys.kdl</code>. <code>nothing</code> frees a key.</p>
+<p>Press <kbd>Enter</kbd> on a key in the settings, or write it into <code>keys.kdl</code>. <code>nothing</code> frees a key. <kbd>r</kbd> resets one command, and “Restore defaults” resets all of them. Your old file then stays as <code>keys.kdl.bak</code>.</p>
 <pre data-reads="keys">"Space f" "fullscreen"
 "g r" "layout" "rail"
 "1" "channel" 1
@@ -32,14 +32,14 @@
 <div class="table"><table>
 <tr><th></th><th>Vim</th><th>Twitch</th><th>Command</th></tr>
 <tr><td>Go to channel</td><td><kbd>Space Space</kbd></td><td><kbd>Ctrl-k</kbd> <kbd>Ctrl-t</kbd></td><td><code>go-to-channel</code></td></tr>
-<tr><td>Next channel</td><td><kbd>L</kbd> <kbd>g t</kbd></td><td><kbd>Ctrl-Tab</kbd></td><td><code>next-channel</code></td></tr>
-<tr><td>Previous channel</td><td><kbd>H</kbd> <kbd>g T</kbd></td><td><kbd>Ctrl-Shift-Tab</kbd></td><td><code>previous-channel</code></td></tr>
+<tr><td>Next channel</td><td><kbd>J</kbd> <kbd>g t</kbd></td><td><kbd>Ctrl-Tab</kbd></td><td><code>next-channel</code></td></tr>
+<tr><td>Previous channel</td><td><kbd>K</kbd> <kbd>g T</kbd></td><td><kbd>Ctrl-Shift-Tab</kbd></td><td><code>previous-channel</code></td></tr>
 <tr><td>Last used channel</td><td><kbd>Ctrl-6</kbd> <kbd>Ctrl-^</kbd></td><td><kbd>Backspace</kbd></td><td><code>last-channel</code></td></tr>
 <tr><td>Next mention</td><td><kbd>g m</kbd></td><td></td><td><code>next-mention</code></td></tr>
 <tr><td>Close tab</td><td><kbd>x</kbd></td><td><kbd>Ctrl-w</kbd></td><td><code>close-tab</code></td></tr>
 <tr><td>Reopen closed tab</td><td><kbd>u</kbd></td><td><kbd>Ctrl-T</kbd></td><td><code>reopen-tab</code></td></tr>
-<tr><td>Move tab left</td><td><kbd>&lt; &lt;</kbd></td><td></td><td><code>move-tab-left</code></td></tr>
-<tr><td>Move tab right</td><td><kbd>&gt; &gt;</kbd></td><td></td><td><code>move-tab-right</code></td></tr>
+<tr><td>Move tab up</td><td><kbd>&lt; &lt;</kbd></td><td></td><td><code>move-tab-up</code></td></tr>
+<tr><td>Move tab down</td><td><kbd>&gt; &gt;</kbd></td><td></td><td><code>move-tab-down</code></td></tr>
 <tr><td>Pin video</td><td><kbd>g p</kbd></td><td><kbd>P</kbd></td><td><code>pin-video</code></td></tr>
 <tr><td>Watch this channel</td><td><kbd>g v</kbd></td><td></td><td><code>watch-here</code></td></tr>
 </table></div>
@@ -79,7 +79,7 @@
 <tr><td>Next match</td><td><kbd>n</kbd></td><td></td><td><code>next-match</code></td></tr>
 <tr><td>Previous match</td><td><kbd>N</kbd></td><td><kbd>Shift-F3</kbd></td><td><code>previous-match</code></td></tr>
 <tr><td>Play from message</td><td><kbd>Enter</kbd></td><td><kbd>Alt-Enter</kbd></td><td><code>play-from-message</code></td></tr>
-<tr><td>User card</td><td><kbd>K</kbd></td><td></td><td><code>user-card</code></td></tr>
+<tr><td>User card</td><td><kbd>U</kbd></td><td></td><td><code>user-card</code></td></tr>
 <tr><td>Next message by user</td><td><kbd>*</kbd></td><td></td><td><code>next-by-user</code></td></tr>
 <tr><td>Copy</td><td><kbd>y</kbd></td><td></td><td><code>copy</code></td></tr>
 <tr><td>Select messages</td><td><kbd>V</kbd></td><td></td><td><code>select-messages</code></td></tr>
@@ -96,7 +96,7 @@
 <tr><td>Auto-record channel</td><td><kbd>Space R</kbd></td><td></td><td><code>auto-record</code></td></tr>
 <tr><td>Notify when live</td><td><kbd>Space a</kbd></td><td></td><td><code>notify-when-live</code></td></tr>
 <tr><td>Last notification</td><td><kbd>g o</kbd></td><td><kbd>Ctrl-n</kbd></td><td><code>last-notification</code></td></tr>
-<tr><td>Channel list</td><td><kbd>Ctrl-w e</kbd> <kbd>Space e</kbd></td><td><kbd>Ctrl-b</kbd></td><td><code>channel-list</code></td></tr>
+<tr><td>Toggle channel list</td><td><kbd>E</kbd> <kbd>Ctrl-w e</kbd> <kbd>Space e</kbd></td><td><kbd>Ctrl-b</kbd></td><td><code>channel-list</code></td></tr>
 <tr><td>Link hints</td><td><kbd>F</kbd></td><td></td><td><code>link-hints</code></td></tr>
 <tr><td>Command line</td><td><kbd>:</kbd></td><td></td><td><code>command-line</code></td></tr>
 <tr><td>Settings</td><td><kbd>Space ,</kbd></td><td><kbd>Ctrl-,</kbd></td><td><code>settings</code></td></tr>
@@ -112,7 +112,6 @@
 <tr><td>Normal mode</td><td><kbd>Escape</kbd></td><td><kbd>Escape</kbd></td><td><code>normal</code></td></tr>
 <tr><td>Start of buffer</td><td><kbd>Home</kbd> <kbd>^</kbd></td><td></td><td><code>rewind-start</code></td></tr>
 <tr><td>Low latency</td><td><kbd>D</kbd></td><td></td><td><code>low-latency</code></td></tr>
-<tr><td>Next theme</td><td></td><td></td><td><code>next-theme</code></td></tr>
 <tr><td>Open on Twitch</td><td><kbd>Space t</kbd></td><td></td><td><code>open-on-twitch</code></td></tr>
 <tr><td>Copy message</td><td></td><td><kbd>Ctrl-c</kbd></td><td><code>copy-message</code></td></tr>
 </table></div>

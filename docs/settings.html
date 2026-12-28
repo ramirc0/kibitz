@@ -12,7 +12,7 @@
 
 <h2 id="file">The file</h2>
 <p>Changes land in <code>~/.config/app/settings.kdl</code>. Editing the file works too, and counts as soon as it is saved. A line with a mistake is named in the app, and the old settings stay. Without a line, the default counts.</p>
-<pre data-reads="settings">theme.name "paper"
+<pre data-reads="settings">theme.font-size 18
 chat.width 400
 chat.timestamps "24 h"
 recording.when-full "delete oldest"
@@ -39,8 +39,8 @@ hide chatter "some_bot"</pre>
 <h2 id="theme">Theme</h2>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Theme</td><td><code>theme.name</code></td><td>any theme</td><td>quiet</td></tr>
-<tr><td>Night theme</td><td><code>theme.night</code></td><td>any theme, the same</td><td>the same</td></tr>
+<tr><td>Theme <span class="tag">advanced</span></td><td><code>theme.name</code></td><td>any theme</td><td>quiet</td></tr>
+<tr><td>Night theme <span class="tag">advanced</span></td><td><code>theme.night</code></td><td>any theme, the same</td><td>the same</td></tr>
 <tr><td>Font</td><td><code>theme.font</code></td><td>text</td><td>from theme</td></tr>
 <tr><td>Username font <span class="tag">advanced</span></td><td><code>theme.username-font</code></td><td>text</td><td>from theme</td></tr>
 <tr><td>Font size</td><td><code>theme.font-size</code></td><td>9 to 28 px</td><td>from theme</td></tr>
@@ -49,14 +49,12 @@ hide chatter "some_bot"</pre>
 <h2 id="layout">Layout</h2>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Wide windows</td><td><code>layout.wide</code></td><td>any layout</td><td>strip</td></tr>
-<tr><td>Tall windows</td><td><code>layout.tall</code></td><td>any layout, the same</td><td>the same</td></tr>
-<tr><td>Very wide windows<small>From 2.4 times as wide as tall.</small></td><td><code>layout.very-wide</code></td><td>any layout, the same</td><td>the same</td></tr>
-<tr><td>Small windows<small>Narrower than 800 px.</small></td><td><code>layout.small</code></td><td>any layout, the same</td><td>tile</td></tr>
+<tr><td>Layout <span class="tag">advanced</span></td><td><code>layout.name</code></td><td>any layout</td><td>rail</td></tr>
 </table></div>
 <h3>Panes</h3>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
+<tr><td>Channel list width<small>Dragging the edge of the list changes it too.</small></td><td><code>channels.width</code></td><td>160 to 720 px</td><td>from theme</td></tr>
 <tr><td>Chat width</td><td><code>chat.width</code></td><td>240 to 720 px</td><td>from layout</td></tr>
 <tr><td>Overlay chat opacity</td><td><code>chat.opacity</code></td><td>0 to 100 %</td><td>from theme</td></tr>
 <tr><td>Chat side</td><td><code>chat.side</code></td><td>from layout, left, right</td><td>from layout</td></tr>

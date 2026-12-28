@@ -1,14 +1,8 @@
-<p>Any layout goes with any theme. The settings take a layout each for wide, tall, very wide and small windows. A theme for the night follows the system.</p>
-
-<h2 id="layouts">Layouts</h2>
-{{layouts}}
-
-<h2 id="themes">Themes</h2>
-{{themes}}
-<p>A <a href="schemes.html">color scheme</a> changes the colors of a theme and leaves the rest.</p>
+<p>One layout and one theme ship, <code>rail</code> and <code>quiet</code>. Both are text files, and you can add your own.</p>
+<p>Drag the edge of the channel list or of the chat to change its width. A double click brings the usual width back. The font size scales the whole window.</p>
 
 <h2 id="own-layout">Your own layout</h2>
-<p>“Copy the shipped files” in the settings, under Files, puts all layouts and themes into <code>~/.config/{{app}}</code>. A file there wins over the shipped one with its name, and a new name adds one. This is <code>layouts/strip.kdl</code>:</p>
+<p>“Write examples” in the settings, under Files, puts both files into <code>~/.config/{{app}}</code>. A file there wins over the shipped one with its name. A new name adds one, and <code>layout.name</code> or <code>theme.name</code> picks it. This is <code>layouts/rail.kdl</code>:</p>
 {{layout-file}}
 <div class="table"><table>
 <tr><th>Pane</th><th></th></tr>
@@ -20,8 +14,9 @@
 <tr><td><code>chat</code>, <code>mentions</code></td><td>Messages. <code>of="last"</code> shows the channel before, and <code>of="all"</code> merges all.</td></tr>
 <tr><td><code>status</code></td><td>The line at the bottom</td></tr>
 </table></div>
-<p><code>width</code> and <code>height</code> are pixels, or a share such as <code>"25%"</code>. <code>tall</code> is for windows higher than wide, and <code>two</code> for two videos.</p>
+<p><code>width</code> and <code>height</code> are pixels, or a share such as <code>"25%"</code>. <code>tall</code> is for windows higher than wide, <code>small</code> for those narrower than 800 pixels, and <code>two</code> for two videos.</p>
 
 <h2 id="own-theme">Your own theme</h2>
 <p>A theme sets every value. This is <code>themes/quiet.kdl</code>:</p>
 {{theme-file}}
+<p>A <a href="schemes.html">color scheme</a> changes the colors of a theme and leaves the rest.</p>
