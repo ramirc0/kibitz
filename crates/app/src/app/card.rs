@@ -1,9 +1,10 @@
 //! The card of a chatter: who they are, what they wrote, and what the viewer noted about them.
 
 use gpui::{
-    Anchor, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, div, img, point, px,
+    Anchor, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Window, anchored, div, img, point, px,
 };
+use gpui_component::scroll::ScrollableElement;
 
 use super::elements::{action, heading, key, raised, tips};
 use super::{App, Ask, Page};
@@ -16,8 +17,11 @@ use crate::room::{Images, time_of_day};
 use crate::settings::Settings;
 use crate::theme::Theme;
 
-/// Messages that the card shows.
-const MESSAGES: usize = 6;
+/// Height of the messages, from which on they scroll.
+const MESSAGES_HEIGHT: f32 = 170.0;
+
+/// How far a key scrolls the messages.
+const STEP: f32 = 40.0;
 
 const WIDTH: f32 = 372.0;
 
@@ -29,6 +33,15 @@ pub struct Card {
     pub line: Line,
     /// What Twitch says about them, once it has answered.
     pub person: Option<Person>,
+    scroll: ScrollHandle,
+}
+
+impl Card {
+    /// Scrolls the messages down by `distance`, or up if it is negative.
+    fn scroll_by(&self, distance: Pixels) {
+        let (offset, most) = (self.scroll.offset(), self.scroll.max_offset());
+        self.scroll.set_offset(point(offset.x, (offset.y - distance).clamp(-most.y, px(0.0))));
+    }
 }
 
 impl App {
@@ -38,7 +51,9 @@ impl App {
             return self.refuse("No message selected", cx);
         };
         self.chat.ask_about(&line.login);
-        self.page = Some(Page::Card(Box::new(Card { line, person: None })));
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_bottom();
+        self.page = Some(Page::Card(Box::new(Card { line, person: None, scroll })));
         cx.notify();
     }
 
@@ -66,7 +81,12 @@ impl App {
     pub(super) fn press_on_card(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Page::Card(card)) = &self.page else { return };
         let (login, chatter) = (card.line.login.clone(), card.line.chatter.clone());
+        let step = cx.global::<Theme>().scaled(STEP);
         match key {
+            "j" | "Down" => card.scroll_by(step),
+            "k" | "Up" => card.scroll_by(-step),
+            "Ctrl-d" => card.scroll_by(step * 3.0),
+            "Ctrl-u" => card.scroll_by(step * -3.0),
             "r" => {
                 self.page = None;
                 self.do_now(Command::Reply, window, cx);
@@ -153,7 +173,7 @@ impl App {
         let room = self.tabs.iter().find(|tab| Some(&tab.name) == origin).map(|tab| tab.room.read(cx));
         let theirs = room.map(|room| room.messages_of(&line.chatter)).unwrap_or_default();
         let count = format!("{} {}", theirs.len(), if theirs.len() == 1 { "message" } else { "messages" });
-        let messages = theirs.iter().rev().take(MESSAGES).rev().map(|line| {
+        let messages = theirs.iter().map(|line| {
             let time = div().flex_none().text_color(theme.faint).child(time_of_day(line.sent, "%H:%M"));
             let text = div().flex_1().min_w_0().child(SharedString::from(line.text.clone()));
             div().flex().gap(theme.scaled(9.0)).child(time).child(if line.is_deleted {
@@ -163,6 +183,13 @@ impl App {
             })
         });
         let messages = div().flex().flex_col().gap(theme.scaled(5.0)).children(messages.collect::<Vec<_>>());
+        let messages = div()
+            .id("messages")
+            .max_h(theme.scaled(MESSAGES_HEIGHT))
+            .overflow_y_scroll()
+            .track_scroll(&card.scroll)
+            .child(messages.pr(theme.scaled(12.0)));
+        let messages = div().relative().child(messages).vertical_scrollbar(&card.scroll);
         let has_rule = |verdict| !self.setup.filters.about(&line.login, verdict).is_empty();
         let highlight = if has_rule(Verdict::Highlight) { "Remove highlight" } else { "Highlight" };
         let hide = if has_rule(Verdict::Hide) { "Unhide" } else { "Hide" };
