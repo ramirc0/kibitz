@@ -11,7 +11,7 @@ use anyhow::Result;
 use crate::decoder::Decoder;
 use crate::moment::{Clock, Moment};
 use crate::picture::Picture;
-use crate::segment::Shelf;
+use crate::segment::{Segment, Shelf};
 
 /// Pictures decoded ahead of time.
 const AHEAD: usize = 5;
@@ -128,34 +128,66 @@ impl Drop for Playback {
     }
 }
 
+/// The segment to decode after everything before `next`, and the moment from which its pictures count.
+///
+/// Without a `next`, it is the one that is due. `has_waited` tells from one call to the next that it was not there.
+fn segment_after(
+    next: Option<Moment>,
+    shelf: &Shelf,
+    clock: &Clock,
+    is_showing: bool,
+    has_waited: &mut bool,
+) -> Option<(Arc<Segment>, Option<Moment>)> {
+    let from = next.unwrap_or_else(|| clock.due(Instant::now()));
+    let segment = shelf.at(from, Duration::ZERO).or_else(|| {
+        *has_waited = true;
+        shelf.at(from, Duration::from_millis(100))
+    })?;
+    let came_late = std::mem::take(has_waited);
+    if next.is_none() || !is_showing {
+        return Some((segment, next));
+    }
+    let now = Instant::now();
+    let due = clock.due(now);
+    if came_late {
+        // After an ad break, a segment can begin before the end of the last one.
+        if let Some(late) = clock.go_on_from(segment.start.max(from), now) {
+            log::warn!("{} stood still, because a segment came {late:.2} s late", shelf.name);
+        }
+    } else if due > from {
+        // The window was busy or hidden and took no pictures. Time went on, and so did the sound.
+        return Some((shelf.at(due, Duration::ZERO).unwrap_or(segment), None));
+    }
+    Some((segment, next))
+}
+
 /// Decodes the segments one after the other until the playback is dropped.
 fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) -> Result<()> {
     let mut decoder = None;
     let mut next: Option<Moment> = None;
+    let mut has_waited = false;
     while !queue.stopped() {
-        let from = next.unwrap_or_else(|| clock.due(Instant::now()));
-        let Some(segment) = shelf.at(from, Duration::from_millis(100)) else {
+        let Some((segment, from)) =
+            segment_after(next, shelf, clock, queue.showing.load(Ordering::Relaxed), &mut has_waited)
+        else {
             continue;
         };
-        // After an ad break, a segment can begin before the end of the last one.
-        if next.is_some()
-            && queue.showing.load(Ordering::Relaxed)
-            && let Some(late) = clock.go_on_from(segment.start.max(from), Instant::now())
-        {
-            log::warn!("{} stood still, because a segment came {late:.2} s late", shelf.name);
-        }
         let decoder = match &mut decoder {
             Some(decoder) => decoder,
             None => decoder.insert(Decoder::new(&segment.video.parameters)?),
         };
         let interval = segment.duration / segment.video.packets.len() as f64;
         for packet in &segment.video.packets {
+            // Nothing of it can show any more.
+            if clock.due(Instant::now()) > segment.end() {
+                break;
+            }
             decoder.feed(packet)?;
             while let Some(frame) = decoder.next_frame()? {
                 let Some(moment) = frame.pts().map(Moment) else {
                     continue;
                 };
-                if next.is_some() && moment < from {
+                if from.is_some_and(|from| moment < from) {
                     continue;
                 }
                 // The picture before the one that is due still shows until then.
@@ -172,4 +204,65 @@ fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) -> Result<()> {
         next = Some(segment.end());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::segment::Track;
+
+    const SECOND: i64 = 1_000_000;
+
+    fn segment(start: i64) -> Segment {
+        let video = Track { parameters: ffmpeg_next::codec::Parameters::new(), packets: Vec::new() };
+        Segment { start: Moment(start * SECOND), duration: 2.0, video, audio: None, bytes: Vec::new() }
+    }
+
+    fn shelf(starts: impl Iterator<Item = i64>) -> Shelf {
+        let shelf = Shelf::new(1_000.0, None, "test".to_owned());
+        starts.for_each(|start| shelf.put(segment(start)));
+        shelf
+    }
+
+    /// A clock on which `moment`, in milliseconds, is due now.
+    fn clock(moment: i64) -> Clock {
+        Clock::new(Instant::now(), Moment(moment * SECOND / 1_000))
+    }
+
+    #[test]
+    fn a_hitch_of_the_window_does_not_stop_the_picture() {
+        // The next segment has been there for long, but the window was busy when it became due.
+        let (shelf, clock) = (shelf([0, 2, 4].into_iter()), clock(2_020));
+        let (segment, _) =
+            segment_after(Some(Moment(2 * SECOND)), &shelf, &clock, true, &mut false).expect("a segment");
+        assert_eq!(segment.start, Moment(2 * SECOND));
+        assert!(!clock.stands_still(Instant::now()));
+        assert!(clock.due(Instant::now()) >= Moment(2_020_000));
+    }
+
+    #[test]
+    fn a_window_that_was_hidden_goes_on_with_what_is_due() {
+        let (shelf, clock) = (shelf((0..50).map(|index| index * 2)), clock(75_000));
+        let (segment, _) =
+            segment_after(Some(Moment(4 * SECOND)), &shelf, &clock, true, &mut false).expect("a segment");
+        assert_eq!(segment.start, Moment(74 * SECOND));
+        assert!(clock.due(Instant::now()) >= Moment(75 * SECOND));
+    }
+
+    #[test]
+    fn a_segment_that_comes_late_stops_the_picture() {
+        let (shelf, clock) = (Arc::new(shelf([0].into_iter())), clock(1_990));
+        thread::spawn({
+            let shelf = shelf.clone();
+            move || {
+                thread::sleep(Duration::from_millis(50));
+                shelf.put(segment(2));
+            }
+        });
+        let next = Some(Moment(2 * SECOND));
+        let (segment, from) = segment_after(next, &shelf, &clock, true, &mut false).expect("a segment");
+        assert_eq!((segment.start, from), (Moment(2 * SECOND), next));
+        assert!(clock.stands_still(Instant::now()));
+        assert_eq!(clock.due(Instant::now()), Moment(2 * SECOND));
+    }
 }
