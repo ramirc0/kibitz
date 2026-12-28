@@ -38,8 +38,8 @@ const PATIENCE: Duration = Duration::from_secs(4);
 /// How long an alert and the panel of a new recording stay.
 pub const CARD: Duration = Duration::from_secs(8);
 
-/// The height of the controls.
-const CONTROLS_HEIGHT: Pixels = px(48.0);
+/// The height of the controls in pixels, with the timeline.
+pub(super) const CONTROLS_HEIGHT: f32 = 74.0;
 
 /// The width of a picture below which the controls keep only what matters most.
 const NARROW: f32 = 480.0;
@@ -401,7 +401,7 @@ impl App {
             .w(px(if is_narrow { 56.0 } else { 90.0 }))
             .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::Volume, event, cx)));
         let row = div()
-            .h(CONTROLS_HEIGHT)
+            .h(px(48.0))
             .px(px(11.0))
             .flex()
             .items_center()

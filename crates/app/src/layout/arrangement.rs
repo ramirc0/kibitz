@@ -70,6 +70,36 @@ pub fn arrange<'a>(places: &'a [Place], window: Size<f32>, measures: &Measures) 
     placed
 }
 
+/// The largest area with the shape of a stream in the middle of this one.
+pub fn fitted(area: Bounds<f32>) -> Bounds<f32> {
+    let width = area.size.width.min(area.size.height * ASPECT);
+    let height = width / ASPECT;
+    let left = area.origin.x + (area.size.width - width) / 2.0;
+    let top = area.origin.y + (area.size.height - height) / 2.0;
+    bounds(point(left, top), size(width, height))
+}
+
+/// Moves what lies over the picture away from its controls, which are `height` pixels high. Returns how far they are
+/// above the lower side of the picture, because the line at the bottom of the window can cover that.
+pub fn make_room_for_controls(placed: &mut [Placed], height: f32) -> f32 {
+    let Some(picture) = placed.iter().find(|placed| placed.place.pane == Pane::Picture) else { return 0.0 };
+    let picture = fitted(picture.area);
+    let status = placed.iter().find(|placed| placed.is_over && placed.place.pane == Pane::Status);
+    let bottom = status.map_or(picture.bottom(), |status| status.area.top().min(picture.bottom()));
+    let controls = bounds(point(picture.left(), bottom - height), size(picture.size.width, height));
+    let is_in_the_way =
+        |placed: &&mut Placed| placed.is_over && placed.place.pane != Pane::Status && placed.area.intersects(&controls);
+    for placed in placed.iter_mut().filter(is_in_the_way) {
+        let area = &mut placed.area;
+        let too_low = area.bottom() - controls.top();
+        match placed.place.pane {
+            Pane::Stills | Pane::Second => area.origin.y = (area.origin.y - too_low).max(0.0),
+            _ => area.size.height = (area.size.height - too_low).max(0.0),
+        }
+    }
+    picture.bottom() - bottom
+}
+
 fn place_all<'a>(
     places: &'a [Place],
     around: Around,
@@ -307,6 +337,28 @@ mod tests {
                         let shared = one.area.intersect(&other.area).size;
                         assert!(shared.width < 0.5 || shared.height < 0.5, "{name} in {window:?}: {one:?}, {other:?}");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_covers_the_controls() {
+        const CONTROLS: f32 = 74.0;
+        for name in ["cinema", "tile"] {
+            for window in [(1920.0, 1169.0), (1920.0, 1080.0), (4096.0, 1121.0), (960.0, 1169.0), (640.0, 480.0)] {
+                let layout = layout(name);
+                let mut placed = arrange(layout.panes(window.1 > window.0, true), size(window.0, window.1), &MEASURES);
+                let above = make_room_for_controls(&mut placed, CONTROLS);
+                let is_picture = |placed: &&Placed| placed.place.pane == Pane::Picture;
+                let picture = fitted(placed.iter().find(is_picture).expect("a picture").area);
+                let controls = bounds(
+                    point(picture.left(), picture.bottom() - above - CONTROLS),
+                    size(picture.size.width, CONTROLS),
+                );
+                for over in placed.iter().filter(|placed| placed.is_over) {
+                    let shared = over.area.intersect(&controls).size;
+                    assert!(shared.width < 0.5 || shared.height < 0.5, "{name} in {window:?}: {over:?}");
                 }
             }
         }

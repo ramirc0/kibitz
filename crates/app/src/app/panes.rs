@@ -8,11 +8,12 @@ use gpui::{
 
 use super::elements::{field, heading, over_window, raised, tip, tips, typed_text};
 use super::labels::{Target, clickable};
+use super::player::CONTROLS_HEIGHT;
 use super::{App, Mode, Page};
 use crate::hint;
 use crate::icons::{Icon, icon};
 use crate::keys::Command;
-use crate::layout::arrangement::{ASPECT, Placed, arrange};
+use crate::layout::arrangement::{Placed, arrange, fitted, make_room_for_controls};
 use crate::layout::{Chatters, Edges, Length, Pane, Place};
 use crate::picture::Picture;
 use crate::settings::{CHAT_SIDE, CHAT_WIDTH, STATUS_LINE};
@@ -34,15 +35,6 @@ pub(super) fn screen(picture: Option<Picture>) -> gpui::Canvas<()> {
             }
         },
     )
-}
-
-/// The largest area with the shape of a stream in the middle of this one.
-fn fitted(area: Bounds<f32>) -> Bounds<f32> {
-    let width = area.size.width.min(area.size.height * ASPECT);
-    let height = width / ASPECT;
-    let left = area.origin.x + (area.size.width - width) / 2.0;
-    let top = area.origin.y + (area.size.height - height) / 2.0;
-    bounds(point(left, top), size(width, height))
 }
 
 /// Whether these panes, or some inside them, are what `is_wanted` looks for.
@@ -184,7 +176,7 @@ impl App {
         (names.pane, names.edges) = (pane, edges);
     }
 
-    fn pane(&self, placed: &Placed, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn pane(&self, placed: &Placed, controls_above: f32, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mut room = placed.area;
         let is_moved = placed.is_over && matches!(placed.place.pane, Pane::Chat(_));
         if let Some(chosen) = self.floating.chat.filter(|_| is_moved) {
@@ -221,7 +213,7 @@ impl App {
                 let nudge =
                     self.nudge(theme).filter(|_| !self.is_busy() && !self.shows_stats && !self.shows_switcher());
                 let picture = picture.children(self.pinned_label(theme)).children(nudge);
-                let controls = self.shows_controls().then(|| self.controls(theme, cx));
+                let controls = self.shows_controls().then(|| self.controls(theme, cx).bottom(px(controls_above)));
                 div().child(picture.children(controls)).into_any_element()
             }
             Pane::Wall => area.child(self.wall(theme, cx)).into_any_element(),
@@ -410,8 +402,12 @@ impl Render for App {
         let mut placed = arrange(&places, window_size, &measures);
         // The line at the bottom stays readable under everything that lies over a picture.
         placed.sort_by_key(|placed| placed.is_over);
+        let controls_above = match self.shows_controls() {
+            true => make_room_for_controls(&mut placed, CONTROLS_HEIGHT),
+            false => 0.0,
+        };
         let is_bare = placed.iter().any(|placed| placed.is_over);
-        let panes: Vec<_> = placed.iter().map(|placed| self.pane(placed, &theme, cx)).collect();
+        let panes: Vec<_> = placed.iter().map(|placed| self.pane(placed, controls_above, &theme, cx)).collect();
         let labels = self.labels(&theme, cx);
         let frame = if is_bare { frame.bg(black()) } else { frame };
         frame.children(panes).children(self.boxes(&theme, cx)).children(labels)
