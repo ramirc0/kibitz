@@ -132,6 +132,9 @@ impl App {
         }
         let library = Library::open(&folder, rules(&self.setup.settings));
         let library = library.with_context(|| format!("no folder {}", folder.display()))?;
+        if let Err(error) = mp4::delete_unfinished(&library) {
+            log::warn!("an unfinished MP4 stays: {error}");
+        }
         self.desk.library = Some(library.clone());
         Ok(library)
     }

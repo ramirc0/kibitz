@@ -1,7 +1,7 @@
 //! Writes a recording into one MP4 file that other programs play. Nothing is encoded again.
 
 use std::fs;
-use std::io::{Seek, Write};
+use std::io::{self, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -24,13 +24,30 @@ const PICTURE_UNIT: Rational = Rational(1, 90_000);
 /// Seconds between two segments that close up, because something is missing there.
 const GAP: f64 = 0.5;
 
+/// The ending of a file that is not whole yet.
+const UNFINISHED: &str = "part";
+
 /// Segments that are looked at to find out how large the pictures of a recording are.
 const SAMPLES: usize = 9;
 
 /// The MP4 file that was saved with the recording in `folder`.
 pub fn saved_in(folder: &Path) -> Option<PathBuf> {
-    let files = fs::read_dir(folder.join("notes")).ok()?.flatten().map(|entry| entry.path());
-    files.into_iter().find(|path| path.extension().is_some_and(|extension| extension == "mp4"))
+    files_with(folder, "mp4").next()
+}
+
+/// Deletes the MP4 files that were not whole yet when the app last ended.
+///
+/// # Errors
+///
+/// Fails if the recordings cannot be read, or if a file cannot be deleted.
+pub fn delete_unfinished(library: &Library) -> io::Result<()> {
+    library.saved()?.iter().flat_map(|saved| files_with(&saved.folder, UNFINISHED)).try_for_each(fs::remove_file)
+}
+
+/// The files with this ending that lie beside the video of a recording.
+fn files_with(folder: &Path, ending: &str) -> impl Iterator<Item = PathBuf> {
+    let files = fs::read_dir(folder.join("notes")).into_iter().flatten().flatten().map(|entry| entry.path());
+    files.filter(move |path| path.extension().is_some_and(|extension| extension == ending))
 }
 
 /// Saves the recording in `folder` as an MP4 file beside it. Returns how many seconds of it are missing there.
@@ -41,6 +58,9 @@ pub fn saved_in(folder: &Path) -> Option<PathBuf> {
 ///
 /// Fails if there is no room for the file, or if the recording cannot be read.
 pub fn save(library: &Arc<Library>, folder: &Path, name: &str, started: SystemTime) -> Result<f64> {
+    if files_with(folder, UNFINISHED).next().is_some() {
+        bail!("It is being saved already");
+    }
     let _playing = library.play(folder);
     let pieces = library.pieces::<Moment>(folder)?;
     let read = |piece: &Piece<Moment>| {
@@ -55,13 +75,15 @@ pub fn save(library: &Arc<Library>, folder: &Path, name: &str, started: SystemTi
     let bytes: u64 = pieces.iter().map(|piece| piece.size).sum();
     let day = DateTime::<Local>::from(started).format("%Y-%m-%d %H.%M.%S");
     // The file is smaller than what arrived. For a very short one, its table of contents could still add up.
-    let Some((path, file)) = library.add_file(folder, &format!("{name} {day}.mp4"), bytes + bytes / 50 + 1_000_000)?
+    let Some((path, file)) =
+        library.add_file(folder, &format!("{name} {day}.{UNFINISHED}"), bytes + bytes / 50 + 1_000_000)?
     else {
         bail!("There is no room for an MP4")
     };
     let written = write(file, model, pieces.iter().filter_map(read));
-    if written.is_err() {
-        fs::remove_file(path)?;
+    match written {
+        Ok(_) => fs::rename(&path, path.with_extension("mp4"))?,
+        Err(_) => fs::remove_file(path)?,
     }
     Ok(pieces.iter().map(|piece| piece.seconds).sum::<f64>() - written?)
 }
@@ -84,11 +106,11 @@ fn write(
     let mut seconds = 0.0;
     // How far segments move to the front, and where the last one ended.
     let (mut shift, mut end) = (None, None);
-    for segment in segments {
-        if segment.video.description() != kind {
-            continue;
-        }
+    let mut segments = segments.filter(|segment| segment.video.description() == kind).peekable();
+    while let Some(segment) = segments.next() {
         seconds += segment.duration;
+        // After an ad break, a segment can repeat the end of the last one.
+        let next = segments.peek().map(|next| next.start).filter(|next| segment.start < *next);
         let first = segment.video.packets.iter().chain(segment.audio.iter().flat_map(|audio| &audio.packets));
         let first = first.filter_map(Packet::dts).min().unwrap_or(segment.start.0);
         let missing = end.map_or(0.0, |end: Moment| segment.start - end);
@@ -96,14 +118,20 @@ fn write(
         if missing > GAP {
             *shift += (missing * 1e6) as i64;
         }
-        video.write(&segment.video, *shift, &mut output)?;
+        video.write(before(&segment.video.packets, next), *shift, &mut output)?;
         if let (Some(lane), Some(track)) = (&mut audio, &segment.audio) {
-            lane.write(track, *shift, &mut output)?;
+            lane.write(before(&track.packets, next), *shift, &mut output)?;
         }
         end = Some(segment.end());
     }
     output.write_trailer().context("the end is missing")?;
     Ok(seconds)
+}
+
+/// The packets that can be shown without anything from `end` on.
+fn before(packets: &[Packet], end: Option<Moment>) -> &[Packet] {
+    let is_late = |packet: &Packet| end.zip(packet.pts()).is_some_and(|(end, shown)| shown >= end.0);
+    &packets[..packets.iter().position(is_late).unwrap_or(packets.len())]
 }
 
 /// Samples of sound in a second.
@@ -133,11 +161,11 @@ impl Lane {
         Ok(Self { index, unit, last: i64::MIN })
     }
 
-    fn write(&mut self, track: &Track, shift: i64, output: &mut Output) -> Result<()> {
+    fn write(&mut self, packets: &[Packet], shift: i64, output: &mut Output) -> Result<()> {
         let unit = output.stream(self.index).context("no stream")?.time_base();
         // Two moments that are this far apart stay apart in the unit of the file.
         let step = 1 + 1_000_000 / i64::from(self.unit.denominator());
-        for packet in &track.packets {
+        for packet in packets {
             let Some(time) = packet.dts().or(packet.pts()) else { continue };
             // Segments can overlap by a millisecond, because their dates are rounded.
             let time = (time - shift).max(self.last.saturating_add(step));
@@ -151,5 +179,24 @@ impl Lane {
             packet.write_interleaved(output)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_segment_ends_where_the_next_one_begins() {
+        // In the order of decoding, the picture for 40 ms comes before the one for 20 ms.
+        let packets = [0, 40, 20, 80, 60].map(|shown| {
+            let mut packet = Packet::empty();
+            packet.set_pts(Some(shown * 1000));
+            packet
+        });
+        let shown = |end: Option<i64>| before(&packets, end.map(|end| Moment(end * 1000))).len();
+        assert_eq!((shown(None), shown(Some(100))), (5, 5));
+        assert_eq!(shown(Some(80)), 3);
+        assert_eq!(shown(Some(40)), 1);
     }
 }
