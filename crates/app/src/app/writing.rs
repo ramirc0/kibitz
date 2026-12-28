@@ -134,7 +134,7 @@ impl App {
         let picked = self.picked.min(completions.len() - 1);
         let rows = completions.into_iter().enumerate().map(|(place, completion)| {
             let image = completion.url.map(|url| {
-                let image = images.0.get(&url).map(|image| img(image.clone()).max_h(theme.emote));
+                let image = images.0.get(&url).map(|image| img(image.clone()).id("image").max_h(theme.emote));
                 div()
                     .flex_none()
                     .w(theme.emote * 1.2)
