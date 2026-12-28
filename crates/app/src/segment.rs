@@ -24,10 +24,15 @@ pub struct Track {
 }
 
 impl Track {
+    /// The width and height of the pictures.
+    pub fn size(&self) -> (i32, i32) {
+        // SAFETY: the parameters stay valid as long as this track.
+        unsafe { ((*self.parameters.as_ptr()).width, (*self.parameters.as_ptr()).height) }
+    }
+
     /// The codec and the size of the pictures.
     pub fn description(&self) -> String {
-        // SAFETY: the parameters stay valid as long as this track.
-        let (width, height) = unsafe { ((*self.parameters.as_ptr()).width, (*self.parameters.as_ptr()).height) };
+        let (width, height) = self.size();
         format!("{:?}, {width} x {height}", self.parameters.id())
     }
 }

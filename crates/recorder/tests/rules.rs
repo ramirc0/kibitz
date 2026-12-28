@@ -1,6 +1,7 @@
 //! What the recorder does at its limit. `examples/tiny_disk.rs` covers full disks.
 
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -149,5 +150,53 @@ fn what_lies_beside_the_video_counts_too() {
         assert_eq!(library.size().expect("a size"), taken(&folder));
     }
     assert!(noted > 5);
+    fs::remove_dir_all(folder).expect("cleaned up");
+}
+
+#[test]
+fn an_added_file_keeps_to_its_room_and_goes_with_its_recording() {
+    let folder = folder("added");
+    let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
+    let mut recording = library.record("channel", 2048.0);
+    fill(&mut recording, 10);
+    let before = library.size().expect("a size");
+
+    let (path, mut file) = library.add_file(recording.folder(), "a.mp4", 9000).expect("a disk").expect("room");
+    assert_eq!(library.size().expect("a size"), before + 3 * 4096);
+    file.write_all(&[1; 9000]).expect("booked room");
+    assert_eq!(file.write_all(&[1; 1]).expect_err("too much").kind(), ErrorKind::StorageFull);
+    drop(file);
+    assert_eq!(fs::metadata(&path).expect("a file").len(), 9000);
+
+    let (path_of_small, file) = library.add_file(recording.folder(), "b.mp4", 9000).expect("a disk").expect("room");
+    drop(file);
+    assert_eq!(fs::metadata(path_of_small).expect("a file").blocks(), 0, "unused room comes back");
+    assert!(library.add_file(recording.folder(), "c.mp4", 44 * 4096).expect("a disk").is_none());
+    assert!(!recording.folder().join("notes/c.mp4").exists());
+
+    let folder_of_recording = recording.folder().to_owned();
+    drop(recording);
+    library.discard(&folder_of_recording).expect("a mark");
+    library.delete_discarded().expect("a disk");
+    assert!(!path.exists() && !folder_of_recording.exists());
+    fs::remove_dir_all(folder).expect("cleaned up");
+}
+
+#[test]
+fn a_recording_that_plays_twice_is_safe_until_both_end() {
+    let folder = folder("twice");
+    let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
+    let mut recording = library.record("channel", 2048.0);
+    fill(&mut recording, 1);
+    let path = recording.folder().to_owned();
+    drop(recording);
+    let (first, second) = (library.play(&path), library.play(&path));
+    library.discard(&path).expect("a mark");
+    drop(first);
+    library.delete_discarded().expect("a disk");
+    assert!(path.exists());
+    drop(second);
+    library.delete_discarded().expect("a disk");
+    assert!(!path.exists());
     fs::remove_dir_all(folder).expect("cleaned up");
 }

@@ -18,9 +18,10 @@ pub struct Piece<K> {
     pub key: K,
     /// Its length in seconds.
     pub seconds: f64,
+    /// Its length in bytes.
+    pub size: u64,
     /// Where it begins in its file.
     pub(crate) offset: u64,
-    pub(crate) size: u64,
     pub(crate) path: PathBuf,
 }
 

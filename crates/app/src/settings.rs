@@ -194,6 +194,7 @@ pages! {
         }
         "Clips" {
             CLIP_LENGTH = setting("clips.length", "Clip the last", "", Kind::Amount(30.0, "s", [10.0, 120.0, 2.0]));
+            CLIP_MP4 = setting("clips.mp4", "Save clips as MP4 too", "Other programs and sites take that file. The clip then needs its room twice.", Kind::Switch(true));
         }
     }
     "Alerts" {

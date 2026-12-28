@@ -16,6 +16,7 @@ use crate::channel::Channel;
 use crate::info::duration;
 use crate::look::Look;
 use crate::moment::Moment;
+use crate::mp4;
 use crate::room::kept_messages;
 use crate::saved::{About, Next, SavedChat, mentions, read_about, read_chat};
 
@@ -205,10 +206,13 @@ impl App {
                 self.change_library(cx, move |library| library.discard(&folder));
             }
             "y" => {
-                cx.write_to_clipboard(ClipboardItem::new_string(folder.display().to_string()));
+                let path = mp4::saved_in(&folder).unwrap_or(folder);
+                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
                 self.say("The path is copied", cx);
             }
-            "o" => cx.reveal_path(&folder),
+            "o" => cx.reveal_path(&mp4::saved_in(&folder).unwrap_or(folder)),
+            "e" if saved.is_running => self.say("It still runs. s stops it", cx),
+            "e" => self.save_mp4(saved, cx),
             _ => {}
         }
     }
@@ -366,7 +370,7 @@ impl App {
                 };
                 div().p_3().text_color(look.dim).child(text)
             }));
-        let hint = "Enter plays, m keeps, dd deletes, u brings back, s stops, y copies the path, o shows the files, / searches, chat included";
+        let hint = "Enter plays, m keeps, dd deletes, u brings back, s stops, e makes an MP4, y copies the path, o shows the files, / searches, chat included";
         let hint =
             div().flex_none().px_3().py_2().border_t_1().border_color(look.line).text_color(look.dim).child(hint);
         self.page(look)

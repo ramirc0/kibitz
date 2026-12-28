@@ -1,25 +1,26 @@
 //! Which channels are recorded, and what the viewer has to know about that.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
 use gpui::{Context, SharedString};
-use recorder::{Library, Outcome, Room};
+use recorder::{Library, Outcome, Room, Saved};
 
 use super::{App, Page, rules};
 use crate::alerts::Alert;
 use crate::autostart::start_with_computer;
 use crate::awake::Awake;
 use crate::chat::Line;
-use crate::info::Info;
+use crate::info::{Info, duration};
 use crate::moment::Moment;
+use crate::mp4;
 use crate::record::{RATE, Recorder, State};
 use crate::saved::{ABOUT, CHAT, about_line, chat_line};
 use crate::segment::Arrived;
-use crate::settings::{ALWAYS, AUTOSTART, RECORD_CHAT, RECORDINGS, STAY_AWAKE, WARN, WHEN_FULL};
+use crate::settings::{ALWAYS, AUTOSTART, CLIP_MP4, RECORD_CHAT, RECORDINGS, STAY_AWAKE, WARN, WHEN_FULL};
 use crate::setup::expanded;
 
 /// Time between two looks at what the recordings do.
@@ -339,17 +340,59 @@ impl App {
         let about = tab.info.as_ref().map(about_line).unwrap_or_default();
         let name = format!("{}{CLIP}", tab.channel_name());
         let length: f64 = segments.iter().map(Arrived::duration).sum();
-        thread::spawn(move || {
-            let written = write_clip(&library, &name, segments, &about, &chat);
-            if let Err(error) = written {
-                log::error!("the clip of {name} ended early: {error:#}");
-            }
-        });
-        self.say(format!("A clip of {length:.0} seconds is saved"), cx);
+        let wants_mp4 = self.setup.settings.is_on(&CLIP_MP4);
+        self.say(format!("Saving a clip of {length:.0} seconds"), cx);
+        let write = async move {
+            let folder = write_clip(&library, &name, segments, &about, &chat)?;
+            if wants_mp4 { mp4::save(&library, &folder, &name, SystemTime::now()) } else { Ok(0.0) }
+        };
+        cx.spawn(async move |app, cx| {
+            let written = cx.background_executor().spawn(write).await;
+            let note = match written {
+                Ok(missing) if missing > 1.0 => format!("The clip is saved. {}", without(missing)),
+                Ok(_) => format!("A clip of {length:.0} seconds is saved"),
+                Err(error) => format!("The clip is not complete: {error:#}"),
+            };
+            let _ = app.update(cx, |app, cx| {
+                app.say(note, cx);
+                app.look_at_library(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Saves a recording as one MP4 file, beside everything else.
+    pub(super) fn save_mp4(&mut self, saved: Saved, cx: &mut Context<Self>) {
+        let library = match self.library() {
+            Ok(library) => library,
+            Err(error) => return self.say(format!("{error:#}"), cx),
+        };
+        if mp4::saved_in(&saved.folder).is_some() {
+            return self.say("There is an MP4 already. o shows it", cx);
+        }
+        self.say(format!("Saving {} as an MP4", saved.name), cx);
+        cx.spawn(async move |app, cx| {
+            let save = async move { mp4::save(&library, &saved.folder, &saved.name, saved.started) };
+            let note = match cx.background_executor().spawn(save).await {
+                Ok(missing) if missing > 1.0 => without(missing),
+                Ok(_) => "The MP4 is saved. o shows it".to_owned(),
+                Err(error) => format!("{error:#}"),
+            };
+            let _ = app.update(cx, |app, cx| {
+                app.say(note, cx);
+                app.look_at_library(cx);
+            });
+        })
+        .detach();
     }
 }
 
-fn write_clip(library: &Arc<Library>, name: &str, segments: Vec<Arrived>, about: &str, chat: &str) -> Result<()> {
+/// Says what an MP4 lacks.
+fn without(missing: f64) -> String {
+    format!("Its MP4 lacks {}, where the pictures had another size", duration(missing))
+}
+
+fn write_clip(library: &Arc<Library>, name: &str, segments: Vec<Arrived>, about: &str, chat: &str) -> Result<PathBuf> {
     let mut clip = library.record(name, RATE);
     for segment in segments {
         let outcome = clip.write(&segment.bytes()?, segment.start().0, segment.duration())?;
@@ -361,5 +404,5 @@ fn write_clip(library: &Arc<Library>, name: &str, segments: Vec<Arrived>, about:
     clip.write_note(CHAT, chat.as_bytes())?;
     // Somebody wanted exactly this, so it does not make room for others.
     library.keep(clip.folder())?;
-    Ok(())
+    Ok(clip.folder().to_owned())
 }

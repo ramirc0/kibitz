@@ -23,6 +23,7 @@ mod measure;
 mod media;
 mod memory;
 mod moment;
+mod mp4;
 mod picture;
 mod playback;
 mod record;

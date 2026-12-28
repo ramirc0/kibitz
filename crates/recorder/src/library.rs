@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::added::Added;
 use crate::disk::{self, Booked};
 use crate::recording::Recording;
 use crate::rewind::Piece;
@@ -70,11 +71,19 @@ impl Default for Rules {
     }
 }
 
+impl Rules {
+    /// Bytes that stay free for what lies beside a video. Its index has to grow with it, and chat should.
+    fn spare(&self, block: u64) -> u64 {
+        2 * self.notes.next_multiple_of(block)
+    }
+}
+
 /// What all recordings of a library share.
 #[derive(Default)]
 struct Shared {
     running: BTreeSet<PathBuf>,
-    playing: BTreeSet<PathBuf>,
+    /// Several can play the same one.
+    playing: Vec<PathBuf>,
     /// Bytes that must be booked before anything else is deleted. Half of what the last deletion freed.
     unpaid: u64,
 }
@@ -119,7 +128,10 @@ pub struct Playing {
 
 impl Drop for Playing {
     fn drop(&mut self) {
-        self.library.shared().playing.remove(&self.recording);
+        let playing = &mut self.library.shared().playing;
+        if let Some(place) = playing.iter().position(|recording| *recording == self.recording) {
+            playing.swap_remove(place);
+        }
     }
 }
 
@@ -276,8 +288,57 @@ impl Library {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn play(self: &Arc<Self>, recording: &Path) -> Playing {
-        self.shared().playing.insert(recording.to_owned());
+        self.shared().playing.push(recording.to_owned());
         Playing { library: self.clone(), recording: recording.to_owned() }
+    }
+
+    /// Adds a file of at most `size` bytes to a recording, and books its room. There is none if that does not fit.
+    ///
+    /// The file counts for the limit, and it goes with its recording. Nothing is deleted for it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is a file with this name, or if the disk cannot be written to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use recorder::{Library, Rules};
+    ///
+    /// let folder = std::env::temp_dir().join(format!("add-example-{}", std::process::id()));
+    /// std::fs::create_dir_all(&folder)?;
+    /// let library = Library::open(&folder, Rules { limit: 1 << 20, floor: 0, step: 1 << 16, notes: 1 << 12, ..Rules::default() })?;
+    /// let mut recording = library.record("channel", 500.0);
+    /// recording.write(&[0; 1000], 0, 2.0)?;
+    /// if let Some((path, mut file)) = library.add_file(recording.folder(), "remarks.txt", 100)? {
+    ///     file.write_all(b"The best round starts after an hour.")?;
+    ///     println!("{} is written", path.display());
+    /// }
+    /// assert!(library.add_file(recording.folder(), "video.mp4", 1 << 30)?.is_none());
+    /// # std::fs::remove_dir_all(&folder)?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn add_file(&self, recording: &Path, name: &str, size: u64) -> io::Result<Option<(PathBuf, Added)>> {
+        // Nobody else books meanwhile.
+        let _shared = self.shared();
+        let block = disk::block_size(&self.folder)?;
+        let wanted = size.next_multiple_of(block);
+        let rules = self.rules();
+        if self.room()? < wanted + rules.spare(block) {
+            return Ok(None);
+        }
+        let notes = recording.join(NOTES);
+        fs::create_dir_all(&notes)?;
+        let path = notes.join(name);
+        let file = File::create_new(&path)?;
+        match disk::book(&file, 0, wanted, rules.step)? {
+            Booked::Bytes(booked) if booked < wanted => {
+                fs::remove_file(path)?;
+                Ok(None)
+            }
+            _ => Ok(Some((path, Added::new(file, size)))),
+        }
     }
 
     /// Marks a recording as deleted. It takes its room until [`Library::delete_discarded`], or until the room is needed.
@@ -500,8 +561,7 @@ impl Library {
         let block = disk::block_size(&self.folder)?;
         let wanted = wanted.next_multiple_of(block);
         let rules = self.rules();
-        // The index has to grow with the video, and chat should.
-        let beside = 2 * rules.notes.next_multiple_of(block);
+        let beside = rules.spare(block);
         let wanted_in_all = wanted + beside;
         let mut room = self.room()?;
         if room < wanted_in_all && self.free_discarded(&shared)? {
@@ -637,7 +697,7 @@ impl Library {
 
 impl Shared {
     fn is_in_use(&self, recording: &Path) -> bool {
-        self.running.contains(recording) || self.playing.contains(recording)
+        self.running.contains(recording) || self.playing.iter().any(|playing| playing == recording)
     }
 }
 
