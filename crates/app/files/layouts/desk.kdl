@@ -15,3 +15,15 @@ panes {
     }
     status
 }
+tall {
+    picture
+    row {
+        channels width=200
+        chat
+    }
+    row height="25%" {
+        chat of="last"
+        mentions width="50%"
+    }
+    status
+}

@@ -252,18 +252,29 @@ impl App {
             return self.watched_picture(area.relative(), look, cx).children(controls);
         }
         let count = cells(others.len());
-        let cell = relative(1.0 / count as f32);
-        let at = |place: usize| relative(place as f32 / count as f32);
-        let mut large = div().absolute().left_0().top_0().w(at(count - 1)).h(at(count - 1)).p_px();
+        let is_pair = others.len() == 1;
+        let (columns, rows) = match is_pair {
+            true if self.is_tall() => (1, 2),
+            true => (2, 1),
+            false => (count, count),
+        };
+        let share = |place: usize, of: usize| relative(place as f32 / of as f32);
+        let large_size = |of: usize| share(of.saturating_sub(1).max(1), of);
+        let mut large = div().absolute().left_0().top_0().w(large_size(columns)).h(large_size(rows)).p_px();
         large = self.watched_picture(large, look, cx).children(controls);
         let small = others.into_iter().enumerate().map(|(place, index)| {
             // First down the right side, then along the bottom from the left.
-            let (column, row) = if place < count { (count - 1, place) } else { (place - count, count - 1) };
+            let (column, row) = match place {
+                _ if is_pair => (columns - 1, rows - 1),
+                place if place < count => (count - 1, place),
+                place => (place - count, count - 1),
+            };
             let picture = self.small_picture(index, look, cx).size_full();
-            div().absolute().left(at(column)).top(at(row)).w(cell).h(cell).p_px().child(picture)
+            let cell = div().absolute().left(share(column, columns)).top(share(row, rows));
+            cell.w(share(1, columns)).h(share(1, rows)).p_px().child(picture)
         });
         // As large as it fits, so that no cell has black edges.
-        let grid = div().relative().w_full().max_h_full().aspect_ratio(ASPECT);
+        let grid = div().relative().w_full().max_h_full().aspect_ratio(ASPECT * columns as f32 / rows as f32);
         area.flex().items_center().justify_center().child(grid.child(large).children(small.collect::<Vec<_>>()))
     }
 

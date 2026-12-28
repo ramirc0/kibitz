@@ -8,3 +8,9 @@ panes {
         status brief=#true
     }
 }
+tall {
+    picture
+    chat
+    names height=120 brief=#true
+    status brief=#true
+}
