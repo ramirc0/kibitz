@@ -12,6 +12,7 @@ mod file;
 mod filter;
 mod icons;
 mod info;
+mod instance;
 mod keys;
 mod layout;
 mod live;
@@ -37,11 +38,17 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
-use gpui::{AnyWindowHandle, AppContext, AsyncApp, Keystroke, Modifiers, SharedString, WindowHandle, WindowOptions};
+use futures::StreamExt;
+use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use gpui::{
+    AnyWindowHandle, AppContext, AsyncApp, Entity, Keystroke, Modifiers, QuitMode, SharedString, WindowHandle,
+    WindowOptions,
+};
 
 use app::{App, Start};
 use chat::{Event, Line};
 use icons::Icons;
+use instance::{Instance, Request};
 use memory::Memory;
 use room::Images;
 use setup::{Setup, config_folder, state_folder};
@@ -78,9 +85,18 @@ struct Arguments {
     /// Decode without a window, for a computer whose screen is locked. Takes --seconds and --changes.
     #[arg(long)]
     windowless: bool,
+    /// Start without a window, to record the channels that are on the list. Starting the app again opens one.
+    #[arg(long)]
+    background: bool,
     /// After that time, open these channels too, one each minute.
     #[arg(long, value_delimiter = ',')]
     more: Vec<String>,
+}
+
+impl Arguments {
+    fn is_measurement(&self) -> bool {
+        self.seconds.is_some() || self.changes > 0 || self.keys.is_some()
+    }
 }
 
 fn main() -> Result<()> {
@@ -92,12 +108,23 @@ fn main() -> Result<()> {
     if arguments.windowless {
         return windowless::measure(&arguments.channels, arguments.seconds.unwrap_or(20.0), arguments.changes);
     }
+    let (sender, requests) = mpsc::unbounded();
+    // A measurement stands beside the app that the viewer uses.
+    let _socket = if arguments.is_measurement() {
+        None
+    } else {
+        match Instance::find(&state_folder().join("socket"), &arguments.channels, sender.clone())? {
+            Instance::Only(socket) => Some(socket),
+            Instance::Other => return Ok(()),
+        }
+    };
     let setup = Setup::open(&config_folder(), script::fallback_fonts())?;
-    gpui_platform::application().with_assets(Icons).run(move |cx| {
+    let application = gpui_platform::application().with_assets(Icons).with_quit_mode(QuitMode::Explicit);
+    application.run(move |cx| {
         gpui_component::init(cx);
         cx.set_global(Images::default());
         cx.spawn(async move |cx| {
-            if let Err(error) = run(arguments, setup, cx).await {
+            if let Err(error) = run(arguments, setup, sender, requests, cx).await {
                 log::error!("{error:#}");
                 cx.update(|cx| cx.quit());
             }
@@ -116,30 +143,63 @@ fn return_large_blocks() {
     unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024) };
 }
 
-/// Opens the window. Ends with it, or with the measurement if one was asked for.
-async fn run(arguments: Arguments, setup: Setup, cx: &mut AsyncApp) -> Result<()> {
-    // Video goes on at full rate while another window has the focus.
-    let options = WindowOptions { inactive_frame_interval: None, ..WindowOptions::default() };
+/// Opens the window, and opens it again when somebody asks for it.
+async fn run(
+    arguments: Arguments,
+    setup: Setup,
+    sender: UnboundedSender<Request>,
+    mut requests: UnboundedReceiver<Request>,
+    cx: &mut AsyncApp,
+) -> Result<()> {
     let start = Start {
         channels: arguments.channels.clone(),
         layout: arguments.layout.clone(),
         look: arguments.look.clone(),
         is_muted: arguments.mute,
         memory: Memory::open(state_folder().join("remembered.kdl")),
+        requests: sender,
     };
+    let app = cx.update(|cx| {
+        start.check(&setup)?;
+        anyhow::Ok(cx.new(|cx| App::open(setup, start, cx).expect("the app can start")))
+    })?;
+    let mut window = None;
+    if !arguments.background {
+        window = Some(show(&app, cx).await?);
+    }
+    if let Some(window) = window.filter(|_| arguments.is_measurement()) {
+        measure(window, &arguments, cx).await?;
+        cx.update(|cx| cx.quit());
+        return Ok(());
+    }
+    while let Some(channels) = requests.next().await {
+        let is_open = window.is_some_and(|window| window.update(cx, |_, window, _| window.activate_window()).is_ok());
+        let window = match window.filter(|_| is_open) {
+            Some(window) => window,
+            None => *window.insert(show(&app, cx).await?),
+        };
+        window.update(cx, |app, window, cx| {
+            for channel in &channels {
+                app.go_to(channel, window, cx);
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// Opens a window with the app in it.
+async fn show(app: &Entity<App>, cx: &mut AsyncApp) -> Result<WindowHandle<App>> {
+    // Video goes on at full rate while another window has the focus.
+    let options = WindowOptions { inactive_frame_interval: None, ..WindowOptions::default() };
+    let app = app.clone();
     let window = cx.update(|cx| {
         cx.open_window(options, move |window, cx| {
-            let app = cx.new(|cx| App::open(setup, start, window, cx).expect("the app can start"));
+            app.update(cx, |app, cx| app.attach(window, cx));
             App::follow_the_display(app.clone(), window);
             app
         })
     });
-    let window = window.await?;
-    if arguments.seconds.is_some() || arguments.changes > 0 || arguments.keys.is_some() {
-        measure(window, &arguments, cx).await?;
-        cx.update(|cx| cx.quit());
-    }
-    Ok(())
+    window.await
 }
 
 /// Goes from channel to channel, waits, and prints what the window has shown.

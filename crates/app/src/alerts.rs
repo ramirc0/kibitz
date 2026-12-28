@@ -2,8 +2,10 @@
 
 use std::thread;
 
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::channel::mpsc::UnboundedSender;
 use gpui::SharedString;
+
+use crate::instance::Request;
 
 /// Something that the viewer wants to know.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,19 +20,18 @@ pub struct Alert {
 
 /// Shows notes on the desktop.
 pub struct Desktop {
-    clicked: UnboundedSender<Alert>,
+    requests: UnboundedSender<Request>,
 }
 
 impl Desktop {
-    /// The desktop, and the alerts that the viewer clicks on.
-    pub fn new() -> (Self, UnboundedReceiver<Alert>) {
-        let (clicked, clicks) = unbounded();
-        (Self { clicked }, clicks)
+    /// The desktop. A click on a note requests its channel.
+    pub fn new(requests: UnboundedSender<Request>) -> Self {
+        Self { requests }
     }
 
     /// Shows an alert. A desktop without notes stays as it is.
     pub fn show(&self, alert: Alert) {
-        let clicked = self.clicked.clone();
+        let requests = self.requests.clone();
         // It waits until the note is gone.
         thread::spawn(move || {
             let mut note = notify_rust::Notification::new();
@@ -41,11 +42,12 @@ impl Desktop {
                 #[cfg(target_os = "linux")]
                 Ok(shown) => shown.wait_for_action(|action| {
                     if action == "default" {
-                        let _ = clicked.unbounded_send(alert.clone());
+                        let channel = alert.channel.iter().map(SharedString::to_string);
+                        let _ = requests.unbounded_send(channel.collect());
                     }
                 }),
                 #[cfg(not(target_os = "linux"))]
-                Ok(_) => drop(clicked),
+                Ok(_) => drop(requests),
                 Err(error) => log::info!("no note on the desktop: {error}"),
             }
         });

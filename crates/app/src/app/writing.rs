@@ -40,7 +40,7 @@ fn fitting<'a>(names: impl Iterator<Item = &'a str>, wanted: &str) -> Vec<&'a st
 impl App {
     /// What the last word of the message can become.
     pub(super) fn completions(&self, cx: &gpui::App) -> Vec<Completion> {
-        let text = self.input.read(cx).value();
+        let text = self.input().read(cx).value();
         let Some(tab) = self.tabs.get(self.current).filter(|_| self.mode == Mode::Writing) else { return Vec::new() };
         match asked_for(&text) {
             Some((':', wanted)) => {
@@ -75,11 +75,11 @@ impl App {
         let Some(completion) = completions.get(self.picked.min(completions.len().saturating_sub(1))) else {
             return false;
         };
-        let text = self.input.read(cx).value();
+        let text = self.input().read(cx).value();
         let start = text.rfind(char::is_whitespace).map_or(0, |place| place + 1);
         let text = format!("{}{} ", &text[..start], completion.text);
         self.picked = 0;
-        self.input.update(cx, |input, cx| input.set_value(text, window, cx));
+        self.input().clone().update(cx, |input, cx| input.set_value(text, window, cx));
         true
     }
 
@@ -92,7 +92,7 @@ impl App {
 
     /// Sends what was written.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().trim().to_owned();
+        let text = self.input().read(cx).value().trim().to_owned();
         let Some(tab) = self.tabs.get_mut(self.current).filter(|_| !text.is_empty()) else { return };
         if self.account.is_none() {
             return self.say("Sign in to write. The draft stays", cx);
@@ -101,7 +101,7 @@ impl App {
             Ok(()) => {
                 tab.answers = None;
                 tab.draft = SharedString::default();
-                self.input.update(cx, |input, cx| input.set_value("", window, cx));
+                self.input().clone().update(cx, |input, cx| input.set_value("", window, cx));
                 self.in_room(cx, crate::room::Room::follow);
             }
             Err(seconds) => {

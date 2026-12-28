@@ -42,7 +42,7 @@ impl App {
         self.arrive(is_pinned);
         if self.mode == Mode::Writing {
             let draft = self.tabs[index].draft.clone();
-            self.input.update(cx, |input, cx| input.set_value(draft, window, cx));
+            self.input().clone().update(cx, |input, cx| input.set_value(draft, window, cx));
         }
         cx.notify();
     }
@@ -58,11 +58,13 @@ impl App {
         }
     }
 
-    fn keep_draft(&mut self, cx: &Context<Self>) {
-        if self.mode == Mode::Writing
-            && let Some(tab) = self.tabs.get_mut(self.current)
-        {
-            tab.draft = self.input.read(cx).value();
+    pub(super) fn keep_draft(&mut self, cx: &Context<Self>) {
+        if self.mode != Mode::Writing {
+            return;
+        }
+        let draft = self.input().read(cx).value();
+        if let Some(tab) = self.tabs.get_mut(self.current) {
+            tab.draft = draft;
         }
     }
 
@@ -86,7 +88,7 @@ impl App {
             Mode::Asking => (SharedString::default(), ""),
         };
         self.picked = 0;
-        self.input.update(cx, |input, cx| {
+        self.input().clone().update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
             input.set_value(text, window, cx);
             input.focus(window, cx);
@@ -211,11 +213,11 @@ impl App {
 
     /// Writes the picked command into the command line.
     fn complete_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let found = super::command_line::matching_commands(&self.input.read(cx).value());
+        let found = super::command_line::matching_commands(&self.input().read(cx).value());
         if let Some(name) = found.get(self.picked.min(found.len().saturating_sub(1))) {
             let text = format!("{name} ");
             self.picked = 0;
-            self.input.update(cx, |input, cx| input.set_value(text, window, cx));
+            self.input().clone().update(cx, |input, cx| input.set_value(text, window, cx));
         }
     }
 
@@ -683,7 +685,7 @@ impl App {
 
     /// The names of channels that fit what was typed: open ones, then followed ones that are live, then any name.
     pub(super) fn matching_channels(&self, cx: &gpui::App) -> Vec<SharedString> {
-        let wanted = self.input.read(cx).value().trim().to_lowercase();
+        let wanted = self.input().read(cx).value().trim().to_lowercase();
         let mut open: Vec<&super::Tab> = self.tabs.iter().collect();
         // The channel to go to is the last one more often than the one the viewer is on.
         let current = self.tabs.get(self.current).map(|tab| &tab.name);

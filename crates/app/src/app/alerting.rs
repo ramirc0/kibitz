@@ -1,8 +1,6 @@
 //! What the viewer hears about: mentions, channels that go live or change the game, and recordings.
 
-use futures::StreamExt;
-use futures::channel::mpsc::UnboundedReceiver;
-use gpui::{AnyWindowHandle, Context, SharedString, Window};
+use gpui::{Context, SharedString, Window};
 
 use super::App;
 use crate::alerts::Alert;
@@ -51,23 +49,6 @@ impl App {
         if self.alerts.len() > REMEMBERED {
             self.alerts.remove(0);
         }
-    }
-
-    /// Goes to the channel of an alert when the viewer clicks on its note on the desktop.
-    pub(super) fn follow_clicks(mut clicks: UnboundedReceiver<Alert>, window: &Window, cx: &mut Context<Self>) {
-        let window: AnyWindowHandle = window.window_handle();
-        cx.spawn(async move |app, cx| {
-            while let Some(alert) = clicks.next().await {
-                let gone = window.update(cx, |_, window, cx| {
-                    window.activate_window();
-                    let _ = app.update(cx, |app, cx| app.go_to_alert(&alert, window, cx));
-                });
-                if gone.is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
     }
 
     /// Goes to the channel of the latest alert that has one.

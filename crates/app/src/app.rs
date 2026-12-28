@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use futures::StreamExt;
-use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use gpui::{AppContext, Context, Entity, FocusHandle, Pixels, SharedString, Size, Window, WindowAppearance, px};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::theme::Theme;
@@ -33,6 +33,7 @@ use crate::channel::{Channel, PastFolder, SHORT_DELAY, Screen, is_outdated};
 use crate::chat::{Chat, Event, Line};
 use crate::filter::Verdict;
 use crate::info::Info;
+use crate::instance::Request;
 use crate::layout::Layout;
 use crate::look::Look;
 use crate::measure::Measurements;
@@ -42,7 +43,7 @@ use crate::picture::Picture;
 use crate::room::{Click, Images, Room, kept_messages};
 use crate::script::warm_up;
 use crate::settings::{
-    self, DELAY, FLOOR, HISTORY, LIMIT, LOOK, NIGHT_LOOK, NONE, PALETTE, REMEMBER_TABS, REWIND, SHARED_LIMIT,
+    self, ALWAYS, DELAY, FLOOR, HISTORY, LIMIT, LOOK, NIGHT_LOOK, NONE, PALETTE, REMEMBER_TABS, REWIND, SHARED_LIMIT,
     SHARPEN_AFTER, SMALL_LAYOUT, Setting, TALL_LAYOUT, VERY_WIDE_LAYOUT, VOLUME, WARM, WHEN_FULL, WIDE_LAYOUT,
 };
 use crate::setup::{Setup, cache_folder, expanded};
@@ -88,6 +89,24 @@ pub struct Start {
     pub is_muted: bool,
     /// What it remembers from last time.
     pub memory: Memory,
+    /// Takes what the viewer clicks on the desktop.
+    pub requests: UnboundedSender<Request>,
+}
+
+impl Start {
+    /// Finds names that nothing has.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no such layout or look.
+    pub fn check(&self, setup: &Setup) -> Result<()> {
+        let has_name = |name: &Option<SharedString>, known: Vec<&SharedString>| match name {
+            Some(name) => known.contains(&name).then_some(()).with_context(|| format!("no {name}")),
+            None => Ok(()),
+        };
+        has_name(&self.layout, setup.layouts.iter().map(|(name, _)| name).collect()).context("layouts")?;
+        has_name(&self.look, setup.looks.iter().map(|(name, _)| name).collect()).context("looks")
+    }
 }
 
 /// What keys do at the moment.
@@ -209,7 +228,7 @@ pub struct App {
     typed: Vec<String>,
     /// When the last key was typed.
     typed_at: Instant,
-    input: Entity<InputState>,
+    input: Option<Entity<InputState>>,
     /// The place in the list of channels to go to.
     picked: usize,
     note: Option<(SharedString, Instant)>,
@@ -258,6 +277,8 @@ pub struct App {
     known: HashMap<String, Info>,
     /// Whether the window has the focus.
     is_active: bool,
+    /// Whether anything shows. Recording goes on without a window.
+    has_window: bool,
     sound: Option<Sound>,
     volume: f32,
     is_muted: bool,
@@ -285,28 +306,15 @@ impl Refresh {
 }
 
 impl App {
-    /// Opens the channels and watches the first one.
-    pub fn open(setup: Setup, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Result<Self> {
-        let has_name = |name: &Option<SharedString>, known: Vec<&SharedString>| match name {
-            Some(name) => known.contains(&name).then_some(()).with_context(|| format!("no {name}")),
-            None => Ok(()),
-        };
-        has_name(&start.layout, setup.layouts.iter().map(|(name, _)| name).collect()).context("layouts")?;
-        has_name(&start.look, setup.looks.iter().map(|(name, _)| name).collect()).context("looks")?;
+    /// Opens the channels of the command line, or those of last time. Nothing shows before [`App::attach`].
+    pub fn open(setup: Setup, start: Start, cx: &mut Context<Self>) -> Result<Self> {
         cx.set_global(setup.settings.clone());
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        let input = cx.new(|cx| InputState::new(window, cx));
-        cx.subscribe_in(&input, window, Self::hear_input).detach();
+        cx.set_global(setup.looks[0].1.clone());
         let (chat, events) = Chat::open(setup.settings.is_on(&HISTORY))?;
         Self::follow_chat(events, cx);
-        Self::follow_files(setup.changes()?, window, cx);
-        Self::tidy_emotes(window, cx);
         let rules = rules(&setup.settings);
         let past = PastFolder::open(&cache_folder(), rules.floor, setup.settings.amount(&REWIND) * 60.0)?;
         let past = Arc::new(past);
-        let (desktop, clicks) = Desktop::new();
-        Self::follow_clicks(clicks, window, cx);
         let volume = setup.settings.amount(&VOLUME) as f32 / 100.0;
         let sound = Sound::open(if start.is_muted { 0.0 } else { volume });
         let now = Instant::now();
@@ -326,7 +334,7 @@ impl App {
             mode: Mode::Normal,
             typed: Vec::new(),
             typed_at: now,
-            input,
+            input: None,
             picked: 0,
             note: None,
             brief_until: Some(now + BRIEF),
@@ -342,7 +350,7 @@ impl App {
             own_emotes: Vec::new(),
             memory: start.memory,
             shows_list: true,
-            size: window.viewport_size(),
+            size: Size::default(),
             is_fullscreen: false,
             has_short_delay: false,
             past,
@@ -354,27 +362,86 @@ impl App {
             is_mouse_on_picture: false,
             mouse_on_timeline: None,
             refresh: Refresh { last: now, seconds: 1.0 / 60.0 },
-            focus,
+            focus: cx.focus_handle(),
             chat,
             emotes: HashMap::new(),
             desk: Desk::new(),
-            desktop,
+            desktop: Desktop::new(start.requests),
             alerts: Vec::new(),
             known: HashMap::new(),
-            is_active: true,
+            is_active: false,
+            has_window: false,
             sound: sound.inspect_err(|error| log::warn!("no sound: {error:#}")).ok(),
             volume,
             is_muted: start.is_muted,
             measurements: Measurements::default(),
         };
-        cx.observe_window_appearance(window, |app, window, cx| app.wear(window, cx)).detach();
-        app.wear(window, cx);
         app.open_first_channels(&start.channels, cx);
         app.use_keyring(cx);
         app.look_at_channels();
-        app.ask_for_channel(window, cx);
         Self::remember_tabs(cx);
+        cx.on_app_quit(|app, _| {
+            app.desk.finish();
+            std::future::ready(())
+        })
+        .detach();
         Ok(app)
+    }
+
+    /// Shows everything in a window, which can be the first one or one after another.
+    pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.has_window = true;
+        self.size = window.viewport_size();
+        self.since = Instant::now();
+        self.mode = Mode::Normal;
+        window.focus(&self.focus, cx);
+        let input = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe_in(&input, window, Self::hear_input).detach();
+        self.input = Some(input);
+        match self.setup.changes() {
+            Ok(changes) => Self::follow_files(changes, window, cx),
+            Err(error) => log::warn!("saved files count at the next start: {error:#}"),
+        }
+        Self::tidy_emotes(window, cx);
+        cx.observe_window_appearance(window, |app, window, cx| app.wear(window, cx)).detach();
+        let app = cx.entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            app.update(cx, |app, cx| app.detach(cx));
+            true
+        });
+        self.setup.reload();
+        self.follow_settings(window, cx);
+        self.ask_for_channel(window, cx);
+    }
+
+    /// Goes on without a window while there is something to record, or else ends the app.
+    fn detach(&mut self, cx: &mut Context<Self>) {
+        self.keep_draft(cx);
+        self.close_page(cx);
+        (self.has_window, self.is_active) = (false, false);
+        if self.desk.count() == 0 && self.setup.settings.words(&ALWAYS).is_empty() {
+            return cx.quit();
+        }
+        for tab in &mut self.tabs {
+            (tab.screen, tab.picture) = (None, None);
+        }
+        self.last = None;
+        if let Some(sound) = &self.sound {
+            sound.follow(None);
+        }
+        self.choose_warm();
+        let title = match self.desk.count() {
+            0 => "Waiting for the channels to record".to_owned(),
+            1 => "One recording goes on".to_owned(),
+            count => format!("{count} recordings go on"),
+        };
+        let text = "Start the app again to see them. The command :quit ends everything.".to_owned();
+        self.desktop.show(Alert { title, text, channel: None });
+    }
+
+    /// The line for text. It exists while there is a window.
+    fn input(&self) -> &Entity<InputState> {
+        self.input.as_ref().expect("a window")
     }
 
     /// Opens the channels that the command line names, or else those of last time.
@@ -399,7 +466,9 @@ impl App {
                     let now = &mut app.memory.now;
                     now.tabs =
                         app.tabs.iter().filter(|tab| tab.replay.is_none()).map(|tab| tab.name.to_string()).collect();
-                    now.current = app.tabs.get(app.current).map(|tab| tab.name.to_string());
+                    if let Some(tab) = app.tabs.get(app.current).filter(|tab| tab.replay.is_none()) {
+                        now.current = Some(tab.name.to_string());
+                    }
                     app.memory.save()
                 });
                 match saved {
@@ -475,7 +544,7 @@ impl App {
         others.sort_by_key(|place| std::cmp::Reverse(self.tabs[*place].visited));
         let cold: Vec<usize> = others.into_iter().skip(most).collect();
         for (place, tab) in self.tabs.iter().enumerate() {
-            tab.channel.stay_warm(!cold.contains(&place));
+            tab.channel.stay_warm(self.has_window && !cold.contains(&place));
         }
     }
 

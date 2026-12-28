@@ -74,7 +74,7 @@ impl App {
         let text = text.into();
         self.enter(Mode::Asking, window, cx);
         self.ask = Some(ask);
-        self.input.update(cx, |input, cx| {
+        self.input().clone().update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
             input.set_value(text, window, cx);
         });

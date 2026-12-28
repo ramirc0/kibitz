@@ -88,6 +88,14 @@ impl Desk {
         if self.running.is_empty() { RATE } else { rates.sum() }
     }
 
+    /// Ends all recordings, and waits until they are written.
+    pub fn finish(&mut self) {
+        let recorders: Vec<Recorder> =
+            std::mem::take(&mut self.running).into_values().map(|one| one.recorder).collect();
+        recorders.iter().for_each(Recorder::end);
+        recorders.into_iter().for_each(Recorder::wait);
+    }
+
     /// Hands a message to the recording of its channel.
     pub fn note_chat(&self, channel: &str, line: &Line) {
         if let Some(running) = self.running.get(channel) {

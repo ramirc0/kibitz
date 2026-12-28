@@ -452,7 +452,7 @@ impl App {
     }
 
     fn text(&self) -> Div {
-        div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false))
+        div().flex_1().min_w_0().child(Input::new(self.input()).appearance(false))
     }
 
     fn status(&self, look: &Look, cx: &Context<Self>) -> Div {
@@ -595,7 +595,7 @@ impl App {
 
     /// The commands that fit what was typed.
     fn command_list(&self, look: &Look, cx: &mut Context<Self>) -> Div {
-        let names = matching_commands(&self.input.read(cx).value());
+        let names = matching_commands(&self.input().read(cx).value());
         let picked = self.picked.min(names.len().saturating_sub(1));
         let first = picked.saturating_sub(MOST - 1);
         let rows = names.into_iter().enumerate().skip(first).take(MOST).map(|(place, name)| {

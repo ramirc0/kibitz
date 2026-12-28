@@ -68,7 +68,8 @@ enum Note {
 pub struct Recorder {
     progress: Arc<Mutex<Progress>>,
     notes: Sender<Note>,
-    _end: EndOnDrop,
+    end: EndOnDrop,
+    writer: thread::JoinHandle<()>,
 }
 
 impl Recorder {
@@ -88,18 +89,28 @@ impl Recorder {
                 has_ended.store(true, Ordering::Relaxed);
             }
         });
-        thread::spawn({
+        let writer = thread::spawn({
             let recording = library.record(name, RATE);
-            let (name, progress) = (name.to_owned(), progress.clone());
+            let (name, progress, ended) = (name.to_owned(), progress.clone(), end.0.clone());
             move || {
                 let writer = Writer { recording, progress: progress.clone(), notes: arriving, chat: Vec::new() };
-                if let Err(error) = writer.write(&shelf, &has_ended) {
+                if let Err(error) = writer.write(&shelf, [&has_ended, &ended]) {
                     log::error!("the recording of {name} failed: {error:#}");
                 }
                 progress.lock().unwrap_or_else(PoisonError::into_inner).state = State::Ended;
             }
         });
-        Self { progress, notes, _end: end }
+        Self { progress, notes, end, writer }
+    }
+
+    /// Lets it end soon.
+    pub fn end(&self) {
+        self.end.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Waits until everything is written, once it ends.
+    pub fn wait(self) {
+        let _ = self.writer.join();
     }
 
     /// What it has done so far.
@@ -148,12 +159,13 @@ struct Writer {
 }
 
 impl Writer {
-    fn write(mut self, shelf: &Shelf, has_ended: &AtomicBool) -> Result<()> {
+    /// Writes until one of `ends` says that nothing follows.
+    fn write(mut self, shelf: &Shelf, ends: [&AtomicBool; 2]) -> Result<()> {
         let (mut bytes, mut seconds) = (0.0, 0.0);
         let mut next = Moment(0);
         let mut chat_written = Instant::now();
         loop {
-            let is_last = has_ended.load(Ordering::Relaxed);
+            let is_last = ends.iter().any(|end| end.load(Ordering::Relaxed));
             let segment = shelf.at(next, if is_last { Duration::ZERO } else { Duration::from_millis(500) });
             if let Some(segment) = &segment {
                 let outcome = self.recording.write(&segment.bytes, segment.start.0, segment.duration)?;
