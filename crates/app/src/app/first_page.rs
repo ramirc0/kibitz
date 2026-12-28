@@ -43,7 +43,7 @@ impl App {
         let chosen = self.setup.settings.text(&KEY_SET);
         let sets = SETS.map(|(set, title, keys)| {
             let rows = keys.map(|(typed, does)| {
-                let typed = div().w(px(70.0)).flex_none().flex().justify_end().child(key(typed, theme));
+                let typed = div().w(px(84.0)).flex_none().flex().child(key(typed, theme));
                 div().flex().items_center().gap(px(12.0)).h(px(22.0)).child(typed).child(does)
             });
             let edge = if chosen == set { theme.current } else { theme.edge };
