@@ -4,14 +4,6 @@ use gpui::{Font, FontFallbacks, FontWeight, Global, Hsla, Pixels, Rgba, px};
 
 use crate::file::{File, Mistake, number};
 
-/// The looks that ship with the app. None of them is a default.
-pub const LOOKS: [(&str, &str); 4] = [
-    ("quiet", include_str!("../looks/quiet.kdl")),
-    ("terminal", include_str!("../looks/terminal.kdl")),
-    ("roomy", include_str!("../looks/roomy.kdl")),
-    ("paper", include_str!("../looks/paper.kdl")),
-];
-
 /// The fonts, sizes and colors of the app.
 #[derive(Clone, Debug)]
 pub struct Look {
@@ -148,6 +140,13 @@ fn contrast(one: f32, other: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LOOKS: [(&str, &str); 4] = [
+        ("quiet", include_str!("../files/looks/quiet.kdl")),
+        ("terminal", include_str!("../files/looks/terminal.kdl")),
+        ("roomy", include_str!("../files/looks/roomy.kdl")),
+        ("paper", include_str!("../files/looks/paper.kdl")),
+    ];
 
     fn look(text: &str) -> Result<Look, Mistake> {
         Look::read(text, &FontFallbacks::from_fonts(Vec::new()))

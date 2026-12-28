@@ -5,6 +5,9 @@ mod channel;
 mod chat;
 mod decoder;
 mod file;
+mod info;
+mod keys;
+mod layout;
 mod live;
 mod look;
 mod measure;
@@ -16,18 +19,20 @@ mod recording;
 mod room;
 mod script;
 mod segment;
+mod setup;
+mod sound;
 mod source;
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::Parser;
-use gpui::{AnyWindowHandle, AppContext, AsyncApp, Keystroke, WindowHandle, WindowOptions};
+use gpui::{AnyWindowHandle, AppContext, AsyncApp, Keystroke, Modifiers, SharedString, WindowHandle, WindowOptions};
 
-use app::App;
-use look::{LOOKS, Look};
+use app::{App, Start};
 use room::Images;
+use setup::Setup;
 
 /// A Twitch client that changes channels as fast as an editor changes buffers.
 #[derive(Parser)]
@@ -35,9 +40,24 @@ struct Arguments {
     /// Channels to open, or recordings as `WARM:FULL`.
     #[arg(required = true)]
     channels: Vec<String>,
-    /// Show all channels at once.
+    /// The layout. Without one, a page asks.
     #[arg(long)]
-    wall: bool,
+    layout: Option<SharedString>,
+    /// The look. Without one, F8 goes through them.
+    #[arg(long)]
+    look: Option<SharedString>,
+    /// The folder with the layouts, looks and keys. They count as soon as they are saved.
+    #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/files"))]
+    files: PathBuf,
+    /// Words that mark a message as a mention.
+    #[arg(long, value_delimiter = ',')]
+    highlight: Vec<String>,
+    /// Start without sound.
+    #[arg(long)]
+    mute: bool,
+    /// Type these keys after eight seconds, such as `g t Escape i`, one every 300 ms.
+    #[arg(long)]
+    keys: Option<String>,
     /// Stop after this many seconds and print the measurements.
     #[arg(long)]
     seconds: Option<f64>,
@@ -53,22 +73,18 @@ struct Arguments {
     /// After that time, open these channels too, one each minute.
     #[arg(long, value_delimiter = ',')]
     more: Vec<String>,
-    /// How the app looks: quiet, terminal, roomy or paper.
-    #[arg(long, default_value = "quiet")]
-    look: String,
 }
 
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,app=info")).init();
     ffmpeg_next::init()?;
     let arguments = Arguments::parse();
-    let (_, look) = LOOKS.iter().find(|(name, _)| *name == arguments.look).context("no such look")?;
-    let look = Look::read(look, &script::fallback_fonts())?;
+    let setup = Setup::open(&arguments.files, script::fallback_fonts())?;
     gpui_platform::application().run(move |cx| {
-        cx.set_global(look);
+        gpui_component::init(cx);
         cx.set_global(Images::default());
         cx.spawn(async move |cx| {
-            if let Err(error) = run(arguments, cx).await {
+            if let Err(error) = run(arguments, setup, cx).await {
                 log::error!("{error:#}");
                 cx.update(|cx| cx.quit());
             }
@@ -79,19 +95,26 @@ fn main() -> Result<()> {
 }
 
 /// Opens the window. Ends with it, or with the measurement if one was asked for.
-async fn run(arguments: Arguments, cx: &mut AsyncApp) -> Result<()> {
+async fn run(arguments: Arguments, setup: Setup, cx: &mut AsyncApp) -> Result<()> {
     // Video goes on at full rate while another window has the focus.
     let options = WindowOptions { inactive_frame_interval: None, ..WindowOptions::default() };
-    let (names, wall, folder) = (arguments.channels.clone(), arguments.wall, arguments.recordings.clone());
+    let start = Start {
+        channels: arguments.channels.clone(),
+        layout: arguments.layout.clone(),
+        look: arguments.look.clone(),
+        highlights: arguments.highlight.clone(),
+        recordings: arguments.recordings.clone(),
+        is_muted: arguments.mute,
+    };
     let window = cx.update(|cx| {
         cx.open_window(options, move |window, cx| {
-            let app = cx.new(|cx| App::open(&names, wall, folder, window, cx).expect("chat and the folder can open"));
+            let app = cx.new(|cx| App::open(setup, start, window, cx).expect("the app can start"));
             App::follow_the_display(app.clone(), window);
             app
         })
     });
     let window = window.await?;
-    if arguments.seconds.is_some() || arguments.hops > 0 {
+    if arguments.seconds.is_some() || arguments.hops > 0 || arguments.keys.is_some() {
         measure(window, &arguments, cx).await?;
         cx.update(|cx| cx.quit());
     }
@@ -104,8 +127,17 @@ async fn measure(window: WindowHandle<App>, arguments: &Arguments, cx: &mut Asyn
     let pause = |seconds| executor.timer(Duration::from_secs_f64(seconds));
     // Every channel needs its first segments.
     pause(8.0).await;
-    window.update(cx, |app, _, _| arguments.record.iter().for_each(|name| app.record(name)))?;
-    let next = Keystroke::parse("l")?;
+    window.update(cx, |app, _, _| {
+        for name in &arguments.record {
+            app.record(name);
+        }
+    })?;
+    for key in arguments.keys.iter().flat_map(|keys| keys.split(' ')) {
+        let key = keystroke(key);
+        AnyWindowHandle::from(window).update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))?;
+        pause(0.3).await;
+    }
+    let next = keystroke("L");
     // A typed handle would hold on to the app while the key reaches it.
     let keyboard = AnyWindowHandle::from(window);
     for hop in 0..arguments.hops {
@@ -114,7 +146,7 @@ async fn measure(window: WindowHandle<App>, arguments: &Arguments, cx: &mut Asyn
         pause(1.9 + f64::from(hop % 7) * 0.13).await;
     }
     pause(arguments.seconds.unwrap_or(0.0)).await;
-    let mut print = |cx: &mut AsyncApp| {
+    let print = |cx: &mut AsyncApp| {
         window.update(cx, |app, window, cx| {
             app.collect(window, cx);
             app.measurements.print();
@@ -128,4 +160,13 @@ async fn measure(window: WindowHandle<App>, arguments: &Arguments, cx: &mut Asyn
         print(cx)?;
     }
     Ok(())
+}
+
+/// The key press behind a name such as `G`, `Ctrl-d` or `Space`.
+fn keystroke(name: &str) -> Keystroke {
+    let (control, name) = name.strip_prefix("Ctrl-").map_or((false, name), |name| (true, name));
+    let is_letter = name.chars().count() == 1;
+    let shift = is_letter && name.chars().any(char::is_uppercase);
+    let key_char = (is_letter && !control).then(|| name.to_owned());
+    Keystroke { modifiers: Modifiers { control, shift, ..Modifiers::default() }, key: name.to_lowercase(), key_char }
 }

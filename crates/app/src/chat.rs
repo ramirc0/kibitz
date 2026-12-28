@@ -1,7 +1,7 @@
 //! The chat of all open channels, read without an account.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -12,6 +12,11 @@ use tokio::runtime::Runtime;
 use twitch::chat::{ChatClient, ChatEvent};
 use twitch::emotes::{self, Emote};
 use twitch::irc::{ChatMessage, MessageKind, TwitchEmoteRange};
+
+use crate::info::{Info, about};
+
+/// Time between two questions about what is on.
+const INFO_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Part of a message.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,7 +35,10 @@ pub enum Piece {
 }
 
 /// A message as chat shows it.
+#[derive(Clone)]
 pub struct Line {
+    /// The channel, where messages of several channels show together.
+    pub origin: Option<SharedString>,
     /// What Twitch calls this message.
     pub id: String,
     /// The number of the account that wrote it.
@@ -59,6 +67,8 @@ pub enum Event {
     Removed(String, String),
     /// A moderator removed everything that the account with this number wrote in a channel, or all messages.
     Cleared(String, Option<String>),
+    /// What a channel says about its stream.
+    Info(String, Info),
     /// An emote has arrived.
     Emote(SharedString, Arc<Image>),
 }
@@ -66,33 +76,70 @@ pub enum Event {
 /// Emotes by the word that stands for them.
 type Emotes = HashMap<String, Emote>;
 
-/// The connection to Twitch's chat.
+/// The connection to Twitch's chat, and to what Twitch says about channels.
 pub struct Chat {
     client: ChatClient,
+    channels: Arc<Mutex<Vec<String>>>,
+    http: reqwest::Client,
+    sender: UnboundedSender<Event>,
     /// Runs the connection. It ends with this struct.
-    _runtime: Runtime,
+    runtime: Runtime,
 }
 
 impl Chat {
-    /// Connects without an account and joins these channels.
-    pub fn open(channels: &[String]) -> Result<(Self, UnboundedReceiver<Event>)> {
+    /// Connects without an account.
+    pub fn open() -> Result<(Self, UnboundedReceiver<Event>)> {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let (client, arriving) = ChatClient::start(runtime.handle(), None);
-        for channel in channels {
-            client.join(channel);
-        }
         let (sender, receiver) = mpsc::unbounded();
         let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
         runtime.spawn(
-            Reader { http, sender, everywhere: Emotes::new(), here: HashMap::new(), asked: HashSet::new() }
-                .run(arriving),
+            Reader {
+                http: http.clone(),
+                sender: sender.clone(),
+                everywhere: Emotes::new(),
+                here: HashMap::new(),
+                asked: HashSet::new(),
+            }
+            .run(arriving),
         );
-        Ok((Self { client, _runtime: runtime }, receiver))
+        let channels = Arc::new(Mutex::new(Vec::new()));
+        runtime.spawn(ask_again(http.clone(), channels.clone(), sender.clone()));
+        Ok((Self { client, channels, http, sender, runtime }, receiver))
     }
 
     /// Joins one more channel.
     pub fn join(&self, channel: &str) {
         self.client.join(channel);
+        self.channels.lock().unwrap_or_else(PoisonError::into_inner).push(channel.to_owned());
+        let (http, channel, sender) = (self.http.clone(), channel.to_owned(), self.sender.clone());
+        self.runtime.spawn(async move { ask(&http, &[channel], &sender).await });
+    }
+
+    /// Leaves a channel.
+    pub fn leave(&self, channel: &str) {
+        self.client.part(channel);
+        self.channels.lock().unwrap_or_else(PoisonError::into_inner).retain(|joined| joined != channel);
+    }
+}
+
+/// Asks again and again what is on.
+async fn ask_again(http: reqwest::Client, channels: Arc<Mutex<Vec<String>>>, sender: UnboundedSender<Event>) {
+    while !sender.is_closed() {
+        tokio::time::sleep(INFO_INTERVAL).await;
+        let channels = channels.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        ask(&http, &channels, &sender).await;
+    }
+}
+
+async fn ask(http: &reqwest::Client, channels: &[String], sender: &UnboundedSender<Event>) {
+    match about(http, channels).await {
+        Ok(found) => {
+            for (channel, info) in found {
+                let _ = sender.unbounded_send(Event::Info(channel, info));
+            }
+        }
+        Err(error) => log::info!("what is on: {error:#}"),
     }
 }
 
@@ -142,6 +189,7 @@ impl Reader {
         let here = self.here.get(&message.channel);
         let known = |word: &str| here.and_then(|here| here.get(word)).or_else(|| self.everywhere.get(word));
         Line {
+            origin: None,
             id: message.id.clone(),
             chatter: message.user_id.clone(),
             name: message.display_name.clone().into(),

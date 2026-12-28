@@ -7,17 +7,17 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
-use crate::moment::Clock;
+use crate::moment::{Clock, Moment};
 use crate::picture::Picture;
 use crate::playback::{Playback, Punctuality};
-use crate::segment::Shelf;
+use crate::segment::{Segment, Shelf};
 use crate::source::{Quality, Source};
 
 /// Seconds between the newest segment and the picture. Segments arrive every two seconds.
 const DELAY: f64 = 4.0;
 
 /// Seconds of a stream that stay in memory.
-const KEPT: f64 = 20.0;
+const KEPT: f64 = 120.0;
 
 /// Seconds of the first segment in full quality that must still be ahead, so that the second one arrives in time.
 const HEAD_START: f64 = 0.75;
@@ -88,7 +88,14 @@ pub struct Screen {
     playback: Playback,
     /// The playback in full quality, until its first picture is due.
     sharper: Option<Playback>,
-    full: Option<EndOnDrop>,
+    full: Option<Full>,
+    is_sharp: bool,
+}
+
+/// The best quality of a stream, which loads while somebody watches.
+struct Full {
+    shelf: Arc<Shelf>,
+    _end: EndOnDrop,
 }
 
 impl Screen {
@@ -96,7 +103,7 @@ impl Screen {
     pub fn open(stream: Arc<Stream>) -> Option<Self> {
         let clock = Arc::new(stream.warm.clock(DELAY)?);
         let playback = Playback::start(stream.warm.clone(), clock.clone());
-        Some(Self { stream, clock, playback, sharper: None, full: None })
+        Some(Self { stream, clock, playback, sharper: None, full: None, is_sharp: false })
     }
 
     /// Starts to download the best quality. It takes over by itself.
@@ -109,7 +116,7 @@ impl Screen {
         let from = self.clock.due(Instant::now()) + HEAD_START;
         let (stream, ended) = (self.stream.clone(), end.0.clone());
         self.sharper = Some(Playback::start(shelf.clone(), self.clock.clone()));
-        self.full = Some(end);
+        self.full = Some(Full { shelf: shelf.clone(), _end: end });
         thread::spawn(move || {
             if let Err(error) = stream.source.follow(Quality::Full, &shelf, Some(from), &ended) {
                 log::warn!("full quality ended: {error:#}");
@@ -127,13 +134,91 @@ impl Screen {
         // Both qualities run on one clock. What is due in full quality is the picture that would have come next.
         if let Some(sharper) = self.sharper.take_if(|sharper| sharper.is_due(now)) {
             self.playback = sharper;
+            self.is_sharp = true;
         }
         self.playback.picture(now, refresh)
     }
 
+    /// Goes back by `seconds`, or ahead if they are negative, as far as memory reaches.
+    pub fn go_back(&mut self, seconds: f64) {
+        self.go_to(self.clock.due(Instant::now()) + -seconds);
+    }
+
+    /// Goes to a moment, or to the closest one in memory.
+    pub fn go_to(&mut self, moment: Moment) {
+        let now = Instant::now();
+        let (Some(live), Some(oldest)) = (self.stream.warm.clock(DELAY), self.stream.warm.oldest()) else { return };
+        let moment = moment.min(live.due(now)).max(oldest);
+        self.clock.shift(moment - self.clock.due(now));
+        let full = self.full.as_ref().map(|full| &full.shelf);
+        let sharp = full.filter(|shelf| shelf.holds(moment));
+        self.playback = Playback::start(sharp.unwrap_or(&self.stream.warm).clone(), self.clock.clone());
+        self.is_sharp = sharp.is_some();
+        // Full quality comes back where its part in memory begins.
+        self.sharper = full.filter(|_| sharp.is_none()).map(|shelf| Playback::start(shelf.clone(), self.clock.clone()));
+    }
+
+    /// Goes to the oldest moment in memory.
+    pub fn go_to_oldest(&mut self) {
+        self.go_to(Moment(0));
+    }
+
+    /// Goes back to what is live.
+    pub fn go_live(&mut self) {
+        self.go_to(Moment(i64::MAX / 2));
+    }
+
+    /// Stops at this picture, or goes on.
+    pub fn pause_or_go_on(&mut self) {
+        self.clock.pause_or_go_on(Instant::now());
+    }
+
+    /// Whether the picture stands still because the viewer wanted it.
+    pub fn is_paused(&self) -> bool {
+        self.clock.is_paused()
+    }
+
+    /// Seconds behind the newest picture that could show.
+    pub fn behind(&self) -> f64 {
+        let now = Instant::now();
+        self.stream.warm.clock(DELAY).map_or(0.0, |live| live.due(now) - self.clock.due(now))
+    }
+
+    /// The moment that shows.
+    pub fn moment(&self) -> Moment {
+        self.clock.due(Instant::now())
+    }
+
+    /// The clock it runs on, and the segments with its sound.
+    pub fn sound(&self) -> (Arc<Shelf>, Arc<Clock>) {
+        (self.stream.warm.clone(), self.clock.clone())
+    }
+
+    /// The last `seconds` before the moment that shows, in the best quality that is in memory.
+    pub fn last_segments(&self, seconds: f64) -> Vec<Arc<Segment>> {
+        let (end, start) = (self.moment(), self.moment() + -seconds);
+        let full = self.full.as_ref().map(|full| &full.shelf).filter(|shelf| shelf.holds(start));
+        let mut segments = full.unwrap_or(&self.stream.warm).since(start);
+        segments.retain(|segment| segment.start < end);
+        segments
+    }
+
+    /// The format, size and bitrate of what shows, with a name for each.
+    pub fn facts(&self) -> Vec<(String, String)> {
+        let shelf = self.full.as_ref().filter(|_| self.is_sharp).map_or(&self.stream.warm, |full| &full.shelf);
+        let Some(segment) = shelf.at(self.moment(), Duration::ZERO) else { return Vec::new() };
+        let bits = segment.bytes.len() as f64 * 8.0;
+        let rate = segment.video.packets.len() as f64 / segment.duration;
+        vec![
+            ("Format".to_owned(), segment.video.description()),
+            ("Pictures".to_owned(), format!("{rate:.0} per second")),
+            ("Bitrate".to_owned(), format!("{:.1} Mbps", bits / segment.duration / 1e6)),
+        ]
+    }
+
     /// Whether the picture has the best quality.
     pub fn is_sharp(&self) -> bool {
-        self.full.is_some() && self.sharper.is_none()
+        self.is_sharp
     }
 
     /// How punctual the pictures were so far.

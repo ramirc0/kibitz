@@ -1,0 +1,565 @@
+//! Draws the panes of a layout.
+
+use gpui::{
+    AnyElement, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Render, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div, px,
+    relative,
+};
+use gpui_component::input::Input;
+
+use super::{App, Mode};
+use crate::info::{duration, short};
+use crate::layout::{Chatters, Length, Pane, Place, Side};
+use crate::look::Look;
+use crate::picture::Picture;
+
+/// Width divided by height of most streams.
+const ASPECT: f32 = 16.0 / 9.0;
+
+/// How the panes around a pane are arranged.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Around {
+    Row,
+    Column,
+    Layers,
+}
+
+/// Draws a picture, or nothing while there is none.
+fn screen(picture: Option<Picture>) -> gpui::Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<Pixels>, _, window, _| {
+            if let Some(picture) = picture {
+                picture.paint(bounds, window);
+            }
+        },
+    )
+}
+
+/// Gives a pane its room.
+fn sized(pane: Div, place: &Place, around: Around, is_first: bool) -> Div {
+    let width = |pane: Div| match place.width {
+        Some(Length::Pixels(width)) => pane.w(px(width)).flex_none(),
+        Some(Length::Share(share)) => pane.w(relative(share)).flex_none(),
+        None if around == Around::Row => pane.flex_1().min_w_0(),
+        None => pane.w_full(),
+    };
+    let height = |pane: Div| match place.height {
+        Some(Length::Pixels(height)) => pane.h(px(height)).flex_none(),
+        Some(Length::Share(share)) => pane.h(relative(share)).flex_none(),
+        None if around == Around::Column => pane.flex_1(),
+        None => pane.h_full(),
+    };
+    match around {
+        Around::Layers if is_first => pane.absolute().inset_0(),
+        Around::Layers => {
+            let pane = pane.absolute();
+            match place.side {
+                Side::Left => width(pane).left_0().top_0().bottom_0(),
+                Side::Right => width(pane).right_0().top_0().bottom_0(),
+                Side::Bottom => pane.left_0().right_0().bottom_0(),
+            }
+        }
+        Around::Row | Around::Column => height(width(pane)),
+    }
+}
+
+/// How many cells the pictures around the large one need along each side. The large one covers all but one.
+fn cells(others: usize) -> usize {
+    (others + 1).div_ceil(2).max(2)
+}
+
+impl App {
+    /// Whether the layout shows one chat for all channels.
+    pub(super) fn shares_chat(&self) -> bool {
+        fn contains(places: &[Place]) -> bool {
+            places.iter().any(|place| match &place.pane {
+                Pane::Row(inner) | Pane::Column(inner) | Pane::Layers(inner) => contains(inner),
+                pane => *pane == Pane::Chat(Chatters::All),
+            })
+        }
+        self.layout().is_some_and(|layout| contains(layout.panes(self.is_tall)))
+    }
+
+    fn panes(&self, places: &[Place], around: Around, is_over: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let is_busy = self.brief_until.is_some() || self.mode == Mode::Picking;
+        let has_news = is_busy || self.mode != Mode::Normal || !self.typed.is_empty() || self.note.is_some();
+        let mut panes = Vec::new();
+        for (index, place) in places.iter().enumerate() {
+            let shows = match place.pane {
+                Pane::Status => has_news || !self.setup.mistakes.is_empty(),
+                _ => is_busy,
+            };
+            let is_chat = matches!(place.pane, Pane::Chat(_) | Pane::Mentions);
+            if (place.is_brief && !shows) || (is_chat && !self.shows_chat) {
+                continue;
+            }
+            let is_first = index == 0;
+            let is_over = is_over || (around == Around::Layers && !is_first);
+            panes.push(self.pane(place, around, is_first, is_over, cx));
+        }
+        panes
+    }
+
+    fn pane(&self, place: &Place, around: Around, is_first: bool, is_over: bool, cx: &mut Context<Self>) -> AnyElement {
+        let look = cx.global::<Look>().clone();
+        let area = sized(div(), place, around, is_first).overflow_hidden();
+        let (behind, text) = if is_over { (look.over, look.over_text) } else { (look.panel, look.text) };
+        let panel = |area: Div| area.bg(behind).text_color(text);
+        match &place.pane {
+            Pane::Row(inner) => {
+                area.flex().gap_px().min_h_0().children(self.panes(inner, Around::Row, is_over, cx)).into_any_element()
+            }
+            Pane::Column(inner) => {
+                let inner = self.panes(inner, Around::Column, is_over, cx);
+                area.flex().flex_col().gap_px().min_h_0().children(inner).into_any_element()
+            }
+            Pane::Layers(inner) => {
+                area.min_h_0().relative().children(self.panes(inner, Around::Layers, is_over, cx)).into_any_element()
+            }
+            Pane::Picture => self.picture(place, around, is_first, &look).into_any_element(),
+            Pane::Wall => area.min_h_0().child(self.wall(&look, cx)).into_any_element(),
+            Pane::Tabs => {
+                panel(area.flex_none().h(look.bar_height)).bg(look.bar).child(self.tabs(&look, cx)).into_any_element()
+            }
+            Pane::Channels => panel(area).child(self.channels(&look, cx)).into_any_element(),
+            Pane::Stills => panel(area.min_h(px(96.0))).child(self.stills(&look, cx)).into_any_element(),
+            Pane::Caption => panel(area.min_h(px(40.0))).child(self.caption(&look, is_over)).into_any_element(),
+            Pane::Names => {
+                let names = div().size_full().flex().flex_col().child(self.caption(&look, is_over));
+                panel(area).child(names.child(self.channels(&look, cx))).into_any_element()
+            }
+            Pane::Chat(chatters) => {
+                panel(area.min_h(px(120.0))).child(self.chat(*chatters, &look, is_over, cx)).into_any_element()
+            }
+            Pane::Mentions => {
+                let room = self.mentions.clone().cached(StyleRefinement::default().size_full());
+                let title = self.title("Mentions".into(), &look);
+                let body = div().flex_1().min_h_0().child(room);
+                panel(area.min_h(px(80.0)))
+                    .child(div().size_full().flex().flex_col().child(title).child(body))
+                    .into_any_element()
+            }
+            Pane::Status => {
+                panel(area.flex_none().h(look.status_height)).child(self.status(&look, cx)).into_any_element()
+            }
+        }
+    }
+
+    fn picture(&self, place: &Place, around: Around, is_first: bool, look: &Look) -> Div {
+        let area = match around {
+            // It is as high as its width asks for, and gives way when that is too much.
+            Around::Column if place.height.is_none() => div().w_full().aspect_ratio(ASPECT).flex_shrink_1().min_h_0(),
+            _ => sized(div(), place, around, is_first),
+        };
+        let area = area.relative().overflow_hidden().bg(look.void);
+        let area = area.child(screen(self.last.clone()).size_full());
+        if self.shows_stats { area.child(self.stats(look)) } else { area }
+    }
+
+    /// One picture with its name. A click goes to its channel.
+    fn small_picture(&self, index: usize, look: &Look, cx: &mut Context<Self>) -> Stateful<Div> {
+        let tab = &self.tabs[index];
+        let mut label = div()
+            .absolute()
+            .left_1()
+            .bottom_1()
+            .px_1()
+            .bg(look.over)
+            .text_color(look.over_text)
+            .child(tab.name.clone());
+        if tab.mentions > 0 {
+            label = label.text_color(look.alert);
+        }
+        div()
+            .id(("picture", index))
+            .relative()
+            .overflow_hidden()
+            .bg(look.void)
+            .child(screen(tab.picture.clone()).size_full())
+            .child(label)
+            .on_click(cx.listener(move |app, _, window, cx| app.hop_to(index, window, cx)))
+    }
+
+    fn wall(&self, look: &Look, cx: &mut Context<Self>) -> Div {
+        let watched = self.watched();
+        let others: Vec<usize> = (0..self.tabs.len()).filter(|index| *index != watched).collect();
+        let area = div().relative().size_full().bg(look.void);
+        if others.is_empty() {
+            return area.child(screen(self.last.clone()).size_full());
+        }
+        let count = cells(others.len());
+        let cell = relative(1.0 / count as f32);
+        let at = |place: usize| relative(place as f32 / count as f32);
+        let mut large = div().absolute().left_0().top_0().w(at(count - 1)).h(at(count - 1)).p_px();
+        large = large.child(screen(self.last.clone()).size_full());
+        if self.shows_stats {
+            large = large.child(self.stats(look));
+        }
+        let small = others.into_iter().enumerate().map(|(place, index)| {
+            // First down the right side, then along the bottom from the left.
+            let (column, row) = if place < count { (count - 1, place) } else { (place - count, count - 1) };
+            let picture = self.small_picture(index, look, cx).size_full();
+            div().absolute().left(at(column)).top(at(row)).w(cell).h(cell).p_px().child(picture)
+        });
+        area.child(large).children(small.collect::<Vec<_>>())
+    }
+
+    fn stills(&self, look: &Look, cx: &mut Context<Self>) -> Div {
+        let mut row = div().size_full().p_1().gap_1().flex().justify_center().overflow_hidden();
+        for index in 0..self.tabs.len() {
+            let edge = if index == self.current { look.current } else { look.panel };
+            let picture = self.small_picture(index, look, cx);
+            row = row
+                .child(picture.h_full().aspect_ratio(ASPECT).flex_shrink_1().min_w_0().border_2().border_color(edge));
+        }
+        row
+    }
+
+    fn tabs(&self, look: &Look, cx: &mut Context<Self>) -> Div {
+        let mut row = div().h_full().flex().items_center().text_size(look.size).font(look.name_font.clone());
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let is_current = index == self.current;
+            let mut name = div()
+                .id(("tab", index))
+                .h_full()
+                .px(look.padding)
+                .gap_1()
+                .flex()
+                .items_center()
+                .text_color(if is_current { look.text } else { look.dim })
+                .child(tab.name.clone())
+                .on_click(cx.listener(move |app, _, window, cx| app.hop_to(index, window, cx)));
+            if is_current {
+                name = name.bg(look.picked).border_b_2().border_color(look.current);
+            }
+            row = row.child(name.children(self.marks(index, look)));
+        }
+        row
+    }
+
+    /// Signs behind a name: mentions, a recording, and a pinned picture.
+    fn marks(&self, index: usize, look: &Look) -> Vec<Div> {
+        let tab = &self.tabs[index];
+        let mut marks = Vec::new();
+        if tab.mentions > 0 {
+            marks.push(div().text_color(look.alert).child(format!("{}", tab.mentions)));
+        }
+        if tab.recording.is_some() {
+            marks.push(div().text_color(look.recording).child("REC"));
+        }
+        if self.pinned.as_ref() == Some(&tab.name) {
+            marks.push(div().text_color(look.dim).child("pinned"));
+        }
+        marks
+    }
+
+    fn channels(&self, look: &Look, cx: &mut Context<Self>) -> Div {
+        let mut list = div().size_full().flex().flex_col().py_1().text_size(look.size).line_height(look.line_height);
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let viewers = tab.info.as_ref().filter(|info| info.since.is_some()).map(|info| short(info.viewers));
+            let about = tab
+                .info
+                .as_ref()
+                .map(|info| if info.since.is_some() { info.category.clone() } else { "offline".into() });
+            let name = div()
+                .flex()
+                .gap_1()
+                .font(look.name_font.clone())
+                .child(div().flex_1().min_w_0().truncate().child(tab.name.clone()))
+                .children(self.marks(index, look))
+                .children(viewers.map(|viewers| div().text_color(look.dim).font(look.font.clone()).child(viewers)));
+            let mut row = div()
+                .id(("channel", index))
+                .w_full()
+                .px(look.padding)
+                .py(look.gap)
+                .border_l_2()
+                .border_color(gpui::transparent_black())
+                .child(name)
+                .child(div().truncate().text_color(look.dim).children(about))
+                .on_click(cx.listener(move |app, _, window, cx| app.hop_to(index, window, cx)));
+            if index == self.current {
+                row = row.bg(look.picked).border_color(look.current);
+            }
+            list = list.child(row);
+        }
+        list
+    }
+
+    fn caption(&self, look: &Look, is_over: bool) -> Div {
+        let caption = div().px(look.padding).py_1().text_size(look.size).line_height(look.line_height);
+        let Some(tab) = self.tabs.get(self.watched()) else { return caption };
+        let dim = if is_over { look.over_dim } else { look.dim };
+        let Some(info) = &tab.info else { return caption.child(tab.name.clone()) };
+        let Some(since) = info.since else { return caption.child(format!("{} is offline", info.name)) };
+        let time = (chrono::Utc::now() - since).num_seconds() as f64;
+        let facts = format!("{}  {}  {} viewers  {}", info.name, info.category, short(info.viewers), duration(time));
+        caption
+            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(info.title.clone()))
+            .child(div().truncate().text_color(dim).child(facts))
+    }
+
+    fn title(&self, title: SharedString, look: &Look) -> Div {
+        div()
+            .flex_none()
+            .px(look.padding)
+            .py_1()
+            .text_size(look.size)
+            .font(look.name_font.clone())
+            .border_b_1()
+            .border_color(look.line)
+            .child(title)
+    }
+
+    fn chat(&self, chatters: Chatters, look: &Look, is_over: bool, cx: &mut Context<Self>) -> Div {
+        let area = div().size_full().flex().flex_col();
+        let previous = || self.tabs.iter().find(|tab| Some(&tab.name) == self.previous.as_ref());
+        let (title, room) = match chatters {
+            Chatters::Current => (None, self.tabs.get(self.current).map(|tab| tab.room.clone())),
+            Chatters::Last => match previous() {
+                Some(tab) => (Some(tab.name.clone()), Some(tab.room.clone())),
+                None => (Some("The last channel shows here".into()), None),
+            },
+            Chatters::All => (Some("All chats".into()), Some(self.everyone.clone())),
+        };
+        let Some(room) = room else { return area.children(title.map(|title| self.title(title, look))) };
+        room.update(cx, |room, cx| room.lie_over(is_over, cx));
+        let newer = room.read(cx).newer();
+        let messages = room.cached(StyleRefinement::default().size_full());
+        let area =
+            area.children(title.map(|title| self.title(title, look))).child(div().flex_1().min_h_0().child(messages));
+        if chatters == Chatters::Last {
+            return area;
+        }
+        let newer = (newer > 0)
+            .then(|| div().px(look.padding).py_1().text_color(look.alert).child(format!("{newer} newer  G")));
+        area.children(newer).child(self.line_for_text(look, cx))
+    }
+
+    /// The line below chat, in which the viewer writes.
+    fn line_for_text(&self, look: &Look, cx: &mut Context<Self>) -> Div {
+        let line = div()
+            .flex_none()
+            .px(look.padding)
+            .py_1()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(look.size)
+            .border_t_1()
+            .border_color(look.line);
+        match self.mode {
+            Mode::Writing => line.child(self.text()),
+            Mode::Searching => {
+                let (place, count) = self.room().map_or((0, 0), |room| room.read(cx).matching());
+                line.child("/")
+                    .child(self.text())
+                    .child(div().text_color(look.dim).child(format!("{place} of {count}")))
+            }
+            Mode::Normal | Mode::Picking => {
+                let draft = self.tabs.get(self.current).map(|tab| tab.draft.clone()).filter(|draft| !draft.is_empty());
+                let text = draft.unwrap_or_else(|| "i to write".into());
+                line.text_color(look.faint).child(div().truncate().child(text)).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|app, _, window, cx| app.enter(Mode::Writing, window, cx)),
+                )
+            }
+        }
+    }
+
+    fn text(&self) -> Div {
+        div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false))
+    }
+
+    fn status(&self, look: &Look, cx: &Context<Self>) -> Div {
+        let part = |text: SharedString| div().flex_none().child(text);
+        let mode = match self.mode {
+            Mode::Normal => "NORMAL",
+            Mode::Writing => "WRITING",
+            Mode::Searching => "SEARCH",
+            Mode::Picking => "CHANNEL",
+        };
+        let mut line = div()
+            .size_full()
+            .px(look.padding)
+            .flex()
+            .items_center()
+            .gap_3()
+            .text_size(look.size)
+            .overflow_hidden()
+            .child(part(mode.into()).font(look.name_font.clone()));
+        if let Some(tab) = self.tabs.get(self.watched()) {
+            line = line.child(part(tab.name.clone()));
+            if let Some(screen) = &tab.screen {
+                let behind = screen.behind();
+                let place = match (screen.is_paused(), behind > 1.0) {
+                    (true, _) => format!("paused, {} behind live", duration(behind)),
+                    (false, true) => format!("{} behind live", duration(behind)),
+                    (false, false) => "live".to_owned(),
+                };
+                let quality = if screen.is_sharp() { "full" } else { "360p" };
+                line = line
+                    .child(part(quality.into()).text_color(look.dim))
+                    .child(part(place.into()).text_color(look.dim));
+            }
+        }
+        let recordings = self.tabs.iter().filter(|tab| tab.recording.is_some()).count();
+        if recordings > 0 {
+            line = line.child(part(format!("REC {recordings}").into()).text_color(look.recording));
+        }
+        if self.is_muted {
+            line = line.child(part("muted".into()).text_color(look.dim));
+        }
+        let (place, count) = self.room().map_or((0, 0), |room| room.read(cx).matching());
+        if count > 0 && self.mode == Mode::Normal {
+            line = line.child(part(format!("match {place} of {count}").into()).text_color(look.dim));
+        }
+        if let Some(mistake) = self.setup.mistakes.first() {
+            line = line.child(div().min_w_0().truncate().text_color(look.alert).child(mistake.clone()));
+        } else if let Some((note, _)) = &self.note {
+            line = line.child(div().min_w_0().truncate().child(note.clone()));
+        }
+        line.child(div().flex_1()).child(part(self.typed.join("").into()))
+    }
+
+    /// What a player for nerds says about itself.
+    fn stats(&self, look: &Look) -> Div {
+        let mut lines = Vec::new();
+        if let Some(tab) = self.tabs.get(self.watched())
+            && let Some(screen) = &tab.screen
+        {
+            let punctuality = screen.punctuality();
+            lines.extend(screen.facts());
+            lines.push(("Late pictures".to_owned(), format!("{} of {}", punctuality.late, punctuality.due)));
+            lines.push(("Behind live".to_owned(), format!("{:.1} s", screen.behind())));
+        }
+        lines.push(("Refresh".to_owned(), format!("{:.1} Hz", 1.0 / self.refresh.seconds)));
+        if let Some(hop) = self.measurements.hops.last().and_then(|hop| hop.picture) {
+            lines.push(("Last change".to_owned(), format!("{hop:.0} ms")));
+        }
+        let rows = lines.into_iter().map(|(name, value)| {
+            div().flex().gap_2().child(div().w(px(120.0)).text_color(look.over_dim).child(name)).child(value)
+        });
+        div()
+            .absolute()
+            .left_2()
+            .top_2()
+            .p_2()
+            .bg(look.over)
+            .text_color(look.over_text)
+            .text_size(look.size)
+            .children(rows)
+    }
+
+    /// A page over everything, in the middle.
+    fn page(&self, look: &Look) -> Div {
+        div()
+            .max_h_full()
+            .p_4()
+            .gap_1()
+            .flex()
+            .flex_col()
+            .bg(look.panel)
+            .border_1()
+            .border_color(look.line)
+            .text_size(look.size)
+            .text_color(look.text)
+    }
+
+    fn picker(&self, look: &Look, cx: &mut Context<Self>) -> Div {
+        let names = self.matching_channels(cx);
+        let picked = self.picked.min(names.len().saturating_sub(1));
+        let rows = names.into_iter().enumerate().map(|(place, name)| {
+            let is_open = self.tabs.iter().any(|tab| tab.name == name);
+            let row = div().px_2().py_1().flex().gap_2().child(name);
+            let row = if is_open { row } else { row.child(div().text_color(look.dim).child("open")) };
+            if place == picked { row.bg(look.picked) } else { row }
+        });
+        self.page(look).w(px(420.0)).child(self.text()).children(rows.collect::<Vec<_>>())
+    }
+
+    fn help(&self, look: &Look) -> Div {
+        let mut keys: Vec<_> = self.setup.keys.all().collect();
+        keys.sort_by(|one, other| one.1.cmp(&other.1));
+        let rows = keys.into_iter().map(|(keys, name)| {
+            let keys = div().w(px(100.0)).font(look.name_font.clone()).child(keys);
+            div().w(px(270.0)).flex().child(keys).child(div().text_color(look.dim).child(name))
+        });
+        self.page(look).flex_wrap().h(px(480.0)).children(rows.collect::<Vec<_>>())
+    }
+
+    /// Asks for a layout and a look, for as long as nobody chose a layout.
+    fn question(&self, look: &Look, cx: &mut Context<Self>) -> Div {
+        let mut page =
+            self.page(look).max_w(px(640.0)).child("Which layout? Press a key or click. Both can change at any time.");
+        for (index, (name, layout)) in self.setup.layouts.iter().enumerate() {
+            let command = format!("layout {name}");
+            let key = self.setup.keys.all().find(|(_, does)| *does == command).map(|(key, _)| key);
+            let chosen = name.clone();
+            let row = div()
+                .id(("layout", index))
+                .p_2()
+                .flex()
+                .gap_3()
+                .hover(|row| row.bg(look.picked))
+                .child(div().w(px(32.0)).text_color(look.dim).children(key))
+                .child(div().w(px(64.0)).font(look.name_font.clone()).child(name.clone()))
+                .child(div().flex_1().child(layout.about.clone()))
+                .on_click(cx.listener(move |app, _, _, cx| app.change_layout(&chosen, cx)));
+            page = page.child(row);
+        }
+        let next = div().id("look").p_2().flex().gap_3().hover(|row| row.bg(look.picked));
+        page.child(
+            next.child(div().w(px(32.0)).text_color(look.dim).child("F8"))
+                .child(format!("Look: {}. The next one", self.look))
+                .on_click(cx.listener(|app, _, window, cx| app.change_look(window, cx))),
+        )
+    }
+}
+
+impl Render for App {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.collect_pictures();
+        let look = cx.global::<Look>().clone();
+        let panes = match self.layout().map(|layout| layout.panes(self.is_tall).to_vec()) {
+            Some(places) => self.panes(&places, Around::Column, false, cx),
+            None => vec![],
+        };
+        let page = match self.mode {
+            Mode::Picking => Some(self.picker(&look, cx)),
+            _ if self.shows_help => Some(self.help(&look)),
+            _ if self.layout().is_none() => Some(self.question(&look, cx)),
+            _ => None,
+        };
+        let page = page.map(|page| div().absolute().inset_0().p_4().flex().items_center().justify_center().child(page));
+        div()
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::press_early))
+            .on_key_down(cx.listener(Self::press))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_px()
+            .bg(look.void)
+            .font(look.font.clone())
+            .text_color(look.text)
+            .children(panes)
+            .children(page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wall_has_a_cell_for_every_channel() {
+        for others in 1..20 {
+            let count = cells(others);
+            assert!(others < 2 * count, "{others} pictures in {count} cells");
+        }
+        assert_eq!((cells(3), cells(5)), (2, 3));
+    }
+}
