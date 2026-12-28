@@ -11,7 +11,7 @@ use crate::keys::{Command, Order, Reading, name_of};
 use crate::layout::{Chatters, Pane};
 use crate::moment::Moment;
 use crate::room::Room;
-use crate::settings::{ALERT_LIVE, ALWAYS, CLIP_LENGTH, KEY_MENU, KEY_MENU_DELAY, LOOK, Setting, Value};
+use crate::settings::{ALERT_LIVE, ALWAYS, CLIP_LENGTH, KEY_MENU, KEY_MENU_DELAY, KEY_TIMEOUT, LOOK, Setting, Value};
 
 /// Messages that `Ctrl-d` skips.
 const HALF_A_PAGE: isize = 12;
@@ -224,6 +224,16 @@ impl App {
             self.picked = 0;
             self.input().clone().update(cx, |input, cx| input.set_value(text, window, cx));
         }
+    }
+
+    /// Forgets keys that nobody finished in time. Returns whether there were any.
+    pub(super) fn forget_typed(&mut self, now: Instant) -> bool {
+        let limit = self.setup.settings.amount(&KEY_TIMEOUT) / 1e3;
+        let is_late = limit > 0.0 && !self.typed.is_empty() && (now - self.typed_at).as_secs_f64() > limit;
+        if is_late {
+            self.typed.clear();
+        }
+        is_late
     }
 
     /// Whether it is time to show the keys that can follow.

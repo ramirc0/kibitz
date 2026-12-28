@@ -112,13 +112,20 @@ impl Layout {
 
     /// Whether every open channel moves on screen, so that all of them have to be decoded.
     pub fn shows_all_pictures(&self, is_tall: bool) -> bool {
-        fn contains(places: &[Place]) -> bool {
-            places.iter().any(|place| match &place.pane {
-                Pane::Row(inner) | Pane::Column(inner) | Pane::Layers(inner) => contains(inner),
-                pane => matches!(pane, Pane::Stills | Pane::Wall),
-            })
+        let moves = |pane: &Pane| matches!(pane, Pane::Stills | Pane::Wall);
+        self.panes(is_tall).iter().any(|place| place.contains(&moves))
+    }
+}
+
+impl Place {
+    /// Whether its pane, or one inside it, is what `is_wanted` looks for.
+    pub fn contains(&self, is_wanted: &dyn Fn(&Pane) -> bool) -> bool {
+        match &self.pane {
+            Pane::Row(inner) | Pane::Column(inner) | Pane::Layers(inner) => {
+                inner.iter().any(|place| place.contains(is_wanted))
+            }
+            pane => is_wanted(pane),
         }
-        contains(self.panes(is_tall))
     }
 }
 

@@ -97,14 +97,7 @@ impl Session {
 
     /// What Twitch offers for this quality. Channels without 360p use the smallest quality above it.
     fn variant(&self, quality: Quality) -> &Variant {
-        let height = |variant: &&Variant| variant.resolution.map_or(0, |(_, height)| height);
-        let best = &self.variants[0];
-        match quality {
-            Quality::Full => best,
-            Quality::Warm => {
-                self.variants.iter().filter(|variant| height(variant) >= 360).min_by_key(height).unwrap_or(best)
-            }
-        }
+        chosen(&self.variants, quality, |variant| variant.resolution.map_or(0, |(_, height)| height))
     }
 
     /// Puts the segments of one quality on `shelf` until the stream ends or `ended` is set.
@@ -115,6 +108,21 @@ impl Session {
         let mut blocker = AdBlocker::new(true, &self.channel, self.parameters.clone(), self.device.clone(), Vec::new());
         blocker.set_target_variant(variant);
         Feed { session: self, blocker, variant, shelf, next: from, head: None, ended }.run()
+    }
+}
+
+/// The one of `variants` for this quality. The best one comes first.
+fn chosen<T>(variants: &[T], quality: Quality, lines: impl Fn(&T) -> u32) -> &T {
+    let best = &variants[0];
+    match quality {
+        Quality::UpTo(most) => {
+            let smallest = || variants.iter().min_by_key(|variant| lines(variant));
+            variants.iter().find(|variant| lines(variant) <= most).or_else(smallest).unwrap_or(best)
+        }
+        Quality::Warm => {
+            let large_enough = variants.iter().filter(|variant| lines(variant) >= 360);
+            large_enough.min_by_key(|variant| lines(variant)).unwrap_or(best)
+        }
     }
 }
 
@@ -338,6 +346,16 @@ mod tests {
         let mut copy = hls::parse_media(copy, "https://example.com/");
         date_archive(&mut copy, &archive);
         new_segments(&copy, Some(Moment(0))).iter().map(|(start, _)| start.0 / 1_000_000).collect()
+    }
+
+    #[test]
+    fn a_channel_without_the_wanted_quality_sends_the_closest_smaller_one() {
+        let lines = |quality, offer: &[u32]| *chosen(offer, quality, |lines| *lines);
+        let usual = [1080, 720, 480, 360, 160];
+        assert_eq!(lines(Quality::BEST, &usual), 1080);
+        assert_eq!(lines(Quality::UpTo(720), &[1440, 1080, 480, 360]), 480);
+        assert_eq!(lines(Quality::UpTo(480), &[1080, 720]), 720);
+        assert_eq!((lines(Quality::Warm, &usual), lines(Quality::Warm, &[1080, 720])), (360, 720));
     }
 
     #[test]

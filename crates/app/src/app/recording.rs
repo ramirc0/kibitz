@@ -19,7 +19,7 @@ use crate::moment::Moment;
 use crate::record::{RATE, Recorder, State};
 use crate::saved::{ABOUT, CHAT, about_line, chat_line};
 use crate::segment::Arrived;
-use crate::settings::{ALWAYS, AUTOSTART, RECORD_CHAT, RECORDINGS, WARN, WHEN_FULL};
+use crate::settings::{ALWAYS, AUTOSTART, RECORD_CHAT, RECORDINGS, STAY_AWAKE, WARN, WHEN_FULL};
 use crate::setup::expanded;
 
 /// Time between two looks at what the recordings do.
@@ -262,9 +262,10 @@ impl App {
             };
             self.tell(Alert { title, text, channel: Some(name.into()) }, cx);
         }
-        match (self.desk.running.is_empty(), &self.desk.awake) {
-            (true, Some(_)) => self.desk.awake = None,
-            (false, None) => self.desk.awake = Awake::stay(),
+        let stays_awake = !self.desk.running.is_empty() && self.setup.settings.is_on(&STAY_AWAKE);
+        match (stays_awake, &self.desk.awake) {
+            (false, Some(_)) => self.desk.awake = None,
+            (true, None) => self.desk.awake = Awake::stay(),
             _ => {}
         }
         let shows_library = matches!(self.page, Some(Page::Recordings(_)));

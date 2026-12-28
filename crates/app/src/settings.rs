@@ -62,6 +62,9 @@ const fn advanced(path: &'static str, name: &'static str, about: &'static str, k
 /// What a value is called that comes from the look until the viewer changes it.
 pub const AS_THE_LOOK: &str = "as the look";
 
+/// What a value is called that comes from the layout until the viewer changes it.
+pub const AS_THE_LAYOUT: &str = "as the layout";
+
 /// The word for a layout or look that nobody chose.
 pub const NONE: &str = "none";
 
@@ -85,6 +88,8 @@ pages! {
             KEY_SET = setting("keys.set", "Key set", "Familiar has the keys of Twitch and Chatterino. Vim adds modes, counts and motions. A file keys.kdl changes single keys of either.", Kind::Choice("vim", &["familiar", "vim"]));
             KEY_MENU = setting("keys.menu", "Show what can follow", "After a first key such as Space, a small list shows the rest.", Kind::Switch(true));
             KEY_MENU_DELAY = advanced("keys.menu-delay", "Show it after", "", Kind::Amount(400.0, "ms", [0.0, 2000.0, 100.0]));
+            KEY_TIMEOUT = advanced("keys.timeout", "Forget half-typed keys after", "With 0, they wait for you.", Kind::Amount(0.0, "ms", [0.0, 10000.0, 200.0]));
+            MEDIA_KEYS = setting("keys.media", "Media keys", "They pause the picture and change the channel.", Kind::Switch(true));
         }
     }
     "Look" {
@@ -107,6 +112,8 @@ pages! {
         "Panes" {
             CHAT_WIDTH = setting("chat.width", "Width of chat", "", Kind::Amount(0.0, "px", [240.0, 720.0, 20.0]));
             CHAT_OPACITY = setting("chat.opacity", "Chat over the picture", "How much of the picture it hides.", Kind::Amount(0.0, "%", [0.0, 100.0, 5.0]));
+            CHAT_SIDE = setting("chat.side", "Side of chat", "", Kind::Choice(AS_THE_LAYOUT, &[AS_THE_LAYOUT, "left", "right"]));
+            STATUS_LINE = setting("layout.status-line", "Line at the bottom", "It shows the mode, the quality and half-typed keys.", Kind::Choice(AS_THE_LAYOUT, &[AS_THE_LAYOUT, "always", "on a key press", "never"]));
             REMEMBER_TABS = setting("layout.remember", "Open with the tabs of last time", "", Kind::Switch(true));
         }
     }
@@ -122,11 +129,13 @@ pages! {
         "Messages" {
             DELETED = setting("chat.deleted", "Deleted messages", "", Kind::Choice("struck through", &["struck through", "hidden", "unchanged"]));
             EMOTES_FROM = setting("chat.emotes", "Emotes from", "Besides those of Twitch.", Kind::Words(&["7TV", "BTTV", "FFZ"]));
+            ANIMATE = setting("chat.animate", "Animated emotes", "", Kind::Switch(true));
             LAST_READ = setting("chat.last-read", "Line below the last message you saw", "", Kind::Switch(true));
             KEPT_MESSAGES = advanced("chat.keep", "Messages kept per channel", "", Kind::Amount(5000.0, "", [500.0, 20000.0, 500.0]));
         }
         "On joining a channel" {
             HISTORY = setting("chat.history", "Fetch recent messages", "They come from recent-messages.robotty.de. That service is not part of Twitch and learns which channels you open.", Kind::Switch(false));
+            HISTORY_ADDRESS = advanced("chat.history-address", "Address of the service", "You can run your own.", Kind::Text("recent-messages.robotty.de"));
         }
         "All chats in one" {
             SHARED_LIMIT = setting("chat.shared-limit", "At most, per channel", "Keeps a busy channel from pushing the others out.", Kind::Amount(2.0, "a second", [1.0, 20.0, 1.0]));
@@ -160,6 +169,7 @@ pages! {
     "Filters" {}
     "Video" {
         "Picture" {
+            QUALITY = setting("video.quality", "Quality", "Best is what the channel sends. More than 1080p needs the website token, under Account. Recordings take the best in any case.", Kind::Choice("best", &["best", "1080p", "720p", "480p"]));
             WARM = setting("video.warm", "Channels kept warm", "Changing to one of these shows at once. Each costs about 0.7 Mbps. The rest are chat only.", Kind::Amount(5.0, "", [0.0, 8.0, 1.0]));
             SHARPEN_AFTER = setting("video.sharpen-after", "Full quality after", "Passing a channel stays cheap.", Kind::Amount(300.0, "ms", [0.0, 2000.0, 100.0]));
             DELAY = setting("video.delay", "Delay", "Behind the newest video there is. With less than 12, ad breaks can stop the picture.", Kind::Amount(12.0, "s", [4.0, 30.0, 1.0]));
@@ -167,6 +177,7 @@ pages! {
         }
         "Sound" {
             VOLUME = setting("video.volume", "Volume at the start", "", Kind::Amount(50.0, "%", [0.0, 100.0, 5.0]));
+            LOUDNESS = setting("video.loudness", "Even out loudness", "Makes channels about equally loud.", Kind::Choice("off", &["off", "light", "strong"]));
         }
     }
     "Recording" {
@@ -178,6 +189,7 @@ pages! {
             WARN = setting("recording.warn", "Warn me", "In the app and on your desktop, while there is still time.", Kind::Amount(60.0, "min before", [10.0, 240.0, 10.0]));
             ALWAYS = setting("recording.always", "Always record", "Starts by itself whenever one of these is live.", Kind::Words(&[]));
             AUTOSTART = setting("recording.start-with-computer", "Start with the computer", "Without a window, to record the channels above.", Kind::Switch(false));
+            STAY_AWAKE = advanced("recording.stay-awake", "Keep the computer awake", "While it records, as long as it has mains power.", Kind::Switch(true));
             RECORD_CHAT = setting("recording.chat", "Record chat too", "Takes a few MB per hour.", Kind::Switch(true));
         }
         "Clips" {
@@ -331,6 +343,11 @@ impl Settings {
             Value::Words(words) => words,
             _ => Vec::new(),
         }
+    }
+
+    /// The address of the service with older messages, if the viewer wants them.
+    pub fn past_from(&self) -> Option<SharedString> {
+        self.is_on(&HISTORY).then(|| self.text(&HISTORY_ADDRESS))
     }
 
     /// Changes an option for now. Without a value, it is as usual again.

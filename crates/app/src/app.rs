@@ -45,11 +45,12 @@ use crate::picture::Picture;
 use crate::room::{Click, Images, Room, kept_messages};
 use crate::script::warm_up;
 use crate::settings::{
-    self, ALWAYS, DELAY, FLOOR, HISTORY, LIMIT, LOOK, NIGHT_LOOK, NONE, PALETTE, REMEMBER_TABS, REWIND, SHARED_LIMIT,
+    self, ALWAYS, DELAY, FLOOR, LIMIT, LOOK, NIGHT_LOOK, NONE, PALETTE, QUALITY, REMEMBER_TABS, REWIND, SHARED_LIMIT,
     SHARPEN_AFTER, SMALL_LAYOUT, Setting, TALL_LAYOUT, VERY_WIDE_LAYOUT, VOLUME, WARM, WHEN_FULL, WIDE_LAYOUT,
 };
 use crate::setup::{Setup, cache_folder, expanded};
 use crate::sound::Sound;
+use crate::source::Quality;
 use card::Card;
 use labels::Labels;
 use library_page::{LibraryPage, Replay};
@@ -320,7 +321,7 @@ impl App {
     pub fn open(setup: Setup, start: Start, cx: &mut Context<Self>) -> Result<Self> {
         cx.set_global(setup.settings.clone());
         cx.set_global(setup.looks[0].1.clone());
-        let (chat, events) = Chat::open(setup.settings.is_on(&HISTORY))?;
+        let (chat, events) = Chat::open(setup.settings.past_from())?;
         Self::follow_chat(events, cx);
         let rules = rules(&setup.settings);
         let past = PastFolder::open(&cache_folder(), rules.floor, setup.settings.amount(&REWIND) * 60.0)?;
@@ -417,7 +418,8 @@ impl App {
             Err(error) => log::warn!("saved files count at the next start: {error:#}"),
         }
         Self::tidy_emotes(window, cx);
-        self.listen_to_media_keys(window, cx);
+        self.follow_sound_settings();
+        self.follow_media_keys(window, cx);
         cx.observe_window_appearance(window, |app, window, cx| app.wear(window, cx)).detach();
         let app = cx.entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -628,7 +630,9 @@ impl App {
     /// Lets the settings count that the files hold now.
     fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.set_global(self.setup.settings.clone());
-        self.chat.want_past(self.setup.settings.is_on(&HISTORY));
+        self.chat.want_past(self.setup.settings.past_from());
+        self.follow_sound_settings();
+        self.follow_media_keys(window, cx);
         self.choose_warm();
         let delay = self.delay();
         self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.stay_behind(delay));
@@ -931,7 +935,8 @@ impl App {
                 let is_over = app.note.take_if(|(_, end)| *end < now).is_some()
                     | app.brief_until.take_if(|end| *end < now).is_some()
                     | app.rest_mouse(now, cx)
-                    | app.is_menu_due(now);
+                    | app.is_menu_due(now)
+                    | app.forget_typed(now);
                 let is_due = |tab: &Tab| tab.screen.as_ref().is_some_and(|screen| screen.is_due(now));
                 if is_over || app.tabs.iter().any(is_due) {
                     cx.notify();
@@ -974,10 +979,11 @@ impl App {
         if let Some(sound) = &self.sound {
             sound.follow(screen.as_ref().map(|screen| screen.sound()));
         }
+        let most_lines = self.setup.settings.text(&QUALITY).strip_suffix('p').and_then(|lines| lines.parse().ok());
         if (now - self.since).as_secs_f64() * 1e3 > self.setup.settings.amount(&SHARPEN_AFTER)
             && let Some(screen) = screen
         {
-            screen.sharpen();
+            screen.sharpen(most_lines.map_or(Quality::BEST, Quality::UpTo));
         }
     }
 

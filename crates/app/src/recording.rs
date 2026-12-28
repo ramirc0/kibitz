@@ -35,7 +35,7 @@ impl Recording {
     pub fn follow(&self, quality: Quality, shelf: &Shelf, from: Option<Moment>, ended: &AtomicBool) {
         let segments = match quality {
             Quality::Warm => &self.warm,
-            Quality::Full => &self.full,
+            Quality::UpTo(_) => &self.full,
         };
         let length: f64 = self.warm.iter().map(|segment| segment.duration).sum();
         for round in 0.. {

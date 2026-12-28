@@ -18,7 +18,7 @@ use crate::layout::{Chatters, Length, Pane, Place, Side};
 use crate::look::Look;
 use crate::picture::Picture;
 use crate::room::Images;
-use crate::settings::{self, CHAT_WIDTH};
+use crate::settings::{self, CHAT_SIDE, CHAT_WIDTH, STATUS_LINE};
 
 /// Width divided by height of most streams.
 const ASPECT: f32 = 16.0 / 9.0;
@@ -86,27 +86,35 @@ fn cells(others: usize) -> usize {
 impl App {
     /// Whether the layout shows one chat for all channels.
     pub(super) fn shares_chat(&self) -> bool {
-        fn contains(places: &[Place]) -> bool {
-            places.iter().any(|place| match &place.pane {
-                Pane::Row(inner) | Pane::Column(inner) | Pane::Layers(inner) => contains(inner),
-                pane => *pane == Pane::Chat(Chatters::All),
-            })
+        let is_shared = |pane: &Pane| *pane == Pane::Chat(Chatters::All);
+        self.layout().is_some_and(|layout| layout.panes(self.is_tall()).iter().any(|place| place.contains(&is_shared)))
+    }
+
+    /// The side of chat that the viewer chose, if they did.
+    fn chat_side(&self) -> Option<Side> {
+        match &*self.setup.settings.text(&CHAT_SIDE) {
+            "left" => Some(Side::Left),
+            "right" => Some(Side::Right),
+            _ => None,
         }
-        self.layout().is_some_and(|layout| contains(layout.panes(self.is_tall())))
     }
 
     fn panes(&self, places: &[Place], around: Around, is_over: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let is_busy = self.brief_until.is_some() || self.mode == Mode::Picking;
         let has_news = is_busy || self.mode != Mode::Normal || !self.typed.is_empty() || self.note.is_some();
+        let status_line = self.setup.settings.text(&STATUS_LINE);
         let mut panes = Vec::new();
         for (index, place) in places.iter().enumerate() {
-            let shows = match place.pane {
-                Pane::Status => has_news || !self.setup.mistakes.is_empty(),
+            let shows = match (&place.pane, &*status_line) {
+                (Pane::Status, "never") => continue,
+                (Pane::Status, "always") => true,
+                (Pane::Status, _) => has_news || !self.setup.mistakes.is_empty(),
                 _ => is_busy,
             };
+            let is_brief = place.is_brief || (place.pane == Pane::Status && status_line == "on a key press");
             let is_chat = matches!(place.pane, Pane::Chat(_) | Pane::Mentions);
             let is_list = place.pane == Pane::Channels;
-            if (place.is_brief && !shows) || (is_chat && !self.shows_chat) || (is_list && !self.shows_list) {
+            if (is_brief && !shows) || (is_chat && !self.shows_chat) || (is_list && !self.shows_list) {
                 continue;
             }
             let is_first = index == 0;
@@ -137,7 +145,14 @@ impl App {
         let panel = |area: Div| area.bg(behind).text_color(text);
         match &place.pane {
             Pane::Row(inner) => {
-                area.flex().gap_px().min_h_0().children(self.panes(inner, Around::Row, is_over, cx)).into_any_element()
+                let mut inner = inner.clone();
+                let is_chat = |pane: &Pane| matches!(pane, Pane::Chat(_));
+                match self.chat_side() {
+                    Some(Side::Left) => inner.sort_by_key(|place| !place.contains(&is_chat)),
+                    Some(_) => inner.sort_by_key(|place| place.contains(&is_chat)),
+                    None => {}
+                }
+                area.flex().gap_px().min_h_0().children(self.panes(&inner, Around::Row, is_over, cx)).into_any_element()
             }
             Pane::Column(inner) => {
                 let inner = self.panes(inner, Around::Column, is_over, cx);

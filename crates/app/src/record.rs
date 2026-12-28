@@ -136,7 +136,7 @@ fn follow(name: &str, shelf: &Shelf, ended: &AtomicBool) {
         match Source::open(name) {
             Ok(source) => {
                 let from = shelf.newest();
-                if let Err(error) = source.follow(Quality::Full, shelf, from, ended) {
+                if let Err(error) = source.follow(Quality::BEST, shelf, from, ended) {
                     log::warn!("the recording of {name} lost its stream: {error:#}");
                 }
                 lost = Instant::now();

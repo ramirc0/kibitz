@@ -10,13 +10,18 @@ use crate::moment::Moment;
 use crate::recording::Recording;
 use crate::segment::Shelf;
 
-/// The two qualities in which the app uses a stream.
+/// The qualities in which the app uses a stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
     /// 360p, for channels in the background.
     Warm,
+    /// The best quality on offer whose pictures have at most this many lines.
+    UpTo(u32),
+}
+
+impl Quality {
     /// The best quality on offer.
-    Full,
+    pub const BEST: Self = Self::UpTo(u32::MAX);
 }
 
 /// Where the segments of a channel come from.

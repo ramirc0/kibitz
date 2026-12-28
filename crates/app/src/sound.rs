@@ -69,6 +69,56 @@ impl Waiting {
     }
 }
 
+/// Mean square of samples that are as loud as every channel should be, which is 20 dB below the loudest.
+const EVEN: f32 = 0.01;
+
+/// Mean square below which nobody speaks or plays. Making that louder would only bring up noise.
+const SILENCE: f32 = 1e-5;
+
+/// Seconds of sound that count for how loud a channel is.
+const LISTENED: f32 = 4.0;
+
+/// How loud a channel has been.
+struct Loudness {
+    mean_square: f32,
+    /// Seconds that it has listened, silence left out.
+    listened: f32,
+    /// The factor for the last sample.
+    factor: f32,
+}
+
+impl Default for Loudness {
+    fn default() -> Self {
+        Self { mean_square: EVEN, listened: 0.0, factor: 1.0 }
+    }
+}
+
+impl Loudness {
+    /// Brings a short piece of sound closer to the loudness that all channels should have.
+    ///
+    /// A `share` of 1 brings it there, and 0 changes nothing.
+    fn even_out(&mut self, pairs: &mut [Pair], share: f32, rate: f32) {
+        let samples = pairs.as_flattened();
+        let count = samples.len().max(1) as f32;
+        let mean_square = samples.iter().map(|sample| sample * sample).sum::<f32>() / count;
+        let peak = samples.iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+        if mean_square > SILENCE {
+            let seconds = pairs.len() as f32 / rate;
+            self.listened = (self.listened + seconds).min(LISTENED);
+            self.mean_square += (mean_square - self.mean_square) * (seconds / self.listened).min(1.0);
+        }
+        let wanted = (EVEN / self.mean_square).sqrt().clamp(0.1, 4.0).powf(share);
+        // Louder than the loudest would crackle, unless the channel sent it like that.
+        let factor = wanted.min((1.0 / peak.max(1e-3)).max(1.0));
+        let step = (factor - self.factor) / pairs.len().max(1) as f32;
+        for pair in pairs {
+            self.factor += step;
+            pair.iter_mut().for_each(|sample| *sample = (*sample * self.factor).clamp(-1.0, 1.0));
+        }
+        self.factor = factor;
+    }
+}
+
 /// A short sound for an alert.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -104,6 +154,8 @@ struct Shared {
     waiting: Mutex<Waiting>,
     /// From 0 to 1, as the bits of an `f32`.
     volume: AtomicU32,
+    /// How much of the difference in loudness goes, from 0 to 1, as the bits of an `f32`.
+    evenness: AtomicU32,
     ended: AtomicBool,
 }
 
@@ -129,6 +181,7 @@ impl Sound {
             playing: Mutex::default(),
             waiting: Mutex::default(),
             volume: AtomicU32::new(volume.to_bits()),
+            evenness: AtomicU32::default(),
             ended: AtomicBool::new(false),
         });
         let output = device.build_output_stream(
@@ -196,6 +249,11 @@ impl Sound {
     pub fn turn_to(&self, volume: f32) {
         self.shared.volume.store(volume.to_bits(), Ordering::Relaxed);
     }
+
+    /// Makes channels about equally loud. A `share` of 1 takes away all of the difference, and 0 nothing.
+    pub fn even_out(&self, share: f32) {
+        self.shared.evenness.store(share.to_bits(), Ordering::Relaxed);
+    }
 }
 
 impl Drop for Sound {
@@ -241,13 +299,14 @@ fn decode(shared: &Shared, rate: u32) -> Result<()> {
 struct Decoder {
     decoder: codec::decoder::Audio,
     resampler: Option<resampling::Context>,
+    loudness: Loudness,
     rate: u32,
 }
 
 impl Decoder {
     fn open(parameters: &codec::Parameters, rate: u32) -> Result<Self> {
         let decoder = codec::Context::from_parameters(parameters.clone())?.decoder().audio()?;
-        Ok(Self { decoder, resampler: None, rate })
+        Ok(Self { decoder, resampler: None, loudness: Loudness::default(), rate })
     }
 
     /// Decodes one segment, no faster than it is heard. Says whether it got to the end without a jump.
@@ -262,7 +321,12 @@ impl Decoder {
                     continue;
                 }
                 let pairs = self.resampled(&decoded)?;
-                lock(&shared.waiting).add(moment, pairs.plane::<(f32, f32)>(0).iter().map(|&(l, r)| [l, r]));
+                let mut pairs: Vec<Pair> = pairs.plane::<(f32, f32)>(0).iter().map(|&(l, r)| [l, r]).collect();
+                let share = f32::from_bits(shared.evenness.load(Ordering::Relaxed));
+                if share > 0.0 {
+                    self.loudness.even_out(&mut pairs, share, self.rate as f32);
+                }
+                lock(&shared.waiting).add(moment, pairs.into_iter());
             }
             loop {
                 let ahead = lock(&shared.waiting).end(rate).map_or(0.0, |end| end - clock.due(Instant::now()));
@@ -313,6 +377,30 @@ mod tests {
         let mut out = [[0.0; 2]; 100];
         waiting.fill(&mut out, Moment(due * 1000), RATE);
         out.iter().map(|pair| pair[0]).collect()
+    }
+
+    /// The loudness of ten seconds of a tone at this volume, once they are evened out.
+    fn evened(volume: f32, share: f32) -> f32 {
+        let mut loudness = Loudness::default();
+        let mut last = 0.0;
+        for piece in 0..500 {
+            let tone = |sample: i32| [((piece * 20 + sample) as f32 * 0.7).sin() * volume; 2];
+            let mut pairs: Vec<Pair> = (0..20).map(tone).collect();
+            loudness.even_out(&mut pairs, share, RATE as f32);
+            assert!(pairs.as_flattened().iter().all(|sample| sample.abs() <= 1.0));
+            last = pairs.iter().map(|pair| pair[0] * pair[0]).sum::<f32>() / 20.0;
+        }
+        last.sqrt()
+    }
+
+    #[test]
+    fn loud_and_quiet_channels_become_equally_loud() {
+        for volume in [0.05, 0.15, 0.9] {
+            assert!((evened(volume, 1.0) - 0.1).abs() < 0.02, "{volume}: {}", evened(volume, 1.0));
+        }
+        let (quiet, loud) = (evened(0.05, 0.5), evened(0.9, 0.5));
+        assert!(quiet > 0.045 && loud < 0.4 && quiet < loud, "{quiet}, {loud}");
+        assert!(evened(0.001, 1.0) < 0.002, "silence stays silent");
     }
 
     #[test]

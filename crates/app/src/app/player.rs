@@ -23,6 +23,7 @@ use crate::look::Look;
 use crate::media::{MediaKeys, Showing};
 use crate::moment::Moment;
 use crate::segment::Trouble;
+use crate::settings::{LOUDNESS, MEDIA_KEYS};
 
 /// How long the controls stay after the mouse has moved.
 const CONTROLS: Duration = Duration::from_millis(2500);
@@ -142,8 +143,25 @@ impl App {
         is_over
     }
 
-    /// Does what the media keys say, as long as this window is open.
-    pub(super) fn listen_to_media_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Lets the options for sound count.
+    pub(super) fn follow_sound_settings(&self) {
+        let share = match &*self.setup.settings.text(&LOUDNESS) {
+            "light" => 0.5,
+            "strong" => 1.0,
+            _ => 0.0,
+        };
+        self.sound.iter().for_each(|sound| sound.even_out(share));
+    }
+
+    /// Does what the media keys say, as long as this window is open and the viewer wants that.
+    pub(super) fn follow_media_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_wanted = self.setup.settings.is_on(&MEDIA_KEYS);
+        if !is_wanted {
+            self.media_keys = None;
+        }
+        if !is_wanted || self.media_keys.is_some() {
+            return;
+        }
         let Some((keys, mut events)) = MediaKeys::listen() else { return };
         self.media_keys = Some(keys);
         cx.spawn_in(window, async move |app, cx| {

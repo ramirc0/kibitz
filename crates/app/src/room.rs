@@ -16,7 +16,7 @@ use crate::badges::is_shown;
 use crate::chat::{Line, Piece, address};
 use crate::filter::{Filter, Verdict};
 use crate::look::Look;
-use crate::settings::{DELETED, EMOTES_FROM, KEPT_MESSAGES, LAST_READ, Settings};
+use crate::settings::{ANIMATE, DELETED, EMOTES_FROM, KEPT_MESSAGES, LAST_READ, Settings};
 
 /// What the viewer did with a message.
 pub enum Click {
@@ -480,11 +480,17 @@ impl Room {
                 Piece::Emote { name, url, from, is_stacked } if is_wanted(from) => {
                     let title = SharedString::from(format!("{name}, {}", from.label()));
                     let emote = match images.0.get(url) {
-                        Some(image) => img(image.clone())
-                            .id(id())
-                            .h(look.emote)
-                            .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
-                            .into_any_element(),
+                        Some(image) => {
+                            let image = img(image.clone()).h(look.emote);
+                            // Only an image with a name moves.
+                            let image = match settings.is_on(&ANIMATE) {
+                                true => image.id("moving").into_any_element(),
+                                false => image.into_any_element(),
+                            };
+                            let tooltip =
+                                move |window: &mut Window, cx: &mut App| Tooltip::new(title.clone()).build(window, cx);
+                            div().id(id()).child(image).tooltip(tooltip).into_any_element()
+                        }
                         None => div().child(name.clone()).into_any_element(),
                     };
                     match words.pop_if(|_| *is_stacked) {

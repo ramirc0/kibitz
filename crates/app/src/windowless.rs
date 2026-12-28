@@ -13,6 +13,7 @@ use crate::decoder::Decoder;
 use crate::measure::Measurements;
 use crate::segment::Segment;
 use crate::setup::cache_folder;
+use crate::source::Quality;
 
 /// Seconds between two pictures of a display with 60 Hz.
 const REFRESH: f64 = 1.0 / 60.0;
@@ -40,7 +41,7 @@ pub fn measure(names: &[String], seconds: f64, changes: u32) -> Result<()> {
     let screen = |channel: &Channel| channel.stream().and_then(|stream| Screen::open(stream, DELAY));
     let mut screens: Vec<_> = channels.iter().map(screen).collect();
     if let Some(Some(first)) = screens.first_mut() {
-        first.sharpen();
+        first.sharpen(Quality::BEST);
     }
     let mut results = Measurements { refresh: REFRESH, ..Measurements::default() };
     watch(seconds, |now| {

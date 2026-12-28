@@ -216,8 +216,9 @@ pub struct Screen {
     delay: f64,
 }
 
-/// The best quality of a stream, which loads while somebody watches.
+/// The better quality of a stream, which loads while somebody watches.
 struct Full {
+    quality: Quality,
     shelf: Arc<Shelf>,
     _end: EndOnDrop,
 }
@@ -282,9 +283,9 @@ impl Screen {
         Some((self.stream.warm.oldest()?, self.stream.live(self.delay)?))
     }
 
-    /// Starts to download the best quality. It takes over by itself.
-    pub fn sharpen(&mut self) {
-        if self.full.is_some() || self.is_saved() {
+    /// Starts to download this quality. It takes over by itself.
+    pub fn sharpen(&mut self, quality: Quality) {
+        if self.full.as_ref().is_some_and(|full| full.quality == quality) || self.is_saved() {
             return;
         }
         let shelf =
@@ -293,9 +294,9 @@ impl Screen {
         let from = self.clock.due(Instant::now()) + HEAD_START;
         let (stream, ended) = (self.stream.clone(), end.0.clone());
         self.sharper = Some(Playback::start(shelf.clone(), self.clock.clone()));
-        self.full = Some(Full { shelf: shelf.clone(), _end: end });
+        self.full = Some(Full { quality, shelf: shelf.clone(), _end: end });
         thread::spawn(move || {
-            if let Err(error) = stream.source.follow(Quality::Full, &shelf, Some(from), &ended) {
+            if let Err(error) = stream.source.follow(quality, &shelf, Some(from), &ended) {
                 log::warn!("full quality ended: {error:#}");
             }
         });

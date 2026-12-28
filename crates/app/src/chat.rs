@@ -1,7 +1,6 @@
 //! The chat of all open channels: reading it, writing in it, and what belongs to its messages.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -233,8 +232,8 @@ pub struct Chat {
     http: reqwest::Client,
     sender: UnboundedSender<Event>,
     asked: Asked,
-    /// Whether new channels show what was written before.
-    wants_past: Arc<AtomicBool>,
+    /// The service that tells new channels what was written before, if the viewer wants that.
+    past_from: Arc<Mutex<Option<SharedString>>>,
     /// When the last messages were sent.
     sent: VecDeque<Instant>,
     /// Follows the account of the viewer.
@@ -244,14 +243,14 @@ pub struct Chat {
 }
 
 impl Chat {
-    /// Connects without an account. With `wants_past`, channels show what was written before.
-    pub fn open(wants_past: bool) -> Result<(Self, UnboundedReceiver<Event>)> {
+    /// Connects without an account. Channels show what was written before if there is an address for that.
+    pub fn open(past_from: Option<SharedString>) -> Result<(Self, UnboundedReceiver<Event>)> {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let (client, arriving) = ChatClient::start(runtime.handle(), None);
         let (sender, receiver) = mpsc::unbounded();
         let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
         let asked = Asked::default();
-        let wants_past = Arc::new(AtomicBool::new(wants_past));
+        let past_from = Arc::new(Mutex::new(past_from));
         let (seventv, badges_arriving) = SevenTvEvents::start(runtime.handle());
         let (loaded, loads) = mpsc::unbounded();
         let reader = Reader {
@@ -259,7 +258,7 @@ impl Chat {
             everywhere: Emotes::new(),
             badges: Badges::default(),
             here: HashMap::new(),
-            wants_past: wants_past.clone(),
+            past_from: past_from.clone(),
             seventv,
             loaded,
         };
@@ -275,7 +274,7 @@ impl Chat {
                 http,
                 sender,
                 asked,
-                wants_past,
+                past_from,
                 sent: VecDeque::new(),
                 login: None,
                 runtime,
@@ -298,9 +297,9 @@ impl Chat {
         self.channels.lock().unwrap_or_else(PoisonError::into_inner).retain(|joined| joined != channel);
     }
 
-    /// Whether channels that are joined from now on show what was written before.
-    pub fn want_past(&self, wants_past: bool) {
-        self.wants_past.store(wants_past, Ordering::Relaxed);
+    /// From where channels that are joined from now on get what was written before.
+    pub fn want_past(&self, from: Option<SharedString>) {
+        *self.past_from.lock().unwrap_or_else(PoisonError::into_inner) = from;
     }
 
     /// Reads and writes with this account.
@@ -503,7 +502,7 @@ struct Reader {
     everywhere: Emotes,
     badges: Badges,
     here: HashMap<String, Here>,
-    wants_past: Arc<AtomicBool>,
+    past_from: Arc<Mutex<Option<SharedString>>>,
     seventv: SevenTvEvents,
     loaded: UnboundedSender<Load>,
 }
@@ -574,9 +573,14 @@ impl Reader {
         self.seventv.subscribe_channel(room);
         let (http, loaded) = (self.images.http.clone(), self.loaded.clone());
         let (channel, room) = (channel.to_owned(), room.to_owned());
-        let wants_past = self.wants_past.load(Ordering::Relaxed);
+        let past_from = self.past_from.lock().unwrap_or_else(PoisonError::into_inner).clone();
         tokio::spawn(async move {
-            let past = async { if wants_past { past_messages(&http, &channel).await } else { Ok(Vec::new()) } };
+            let past = async {
+                match &past_from {
+                    Some(address) => past_messages(&http, address, &channel).await,
+                    None => Ok(Vec::new()),
+                }
+            };
             let (emotes, badges, past) =
                 futures::join!(emotes_of_channel(&http, &room), badges::of_twitch(&http, Some(&channel)), past);
             let badges = badges.inspect_err(|error| log::info!("badges of {channel}: {error:#}")).unwrap_or_default();
@@ -661,10 +665,11 @@ fn limits(state: &RoomState) -> Option<SharedString> {
     (!limits.is_empty()).then(|| limits.join(", ").into())
 }
 
-/// Asks a service outside Twitch for the last messages of a channel, without those that a moderator removed.
-async fn past_messages(http: &reqwest::Client, channel: &str) -> Result<Vec<ChatMessage>> {
+/// Asks the service at `address`, which is outside Twitch, for the last messages of a channel, without those that a moderator removed.
+async fn past_messages(http: &reqwest::Client, address: &str, channel: &str) -> Result<Vec<ChatMessage>> {
+    let scheme = if address.contains("://") { "" } else { "https://" };
     let url = format!(
-        "https://recent-messages.robotty.de/api/v2/recent-messages/{channel}?limit={PAST_MESSAGES}\
+        "{scheme}{address}/api/v2/recent-messages/{channel}?limit={PAST_MESSAGES}\
          &hide_moderation_messages=true&hide_moderated_messages=true"
     );
     let answer: Value = http.get(url).send().await?.error_for_status()?.json().await?;
