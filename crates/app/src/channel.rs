@@ -81,7 +81,8 @@ impl Channel {
 
 /// Follows a channel in warm quality until its stream ends.
 fn keep_warm(name: &str, slot: &Mutex<Option<Arc<Stream>>>, ended: &AtomicBool) -> Result<()> {
-    let stream = Arc::new(Stream { source: Source::open(name)?, warm: Arc::new(Shelf::new(KEPT)) });
+    let stream =
+        Arc::new(Stream { source: Source::open(name)?, warm: Arc::new(Shelf::new(KEPT, format!("{name}, warm,"))) });
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(stream.clone());
     let result = stream.source.follow(Quality::Warm, &stream.warm, None, ended);
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -128,7 +129,7 @@ impl Screen {
         if self.full.is_some() {
             return;
         }
-        let shelf = Arc::new(Shelf::new(KEPT));
+        let shelf = Arc::new(Shelf::new(KEPT, self.stream.warm.name.replace("warm", "full")));
         let end = EndOnDrop::default();
         let from = self.clock.due(Instant::now()) + HEAD_START;
         let (stream, ended) = (self.stream.clone(), end.0.clone());

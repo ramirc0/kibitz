@@ -22,7 +22,7 @@ const RATE: f64 = 1_000_000.0;
 /// Records a stream in full quality until it ends or the returned handle is dropped.
 pub fn record(stream: Arc<Stream>, name: &str, library: &Arc<Library>) -> EndOnDrop {
     let end = EndOnDrop::default();
-    let shelf = Arc::new(Shelf::new(KEPT));
+    let shelf = Arc::new(Shelf::new(KEPT, "a recording".to_owned()));
     let (name, library, ended) = (name.to_owned(), library.clone(), end.0.clone());
     thread::spawn({
         let (shelf, ended) = (shelf.clone(), ended.clone());

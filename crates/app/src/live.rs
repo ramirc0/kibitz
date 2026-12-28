@@ -118,14 +118,18 @@ impl Feed<'_> {
 
     /// Fetches the segments that are new in the playlist. Says whether the stream is over.
     fn catch_up(&mut self) -> Result<bool> {
+        let asked = Instant::now();
         let playlist = self.playlist()?;
+        let listed = asked.elapsed().as_secs_f64();
         for (start, segment) in new_segments(&playlist, self.next) {
+            let asked = Instant::now();
             let mut bytes = self.head(segment.map.as_deref())?;
             bytes.extend(self.fetch(&segment.url)?);
             if self.ended.load(Ordering::Relaxed) {
                 break;
             }
             self.next = Some(start + segment.duration);
+            self.note_arrival(start + segment.duration, segment.duration, listed, asked.elapsed().as_secs_f64());
             match Segment::read(bytes, start, segment.duration) {
                 Ok(segment) => self.shelf.put(segment),
                 // Twitch sends segments without a picture when a stream breaks off.
@@ -148,6 +152,18 @@ impl Feed<'_> {
             date_archive(&mut playlist, &archive.error_for_status()?.text()?);
         }
         Ok(playlist)
+    }
+
+    /// Logs how late a segment came, and how long its playlist and the segment itself took to load.
+    fn note_arrival(&self, end: Moment, duration: f64, listed: f64, loaded: f64) {
+        let late = Moment(chrono::Utc::now().timestamp_micros()) - end;
+        let level = if listed + loaded > 1.0 { log::Level::Info } else { log::Level::Debug };
+        log::log!(
+            level,
+            "{} in {}: {duration:.1} s of video came {late:.1} s after their end. Playlist {listed:.2} s, segment {loaded:.2} s",
+            self.session.channel,
+            self.variant.name
+        );
     }
 
     /// Logs when an ad break begins, changes or ends.

@@ -175,12 +175,14 @@ pub struct Shelf {
     arrived: Mutex<Instant>,
     /// How many seconds it keeps.
     kept: f64,
+    /// The channel and quality, for the log.
+    pub name: String,
 }
 
 impl Shelf {
-    /// An empty shelf that keeps the last `kept` seconds.
-    pub fn new(kept: f64) -> Self {
-        Self { segments: Mutex::default(), arrival: Condvar::new(), arrived: Mutex::new(Instant::now()), kept }
+    /// An empty shelf that keeps the last `kept` seconds. The log calls it `name`.
+    pub fn new(kept: f64, name: String) -> Self {
+        Self { segments: Mutex::default(), arrival: Condvar::new(), arrived: Mutex::new(Instant::now()), kept, name }
     }
 
     fn segments(&self) -> MutexGuard<'_, VecDeque<Arc<Segment>>> {
