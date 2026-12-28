@@ -28,9 +28,12 @@ impl App {
     pub(super) fn picker(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let found = self.matching_channels(cx);
         let picked = self.picked.min(found.len().saturating_sub(1));
-        let known = self.tabs.len() + self.followed.len();
+        let is_open = |name: &str| self.tabs.iter().any(|tab| tab.name == name);
+        let is_known = |name: &str| is_open(name) || self.info_of(name).is_some();
+        let known = self.tabs.len() + self.followed.iter().filter(|(login, _)| !is_open(login)).count();
+        let fitting = found.iter().filter(|name| is_known(name)).count();
         let count =
-            div().flex_none().text_size(theme.size).text_color(theme.dim).child(format!("{} of {known}", found.len()));
+            div().flex_none().text_size(theme.size).text_color(theme.dim).child(format!("{fitting} of {known}"));
         let field = div()
             .flex()
             .items_center()
@@ -95,6 +98,14 @@ impl App {
             (None, None) => format!("Open twitch.tv/{channel}").into(),
         };
         let viewers = info.filter(|_| is_live).map(|info| viewers(info.viewers, theme));
+        let sign = if info.is_none() && index.is_none() {
+            let sign = icon(Icon::Add, px(16.0));
+            div().flex_none().size(px(24.0)).flex().items_center().justify_center().child(sign).into_any_element()
+        } else {
+            face(info, channel, px(24.0), theme, cx).into_any_element()
+        };
+        let number =
+            index.map(|index| div().flex_none().min_w(px(10.0)).text_color(theme.faint).child((index + 1).to_string()));
         let chosen = channel.clone();
         let row = div()
             .id(("picker", place))
@@ -106,14 +117,8 @@ impl App {
             .rounded(theme.radius)
             .cursor_pointer()
             .hover(|row| row.bg(theme.picked))
-            .children(info.map(|info| face(Some(info), channel, px(24.0), theme, cx)))
-            .child(
-                div()
-                    .flex_none()
-                    .min_w(px(10.0))
-                    .text_color(theme.faint)
-                    .children(index.map(|index| (index + 1).to_string())),
-            )
+            .child(sign)
+            .children(number)
             .child(name(title, theme).flex_none())
             .children(index.map(|index| self.marks(index, theme)).unwrap_or_default())
             .child(div().flex_1().min_w_0().truncate().text_right().text_color(theme.dim).child(what))
