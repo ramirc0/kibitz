@@ -26,8 +26,8 @@ incremental = true
 
 # GPUI 0.3.0 with the changes of Other Place, which draw decoded video without a copy.
 [patch.crates-io]
-gpui = { path = "../references/serumtoxin-other-place/vendor/gpui" }
-gpui_renderer_d3d11 = { path = "../references/serumtoxin-other-place/vendor/gpui_renderer_d3d11" }
-gpui_platform_windows = { path = "../references/serumtoxin-other-place/vendor/gpui_platform_windows" }
-gpui_renderer_wgpu = { path = "../references/serumtoxin-other-place/vendor/gpui_renderer_wgpu" }
-gpui_platform_linux = { path = "../references/serumtoxin-other-place/vendor/gpui_platform_linux" }
+gpui = { git = "https://github.com/serumtoxin/other-place", rev = "1578b268e1505a2d06a23ed2767b929048069ce9" }
+gpui_renderer_d3d11 = { git = "https://github.com/serumtoxin/other-place", rev = "1578b268e1505a2d06a23ed2767b929048069ce9" }
+gpui_platform_windows = { git = "https://github.com/serumtoxin/other-place", rev = "1578b268e1505a2d06a23ed2767b929048069ce9" }
+gpui_renderer_wgpu = { git = "https://github.com/serumtoxin/other-place", rev = "1578b268e1505a2d06a23ed2767b929048069ce9" }
+gpui_platform_linux = { git = "https://github.com/serumtoxin/other-place", rev = "1578b268e1505a2d06a23ed2767b929048069ce9" }
