@@ -59,6 +59,27 @@ pub struct Line {
     pub is_deleted: bool,
 }
 
+impl Line {
+    /// A message that nobody wrote. Each number gives another one, of up to twenty words.
+    pub fn made_up(number: u32) -> Self {
+        const WORDS: [&str; 8] = ["what", "a", "run", "そんなの", "無理", "LETSGO", "ahahaha", "проверка"];
+        let words = (0..1 + number * 7 % 20).map(|place| WORDS[((number + place * 3) % 8) as usize]);
+        let text = words.collect::<Vec<_>>().join(" ");
+        Self {
+            origin: None,
+            id: format!("made-up-{number}"),
+            chatter: (number % 500).to_string(),
+            name: format!("chatter{}", number % 500).into(),
+            color: Some(gpui::hsla((number % 36) as f32 / 36.0, 0.8, 0.5, 1.0)),
+            notice: None,
+            pieces: text.split(' ').map(|word| Piece::Word(word.to_owned().into())).collect(),
+            text,
+            sent: chrono::Utc::now().timestamp_millis(),
+            is_deleted: false,
+        }
+    }
+}
+
 /// What happens in chat.
 pub enum Event {
     /// Somebody wrote in a channel.

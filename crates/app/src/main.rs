@@ -31,6 +31,7 @@ use clap::Parser;
 use gpui::{AnyWindowHandle, AppContext, AsyncApp, Keystroke, Modifiers, SharedString, WindowHandle, WindowOptions};
 
 use app::{App, Start};
+use chat::{Event, Line};
 use room::Images;
 use setup::Setup;
 
@@ -70,6 +71,9 @@ struct Arguments {
     /// The folder for recordings, which must exist.
     #[arg(long)]
     recordings: Option<PathBuf>,
+    /// Add this many made-up messages per second to the first chat.
+    #[arg(long, default_value_t = 0)]
+    flood: u32,
     /// After that time, open these channels too, one each minute.
     #[arg(long, value_delimiter = ',')]
     more: Vec<String>,
@@ -137,6 +141,9 @@ async fn measure(window: WindowHandle<App>, arguments: &Arguments, cx: &mut Asyn
         AnyWindowHandle::from(window).update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))?;
         pause(0.3).await;
     }
+    if arguments.flood > 0 {
+        flood(window, arguments, cx);
+    }
     let next = keystroke("L");
     // A typed handle would hold on to the app while the key reaches it.
     let keyboard = AnyWindowHandle::from(window);
@@ -169,4 +176,21 @@ fn keystroke(name: &str) -> Keystroke {
     let shift = is_letter && name.chars().any(char::is_uppercase);
     let key_char = (is_letter && !control).then(|| name.to_owned());
     Keystroke { modifiers: Modifiers { control, shift, ..Modifiers::default() }, key: name.to_lowercase(), key_char }
+}
+
+/// Adds made-up messages to the first chat, in bunches as they arrive from Twitch.
+fn flood(window: WindowHandle<App>, arguments: &Arguments, cx: &AsyncApp) {
+    const BUNCHES: u32 = 20;
+    let (channel, count) = (arguments.channels[0].clone(), arguments.flood.div_ceil(BUNCHES));
+    cx.spawn(async move |cx| {
+        for bunch in 0.. {
+            cx.background_executor().timer(Duration::from_secs(1) / BUNCHES).await;
+            let messages =
+                (0..count).map(|number| Event::Message(channel.clone(), Line::made_up(bunch * count + number)));
+            if window.update(cx, |app, _, cx| app.hear(messages.collect(), cx)).is_err() {
+                return;
+            }
+        }
+    })
+    .detach();
 }

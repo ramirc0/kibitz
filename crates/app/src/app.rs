@@ -317,7 +317,8 @@ impl App {
         .detach();
     }
 
-    fn hear(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
+    /// Hands what happened in chat to its rooms.
+    pub fn hear(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
         let mut changes: HashMap<String, Vec<Change>> = HashMap::new();
         for event in events {
             let (channel, change): (_, Change) = match event {
