@@ -85,7 +85,6 @@ impl App {
                 for place in rules.into_iter().rev() {
                     self.delete_filter(place, window, cx);
                 }
-                self.page = None;
             }
             "e" => {
                 let note = self.memory.now.notes.get(&chatter).cloned().unwrap_or_default();

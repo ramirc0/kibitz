@@ -177,6 +177,10 @@ impl Room {
             self.anchor = self.anchor.filter(|anchor| *anchor < self.end());
             self.read = self.read.min(self.end());
         } else if self.shown > before {
+            // At its end, the list follows new messages. A place by pixels holds what the viewer reads.
+            if self.cursor.is_some() && self.list.logical_scroll_top().item_ix >= self.list.item_count() {
+                self.list.scroll_by(-(self.list.viewport_bounds().size.height + px(1.0)));
+            }
             self.list.splice(before..before, self.shown - before);
         }
         self.shown != before
@@ -312,8 +316,6 @@ impl Room {
         let number = number.clamp(self.first(), self.end() - 1);
         self.cursor = Some(number);
         self.list.scroll_to_reveal_item(number - self.first());
-        // Without a place of its own, the list would go on following new messages.
-        self.list.scroll_to(self.list.logical_scroll_top());
     }
 
     /// Moves the cursor down by `steps`, or up if they are negative. The first step puts it on the newest message.
@@ -774,5 +776,34 @@ mod tests {
         assert_eq!(room.text(0).expect("a text"), "nightferry: c");
         assert_eq!(room.text(-1).expect("a text"), "nightferry: b\nnightferry: c");
         assert_eq!(room.text(-9).expect("a text").lines().count(), 3);
+    }
+
+    #[gpui::test]
+    fn a_picked_message_stays_in_its_place(cx: &mut gpui::TestAppContext) {
+        let theme =
+            Theme::read(include_str!("../files/themes/quiet.kdl"), &gpui::FontFallbacks::from_fonts(Vec::new()));
+        cx.update(|cx| {
+            cx.set_global(theme.expect("a theme that ships"));
+            cx.set_global(Settings::default());
+            cx.set_global(Images::default());
+        });
+        let window = cx.add_window(|_, _| room((0..1000).map(|number| number.to_string())));
+        cx.run_until_parked();
+        for steps in [-1, -3] {
+            let place = |cx: &mut gpui::TestAppContext, change: &dyn Fn(&mut Room)| {
+                let update = |room: &mut Room, _: &mut Window, cx: &mut Context<Room>| {
+                    change(room);
+                    cx.notify();
+                };
+                window.update(cx, update).expect("an open window");
+                cx.run_until_parked();
+                window.read_with(cx, |room, _| room.cursor_area.get()).expect("an open window")
+            };
+            let before = place(cx, &|room| room.move_by(steps));
+            assert!(before.size.height > px(0.0));
+            let after = place(cx, &|room| (0..5).for_each(|_| room.add(line("new".to_owned()), KEPT)));
+            assert!((before.top() - after.top()).abs() <= px(1.0), "{before:?} {after:?}");
+            place(cx, &Room::follow);
+        }
     }
 }
