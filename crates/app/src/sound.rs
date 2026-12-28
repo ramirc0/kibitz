@@ -51,6 +51,9 @@ impl Waiting {
         let Some(start) = self.start else { return };
         let off = start - due;
         let mut silent = 0;
+        if off.abs() > TOLERANCE {
+            log::debug!("sound was {off:.2} s ahead");
+        }
         if off > TOLERANCE {
             silent = ((off * rate) as usize).min(out.len());
         } else if off < -TOLERANCE {

@@ -330,6 +330,7 @@ impl App {
         let Some((place, name)) = self.closed.pop() else { return self.say("No channel was closed", cx) };
         let place = place.min(self.tabs.len());
         self.open_channel_at(place, &name, cx);
+        self.note = None;
         if self.tabs.len() == 1 {
             self.arrive(false);
             return;
