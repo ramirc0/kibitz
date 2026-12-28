@@ -366,6 +366,8 @@ fn attributes<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
     text.split(&format!(" {name}=\"")).skip(1).filter_map(|rest| rest.split('"').next()).collect()
 }
 
+/// The site shows what settings are called on Linux.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_docs_are_up_to_date() {
     let is_update = std::env::var_os("UPDATE_DOCS").is_some();
