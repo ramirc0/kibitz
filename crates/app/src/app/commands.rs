@@ -483,11 +483,10 @@ impl App {
 
     /// The room that chat keys act on. Where all channels share a chat, that is the shared one.
     pub(super) fn room(&self) -> Option<&Entity<Room>> {
-        let previous = || self.tabs.iter().find(|tab| Some(&tab.name) == self.previous.as_ref());
         match self.focused {
             _ if matches!(self.page, Some(Page::Mentions)) => Some(&self.mentions),
             ChatPane::Mentions => Some(&self.mentions),
-            ChatPane::Last if previous().is_some() => previous().map(|tab| &tab.room),
+            ChatPane::Last if self.other_tab().is_some() => self.other_tab().map(|tab| &tab.room),
             _ if self.shares_chat() => Some(&self.everyone),
             _ => self.tabs.get(self.current).map(|tab| &tab.room),
         }

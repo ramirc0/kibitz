@@ -50,6 +50,12 @@ fn have(places: &[Place], is_wanted: impl Fn(&Pane) -> bool) -> bool {
     places.iter().any(|place| place.contains(&is_wanted))
 }
 
+/// The width of a window from which the list of channels has names.
+const LIST: f32 = 900.0;
+
+/// The width of that list with faces only.
+const FACES: f32 = 52.0;
+
 impl App {
     /// Whether the layout shows one chat for all channels.
     pub(super) fn shares_chat(&self) -> bool {
@@ -69,6 +75,11 @@ impl App {
         }
         let layout = self.layout().panes(self.is_tall(), self.second.is_some());
         layout.iter().filter_map(|place| self.shown(place, theme)).collect()
+    }
+
+    /// Whether the window is too narrow for the names in the list of channels.
+    fn collapses_list(&self) -> bool {
+        self.size.width < px(LIST)
     }
 
     /// Whether panes show that a layout has only for a moment.
@@ -196,7 +207,11 @@ impl App {
             }
             Pane::Channels => {
                 let list = area.occlude().bg(theme.panel).border_r_1().border_color(theme.line);
-                list.child(self.channels(theme, cx)).into_any_element()
+                let list = match self.collapses_list() {
+                    true => list.child(self.channel_faces(theme, cx)),
+                    false => list.child(self.channels(theme, cx)),
+                };
+                list.into_any_element()
             }
             Pane::Stills => {
                 area.occlude().bg(theme.panel).child(self.stills(size.width, size.height, theme, cx)).into_any_element()
@@ -371,7 +386,11 @@ impl Render for App {
         }
         let places = self.places(&theme);
         let window_size = size(f32::from(self.size.width), f32::from(self.size.height));
-        let mut placed = arrange(&places, window_size, &theme.measures());
+        let mut measures = theme.measures();
+        if self.collapses_list() {
+            measures.channels = FACES;
+        }
+        let mut placed = arrange(&places, window_size, &measures);
         // The line at the bottom stays readable under everything that lies over a picture.
         placed.sort_by_key(|placed| placed.is_over);
         let is_bare = placed.iter().any(|placed| placed.is_over);

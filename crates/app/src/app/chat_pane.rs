@@ -25,6 +25,12 @@ struct Head {
     /// Whether the note says that the messages are not those of now.
     is_away: bool,
 }
+    /// The channel that was watched before this one, or else the first one beside it.
+    pub(super) fn other_tab(&self) -> Option<&Tab> {
+        let others = || self.tabs.iter().enumerate().filter(|(place, _)| *place != self.current).map(|(_, tab)| tab);
+        others().find(|tab| Some(&tab.name) == self.previous.as_ref()).or_else(|| others().next())
+    }
+
 
 impl App {
     /// A chat and the line below it.
@@ -40,13 +46,12 @@ impl App {
         if shows_mentions {
             return self.mentions_pane(area, theme, cx);
         }
-        let previous = || self.tabs.iter().find(|tab| Some(&tab.name) == self.previous.as_ref());
         let (head, room) = match chatters {
             Chatters::Current => {
                 let tab = self.tabs.get(self.current);
                 (self.head(tab), tab.map(|tab| tab.room.clone()))
             }
-            Chatters::Last => match previous() {
+            Chatters::Last => match self.other_tab() {
                 Some(tab) => {
                     let viewers = tab.info.as_ref().filter(|info| info.since.is_some());
                     let note = viewers.map(|info| short(info.viewers));

@@ -228,6 +228,24 @@ impl App {
             .child(title("Open", Some(self.tabs.len())))
             .children(open)
             .child(more)
+    /// The faces of the open channels, for a narrow window.
+    pub(super) fn channel_faces(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let row = || div().relative().flex_none().w_full().h(px(44.0)).flex().items_center().justify_center();
+        let mark = || div().absolute().left_0().top(px(6.0)).bottom(px(6.0)).w(px(3.0)).bg(theme.current);
+        let faces = self.tabs.iter().enumerate().map(|(index, tab)| {
+            let row = row().id(("face", index)).cursor_pointer().hover(|row| row.bg(theme.picked));
+            row.child(clickable(&self.areas.clickable, Target::Channel(index)))
+                .children((index == self.current).then(mark))
+                .child(face(tab.info.as_ref(), tab.channel_name(), px(30.0), theme, cx))
+                .tooltip(hint::with_key(tab.title(), (index + 1).to_string()))
+                .on_click(cx.listener(move |app, _, window, cx| app.watch(index, window, cx)))
+        });
+        let faces: Vec<_> = faces.collect();
+        let more =
+            row().text_color(theme.dim).child(self.icon_button(Icon::Add, px(18.0), Command::PickChannel, theme, cx));
+        div().id("channel-faces").size_full().overflow_y_scroll().py(px(4.0)).children(faces).child(more)
+    }
+
             .child(title("Live now", self.account.is_some().then_some(count)))
             .children(signs_in)
             .children(follows)
