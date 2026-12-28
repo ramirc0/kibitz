@@ -38,7 +38,10 @@ impl Session {
     pub fn open(channel: &str) -> Result<Self> {
         let client = access::http_client();
         let parameters = access::usher_params();
-        let token = access::live_embed_access_token(&client, channel, &[])?;
+        let device = access::random_device_id();
+        // As an embedded player, a clean copy is often there at once. PLAYER_TYPE=site asks as the website does.
+        let player = std::env::var("PLAYER_TYPE").unwrap_or_else(|_| "embed".to_owned());
+        let token = access::live_access_token(&client, &device, channel, &player, &[])?;
         let url = access::live_master_url(channel, &parameters, &token);
         let answer = client.get(&url).send()?;
         if !answer.status().is_success() {
@@ -49,7 +52,7 @@ impl Session {
         if variants.is_empty() {
             bail!("no picture on offer");
         }
-        Ok(Self { channel: channel.to_owned(), client, device: access::random_device_id(), parameters, variants })
+        Ok(Self { channel: channel.to_owned(), client, device, parameters, variants })
     }
 
     /// What Twitch offers for this quality. Channels without 360p use the smallest quality above it.
@@ -136,7 +139,13 @@ impl Feed<'_> {
         let before = self.blocker.status.clone();
         let text = self.blocker.process(&self.session.client, text);
         self.note_ads(&before);
-        Ok(hls::parse_media(&text, &self.variant.url))
+        let mut playlist = hls::parse_media(&text, &self.variant.url);
+        if self.blocker.status.using_archive {
+            let (folder, _) = playlist.segments.last().and_then(|last| last.url.rsplit_once('/')).context("no copy")?;
+            let archive = self.session.client.get(format!("{folder}/index-dvr.m3u8")).send()?;
+            date_archive(&mut playlist, &archive.error_for_status()?.text()?);
+        }
+        Ok(playlist)
     }
 
     /// Logs when an ad break begins, changes or ends.
@@ -160,6 +169,21 @@ impl Feed<'_> {
 
     fn fetch(&self, url: &str) -> Result<Vec<u8>> {
         Ok(self.session.client.get(url).send()?.error_for_status()?.bytes()?.to_vec())
+    }
+}
+
+/// Gives the segments of an ad-free copy their dates back, which the ad blocker takes away.
+///
+/// The copy is the end of `archive`, the recording that Twitch makes while a channel is live. Some archives have no
+/// dates. They say when their last segment was added, which is within a second of its end.
+fn date_archive(copy: &mut MediaPlaylist, archive: &str) {
+    let updated = archive.lines().find_map(|line| line.strip_prefix("#ID3-EQUIV-TDTG:"));
+    let updated = updated.and_then(|time| chrono::NaiveDateTime::parse_from_str(time, "%Y-%m-%dT%H:%M:%S").ok());
+    let mut end = updated.map(|time| time.and_utc().timestamp() as f64);
+    let segments = hls::parse_media(archive, "https://example.com/").segments;
+    for (segment, original) in copy.segments.iter_mut().rev().zip(segments.iter().rev()) {
+        segment.program_date_time = original.program_date_time.or(end.map(|end| end - segment.duration));
+        end = segment.program_date_time;
     }
 }
 
@@ -198,6 +222,27 @@ mod tests {
 
     fn starts(next: Option<Moment>) -> Vec<i64> {
         new_segments(&playlist(), next).iter().map(|(start, _)| start.0 / 1_000_000).collect()
+    }
+
+    /// The starts of the two newest segments in a copy of an archive of three segments, ten seconds each.
+    fn starts_in_archive(dates: bool) -> Vec<i64> {
+        let segments: String = (0..3)
+            .map(|index| {
+                let date = format!("#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:01:{index}0.000Z\n");
+                format!("{}#EXTINF:10.000,\n{index}.ts\n", if dates { &date } else { "" })
+            })
+            .collect();
+        let archive = format!("#EXTM3U\n#ID3-EQUIV-TDTG:1970-01-01T00:01:30\n{segments}");
+        let copy = "#EXTM3U\n#EXTINF:10.000,live\n1.ts\n#EXTINF:10.000,live\n2.ts\n";
+        let mut copy = hls::parse_media(copy, "https://example.com/");
+        date_archive(&mut copy, &archive);
+        new_segments(&copy, Some(Moment(0))).iter().map(|(start, _)| start.0 / 1_000_000).collect()
+    }
+
+    #[test]
+    fn a_copy_from_the_archive_fits_into_the_timeline() {
+        assert_eq!(starts_in_archive(true), [70, 80]);
+        assert_eq!(starts_in_archive(false), [70, 80]);
     }
 
     #[test]

@@ -137,7 +137,8 @@ fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) -> Result<()> {
         let Some(segment) = shelf.at(from, Duration::from_millis(100)) else {
             continue;
         };
-        let behind = clock.due(Instant::now()) - segment.start;
+        // After an ad break, a segment can begin before the end of the last one.
+        let behind = clock.due(Instant::now()) - segment.start.max(from);
         if next.is_some() && behind > 0.0 && queue.showing.load(Ordering::Relaxed) {
             log::warn!("the stream stood still for {behind:.2} s");
             clock.shift(-behind);
@@ -153,6 +154,9 @@ fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) -> Result<()> {
                 let Some(moment) = frame.pts().map(Moment) else {
                     continue;
                 };
+                if next.is_some() && moment < from {
+                    continue;
+                }
                 // The picture before the one that is due still shows until then.
                 if moment + interval < clock.due(Instant::now()) {
                     queue.left_out.fetch_add(1, Ordering::Relaxed);
