@@ -27,6 +27,9 @@ pub const SHORT_DELAY: f64 = 4.0;
 /// Seconds behind the usual delay that nobody has to know about. Segments arrive a little early or late.
 const NEARLY_LIVE: f64 = 2.5;
 
+/// How long the picture runs well before it makes up for a stop. A shaky connection would only stop it again.
+const CALM: Duration = Duration::from_secs(20);
+
 /// Seconds of a stream that stay in memory.
 const KEPT: f64 = 30.0;
 
@@ -214,6 +217,8 @@ pub struct Screen {
     is_sharp: bool,
     /// Seconds between the newest segment and the picture.
     delay: f64,
+    /// Whether the viewer wants what is live, and did not pause or go back.
+    wants_live: bool,
 }
 
 /// The better quality of a stream, which loads while somebody watches.
@@ -234,7 +239,16 @@ impl Screen {
         let clock = Arc::new(clock);
         clock.shift((stream.warm.oldest()? - clock.due(Instant::now())).max(0.0));
         let playback = Playback::start(stream.warm.clone(), clock.clone());
-        Some(Self { stream, clock, playback, sharper: None, full: None, is_sharp: is_saved, delay })
+        Some(Self {
+            stream,
+            clock,
+            playback,
+            sharper: None,
+            full: None,
+            is_sharp: is_saved,
+            delay,
+            wants_live: !is_saved,
+        })
     }
 
     /// Notes what a recording that still runs has by now.
@@ -277,21 +291,35 @@ impl Screen {
 
     /// Changes how far behind it is. A picture that is live stays live.
     pub fn stay_behind(&mut self, delay: f64) {
-        let was_live = self.is_live();
         self.delay = delay;
-        if was_live {
+        if self.wants_live {
             self.go_live();
         }
     }
 
+    /// Goes back to what is live if the picture stopped for a late segment and has run well at `now` for a while.
+    pub fn catch_up(&mut self, now: Instant) {
+        if self.wants_live && !self.is_live() && self.clock.has_run(now) > CALM {
+            log::info!("{} catches up", self.stream.warm.name);
+            self.go_live();
+        }
+    }
+
+    /// What counts as live in every quality that it shows.
+    fn live(&self) -> Option<Moment> {
+        let warm = self.stream.live(self.delay)?;
+        let full = self.full.as_ref().and_then(|full| full.shelf.live(self.delay));
+        Some(full.map_or(warm, |full| full.min(warm)))
+    }
+
     /// Whether it shows the newest picture that it can.
     pub fn is_live(&self) -> bool {
-        self.stream.live(self.delay).is_none_or(|live| live - self.moment() < NEARLY_LIVE)
+        self.live().is_none_or(|live| live - self.moment() < NEARLY_LIVE)
     }
 
     /// The oldest and the newest moment that it can show.
     pub fn range(&self) -> Option<(Moment, Moment)> {
-        Some((self.stream.warm.oldest()?, self.stream.live(self.delay)?))
+        Some((self.stream.warm.oldest()?, self.live()?))
     }
 
     /// Starts to download this quality. It takes over by itself.
@@ -331,7 +359,7 @@ impl Screen {
     /// Goes back by `seconds`, or ahead if they are negative, as far as memory reaches.
     pub fn go_back(&mut self, seconds: f64) {
         // Without new segments, the clock runs past the last picture.
-        let shown = self.stream.live(self.delay).map_or(self.moment(), |live| live.min(self.moment()));
+        let shown = self.live().map_or(self.moment(), |live| live.min(self.moment()));
         self.go_to(shown + -seconds);
     }
 
@@ -341,6 +369,7 @@ impl Screen {
         let Some((oldest, live)) = self.range() else { return };
         let moment = moment.min(live).max(oldest);
         self.clock.shift(moment - self.clock.due(now));
+        self.wants_live = !self.is_saved() && self.is_live();
         let full = self.full.as_ref().map(|full| &full.shelf);
         let sharp = full.filter(|shelf| shelf.holds(moment));
         self.playback = Playback::start(sharp.unwrap_or(&self.stream.warm).clone(), self.clock.clone());
@@ -362,6 +391,7 @@ impl Screen {
     /// Stops at this picture, or goes on.
     pub fn pause_or_go_on(&mut self) {
         self.clock.pause_or_go_on(Instant::now());
+        self.wants_live = !self.is_saved() && !self.is_paused() && self.is_live();
     }
 
     /// Whether the picture stands still because the viewer wanted it.
@@ -432,6 +462,7 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::segment::Track;
 
     #[test]
     fn a_channel_loads_only_while_it_is_warm() {
@@ -448,6 +479,37 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         fs::remove_dir_all(cache).expect("cleaned up");
+    }
+
+    #[test]
+    fn a_picture_that_fell_behind_catches_up_unless_the_viewer_went_back() {
+        let cache = std::env::temp_dir().join(format!("catching-up-{}", std::process::id()));
+        let past = Arc::new(PastFolder::open(&cache, 0, 60.0).expect("a folder"));
+        let warm = Arc::new(Shelf::new(KEPT, None, "test".to_owned()));
+        for start in 0..14 {
+            let video = Track { parameters: ffmpeg_next::codec::Parameters::new(), packets: Vec::new() };
+            let start = Moment(start * 2_000_000);
+            warm.put(Segment { start, duration: 2.0, video, audio: None, bytes: Vec::new(), origin: Moment(0) });
+        }
+        warm.begin();
+        let stream = Arc::new(Stream { source: Source::Saved, warm, past });
+        let mut screen = Screen::open(stream, SHORT_DELAY).expect("a screen");
+        let now = Instant::now();
+
+        screen.clock.go_on_from(screen.moment() + -8.0, now).expect("a stop");
+        screen.catch_up(now + CALM / 2);
+        assert!(!screen.is_live());
+        screen.catch_up(now + CALM * 2);
+        assert!(screen.is_live());
+
+        screen.clock.go_on_from(screen.moment() + -8.0, now).expect("a stop");
+        screen.stay_behind(SHORT_DELAY + 1.0);
+        assert!(screen.is_live(), "another delay counts at once");
+
+        screen.go_back(8.0);
+        screen.catch_up(now + CALM * 2);
+        assert!(!screen.is_live());
+        fs::remove_dir_all(cache).ok();
     }
 
     #[test]

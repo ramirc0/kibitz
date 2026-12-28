@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Seconds that the picture waits after a stop, so that the next small delay does not stop it again.
-const RESERVE: f64 = 2.0;
+pub const RESERVE: f64 = 2.0;
 
 /// A moment in a stream: the date that its playlist gives, in microseconds since 1970.
 ///
@@ -84,6 +84,11 @@ impl Clock {
     pub fn stands_still(&self, now: Instant) -> bool {
         let reading = self.reading();
         reading.is_paused || now < reading.time
+    }
+
+    /// How long the clock has run at `now` without a stop.
+    pub fn has_run(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.reading().time)
     }
 
     /// Moves the clock ahead by `seconds`, or back if they are negative.

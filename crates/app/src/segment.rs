@@ -13,7 +13,7 @@ use ffmpeg_next::format::context::{Input, StreamIo};
 use ffmpeg_next::{Packet, Rational, codec, format, media};
 use recorder::{Piece, Rewind};
 
-use crate::moment::{Clock, Moment};
+use crate::moment::{Clock, Moment, RESERVE};
 
 /// Seconds by which a keyframe may come after the moment from which it is needed.
 const KEYFRAME_ERROR: f64 = 0.1;
@@ -301,6 +301,9 @@ impl Past {
     }
 }
 
+/// Seconds for which a long segment counts. More of them may follow in the same ad break.
+const LATELY: f64 = 20.0;
+
 /// What keeps a stream from going on as usual.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -436,14 +439,15 @@ impl Shelf {
 
     /// A clock that stays `delay` seconds behind the stream, once the first segments are here.
     ///
+    /// While segments are too long for that, it stays as far behind as they need.
     /// The delay counts from the arrival of the newest segment, so it is the same whenever this is called.
     pub fn clock(&self, delay: f64) -> Option<Clock> {
         let segments = self.segments();
         let arrived = *self.arrived.lock().unwrap_or_else(PoisonError::into_inner);
-        segments
-            .back()
-            .filter(|_| self.has_begun.load(Ordering::Relaxed))
-            .map(|newest| Clock::new(arrived, newest.end() + -delay))
+        let newest = segments.back().filter(|_| self.has_begun.load(Ordering::Relaxed))?;
+        let lately = segments.iter().filter(|segment| newest.end() - segment.end() < LATELY);
+        let longest = lately.map(|segment| segment.duration).fold(0.0, f64::max);
+        Some(Clock::new(arrived, newest.end() + -delay.max(longest + RESERVE)))
     }
 
     /// The moment that is `delay` seconds behind the newest one, or the end if nothing follows.
@@ -522,8 +526,29 @@ mod tests {
         let origin = Moment(0);
         shelf.put(Segment { start: Moment(0), duration: 2.0, video, audio: None, bytes: Vec::new(), origin });
         shelf.begin();
-        // The segment arrived just now, so the clock is past its end already.
-        assert_eq!(shelf.live(-5.0), Some(Moment(2_000_000)));
-        assert!(shelf.live(1.0) < Some(Moment(1_900_000)));
+        assert!(shelf.live(4.0) < Some(Moment(1_900_000)));
+        *shelf.arrived.lock().expect("a time") = Instant::now().checked_sub(Duration::from_secs(9)).expect("a time");
+        assert_eq!(shelf.live(4.0), Some(Moment(2_000_000)));
+    }
+
+    #[test]
+    fn live_is_further_behind_while_segments_are_long() {
+        let shelf = Shelf::new(60.0, None, String::new());
+        shelf.begin();
+        let mut end = 0.0;
+        let mut behind_after = |durations: &[f64]| {
+            for duration in durations {
+                let video = Track { parameters: codec::Parameters::new(), packets: Vec::new() };
+                let start = Moment(0) + end;
+                let duration = *duration;
+                shelf.put(Segment { start, duration, video, audio: None, bytes: Vec::new(), origin: Moment(0) });
+                end += duration;
+            }
+            (Moment(0) + end - shelf.live(4.0).expect("a moment")).round()
+        };
+        assert_eq!(behind_after(&[2.0; 3]), 4.0);
+        assert_eq!(behind_after(&[10.0]), 12.0);
+        assert_eq!(behind_after(&[2.0; 5]), 12.0);
+        assert_eq!(behind_after(&[2.0; 5]), 4.0);
     }
 }
