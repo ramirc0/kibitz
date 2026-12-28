@@ -21,6 +21,18 @@ const PLAYLIST_INTERVAL: f64 = 1.0;
 /// Refused requests in a row after which a stream counts as over.
 const PATIENCE: u32 = 5;
 
+/// How long the archive of a channel is left alone after it did not help.
+const ARCHIVE_RETRY: Duration = Duration::from_secs(60);
+
+/// How long the archive may take for its next segment. Usually it has one every 10 s.
+const ARCHIVE_PATIENCE: Duration = Duration::from_secs(30);
+
+/// Seconds by which the dates of an archive can be wrong.
+const DATE_ERROR: f64 = 5.0;
+
+/// Missing seconds that a recording looks for in the archive.
+const GAP: f64 = 1.0;
+
 /// Height of the copies without ads that Twitch gives to small players.
 const SMALL_COPY: u32 = 360;
 
@@ -76,7 +88,10 @@ impl Session {
     /// Asks Twitch for the stream of `channel`.
     pub fn open(channel: &str) -> Result<Self> {
         let client = access::http_client();
-        let parameters = access::usher_params();
+        let mut parameters = access::usher_params();
+        // More than 1080p comes only in the newer formats.
+        parameters.retain(|(name, _)| name != "supported_codecs");
+        parameters.push(("supported_codecs".to_owned(), "av1,h265,h264".to_owned()));
         let device = access::random_device_id();
         let account = website_token();
         // As an embedded player, a clean copy is often there at once. Only the website gets more than 1080p.
@@ -100,6 +115,21 @@ impl Session {
         chosen(&self.variants, quality, |variant| variant.resolution.map_or(0, |(_, height)| height))
     }
 
+    /// The archive of the stream that runs now, in the quality of `variant` or the closest one.
+    fn archive_url(&self, variant: &Variant) -> Result<String> {
+        let id = access::live_recording_archive_id(&self.client, &self.channel)?.context("the channel keeps none")?;
+        let token = access::vod_access_token(&self.client, &self.device, &id, website_token().as_slice())?;
+        let master = access::vod_master_url(&id, &self.parameters, &token);
+        let answer = self.client.get(&master).send().and_then(reqwest::blocking::Response::error_for_status);
+        let mut variants = hls::parse_master(&answer.map_err(reqwest::Error::without_url)?.text()?, &master);
+        variants.retain(|variant| !variant.is_audio_only());
+        let lines = |variant: &Variant| variant.resolution.map_or(0, |(_, height)| height);
+        if variants.is_empty() {
+            bail!("no picture on offer");
+        }
+        Ok(chosen(&variants, Quality::UpTo(lines(variant)), lines).url.clone())
+    }
+
     /// Puts the segments of one quality on `shelf` until the stream ends or `ended` is set.
     ///
     /// It begins with the segment that holds `from`, or else with the last ones that the playlist has.
@@ -107,7 +137,20 @@ impl Session {
         let variant = self.variant(quality);
         let mut blocker = AdBlocker::new(true, &self.channel, self.parameters.clone(), self.device.clone(), Vec::new());
         blocker.set_target_variant(variant);
-        Feed { session: self, blocker, variant, shelf, next: from, head: None, ended }.run()
+        Feed {
+            session: self,
+            blocker,
+            variant,
+            shelf,
+            next: from,
+            head: None,
+            origin: None,
+            shift: 0.0,
+            archive: Archive::default(),
+            wants_best: quality == Quality::Recorded,
+            ended,
+        }
+        .run()
     }
 }
 
@@ -115,6 +158,7 @@ impl Session {
 fn chosen<T>(variants: &[T], quality: Quality, lines: impl Fn(&T) -> u32) -> &T {
     let best = &variants[0];
     match quality {
+        Quality::Recorded => best,
         Quality::UpTo(most) => {
             let smallest = || variants.iter().min_by_key(|variant| lines(variant));
             variants.iter().find(|variant| lines(variant) <= most).or_else(smallest).unwrap_or(best)
@@ -132,6 +176,21 @@ struct Head {
     bytes: Vec<u8>,
 }
 
+/// The recording that Twitch makes while a channel is live, if the channel wants one. It has no ads.
+#[derive(Default)]
+struct Archive {
+    /// The playlist in the quality of the stream.
+    url: Option<String>,
+    /// The address of the last segment that came from there.
+    taken: Option<String>,
+    /// Since when there is nothing new.
+    waits_since: Option<Instant>,
+    /// When it did not help.
+    failed: Option<Instant>,
+    /// Whether the newest playlist is from there.
+    is_used: bool,
+}
+
 /// Brings the segments of one quality from Twitch to a shelf.
 struct Feed<'a> {
     session: &'a Session,
@@ -141,6 +200,13 @@ struct Feed<'a> {
     /// Where the next segment starts. Segments that end before it are left out.
     next: Option<Moment>,
     head: Option<Head>,
+    /// The origin of the newest segment.
+    origin: Option<Moment>,
+    /// Seconds from the date of the newest segment in the playlist to its start.
+    shift: f64,
+    archive: Archive,
+    /// Whether a better copy is worth waiting for.
+    wants_best: bool,
     ended: &'a AtomicBool,
 }
 
@@ -179,17 +245,22 @@ impl Feed<'_> {
         let asked = Instant::now();
         let playlist = self.playlist()?;
         let listed = asked.elapsed().as_secs_f64();
-        for (start, segment) in new_segments(&playlist, self.next) {
+        let from = self.next.map(|next| next + if self.archive.is_used { -DATE_ERROR } else { -self.shift });
+        for (start, segment) in new_segments(&playlist, from) {
             let asked = Instant::now();
             let mut bytes = self.head(segment.map.as_deref())?;
             bytes.extend(self.fetch(&segment.url)?);
             if self.ended.load(Ordering::Relaxed) {
                 break;
             }
-            self.next = Some(start + segment.duration);
             self.note_arrival(start + segment.duration, segment.duration, listed, asked.elapsed().as_secs_f64());
             match Segment::read(bytes, start, segment.duration) {
-                Ok(segment) => self.shelf.put(segment),
+                Ok(arrived) => {
+                    if self.archive.is_used {
+                        self.archive.taken = Some(segment.url.clone());
+                    }
+                    self.take(arrived);
+                }
                 // Twitch sends segments without a picture when a stream breaks off.
                 Err(error) => log::info!("a segment of {} cannot be read: {error:#}", self.session.channel),
             }
@@ -203,7 +274,24 @@ impl Feed<'_> {
         let before = self.blocker.status.clone();
         let text = self.blocker.process(&self.session.client, text);
         self.note_ads(&before);
+        self.archive.is_used = false;
         let mut playlist = hls::parse_media(&text, &self.variant.url);
+        let is_behind = self.wants_best
+            && (self.ad_trouble().is_some() || has_gap(&playlist, self.next.map(|next| next + -self.shift)));
+        let is_wanted = self.blocker.status.using_archive || is_behind;
+        if is_wanted && self.archive.failed.is_none_or(|failed| failed.elapsed() > ARCHIVE_RETRY) {
+            match self.archived() {
+                Ok(playlist) => {
+                    (self.archive.is_used, self.archive.failed) = (true, None);
+                    return Ok(playlist);
+                }
+                Err(error) if is_unreachable(&error) => return Err(error),
+                Err(error) => {
+                    log::info!("{} has no archive in {}: {error:#}", self.session.channel, self.variant.name);
+                    self.archive = Archive { failed: Some(Instant::now()), ..Archive::default() };
+                }
+            }
+        }
         if self.blocker.status.using_archive {
             let (folder, _) = playlist.segments.last().and_then(|last| last.url.rsplit_once('/')).context("no copy")?;
             let archive = self.fetch(&format!("{folder}/index-dvr.m3u8"))?;
@@ -212,14 +300,62 @@ impl Feed<'_> {
         Ok(playlist)
     }
 
+    /// Puts what is new of a segment on the shelf.
+    fn take(&mut self, arrived: Segment) {
+        let dated = arrived.origin;
+        let placed = if self.archive.is_used {
+            on_the_clock_of(self.origin, arrived, 0.0)
+        } else if self.wants_best {
+            on_the_clock_of(self.origin, arrived, self.shift)
+        } else {
+            arrived
+        };
+        if !self.archive.is_used {
+            self.shift = placed.origin - dated;
+        }
+        self.origin = Some(placed.origin);
+        let new = match self.next {
+            Some(next) if self.archive.is_used || self.wants_best => {
+                (placed.end() - next > OVERLAP).then(|| placed.starting_at(next))
+            }
+            _ => Some(placed),
+        };
+        if let Some(new) = new {
+            self.next = Some(new.end());
+            self.shelf.put(new);
+        }
+    }
+
+    /// What the archive has after the last segment from there, in the quality of the stream.
+    fn archived(&mut self) -> Result<MediaPlaylist> {
+        let url = match &self.archive.url {
+            Some(url) => url.clone(),
+            None => self.session.archive_url(self.variant)?,
+        };
+        let text = String::from_utf8(self.fetch(&url)?)?;
+        let mut playlist = hls::parse_media(&text, &url);
+        date_archive(&mut playlist, &text);
+        // The stream goes on, and what follows comes from there.
+        playlist.end_list = false;
+        let taken = playlist.segments.iter().position(|segment| Some(&segment.url) == self.archive.taken.as_ref());
+        playlist.segments.drain(..taken.map_or(0, |taken| taken + 1));
+        self.archive.url = Some(url);
+        if taken.is_none() || !playlist.segments.is_empty() {
+            self.archive.waits_since = None;
+        } else if self.archive.waits_since.get_or_insert_with(Instant::now).elapsed() > ARCHIVE_PATIENCE {
+            bail!("nothing new came");
+        }
+        Ok(playlist)
+    }
+
     /// What the viewer has to know about an ad break.
     fn ad_trouble(&self) -> Option<Trouble> {
-        let AdStatus { showing_ad, backup_player_type, using_archive, .. } = &self.blocker.status;
+        let AdStatus { showing_ad, backup_player_type, .. } = &self.blocker.status;
         let is_large = self.variant.resolution.is_some_and(|(_, height)| height > SMALL_COPY);
         match backup_player_type.as_deref() {
-            _ if !showing_ad || *using_archive => None,
+            _ if !showing_ad || self.archive.is_used => None,
             None => Some(Trouble::NoCopy),
-            Some("autoplay" | "picture-by-picture") if is_large => Some(Trouble::SmallCopy),
+            Some("autoplay" | "picture-by-picture" | "archive") if is_large => Some(Trouble::SmallCopy),
             Some(_) => None,
         }
     }
@@ -265,6 +401,23 @@ impl Feed<'_> {
 /// Whether a request got no answer at all.
 fn is_unreachable(error: &anyhow::Error) -> bool {
     error.downcast_ref::<reqwest::Error>().is_some_and(|error| error.status().is_none())
+}
+
+/// Whether something is missing between `next` and what a playlist still has.
+fn has_gap(playlist: &MediaPlaylist, next: Option<Moment>) -> bool {
+    let first = new_segments(playlist, next).first().map(|(start, _)| *start);
+    next.zip(first).is_some_and(|(next, first)| first - next > GAP)
+}
+
+/// The segment where the clock of the stream says that it belongs, which had its zero at `origin`.
+///
+/// The dates of an archive are not exact, and those of a stream jump after each ad break by about a second. They were
+/// wrong by `shift` seconds before. If this is a much larger jump, the stream started its clock again.
+fn on_the_clock_of(origin: Option<Moment>, segment: Segment, shift: f64) -> Segment {
+    match origin.map(|origin| origin - segment.origin) {
+        Some(error) if (error - shift).abs() < DATE_ERROR => segment.moved(error),
+        _ => segment,
+    }
 }
 
 /// Gives the segments of an ad-free copy their dates back, which the ad blocker takes away.
@@ -318,6 +471,7 @@ fn new_segments(playlist: &MediaPlaylist, next: Option<Moment>) -> Vec<(Moment, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::segment::Arrived;
 
     fn playlist() -> MediaPlaylist {
         let segments: String = (0..5)
@@ -356,6 +510,78 @@ mod tests {
         assert_eq!(lines(Quality::UpTo(720), &[1440, 1080, 480, 360]), 480);
         assert_eq!(lines(Quality::UpTo(480), &[1080, 720]), 720);
         assert_eq!((lines(Quality::Warm, &usual), lines(Quality::Warm, &[1080, 720])), (360, 720));
+    }
+
+    #[test]
+    fn a_recording_misses_what_the_playlist_no_longer_has() {
+        let second = |second: i64| Some(Moment(second * 1_000_000));
+        let mut later = playlist();
+        later.segments.drain(..2);
+        assert!(!has_gap(&later, None));
+        assert!(!has_gap(&later, second(4)));
+        assert!(!has_gap(&later, second(7)));
+        assert!(!has_gap(&later, second(20)));
+        assert!(has_gap(&later, second(2)));
+    }
+
+    #[test]
+    fn a_segment_from_the_archive_goes_on_where_the_stream_broke_off() {
+        let bytes = include_bytes!("../tests/files/three-keyframes.ts");
+        let second = |second: i64| Moment(second * 1_000_000);
+        let read = |start| Segment::read(bytes.to_vec(), second(start), 6.0).expect("a segment");
+        let placed = |start, shift| {
+            let segment = on_the_clock_of(Some(read(10).origin), read(start), shift);
+            (segment.start - second(0)).round()
+        };
+        // The archive says that it starts at 11 s, but by the clock of the stream it is 10 s.
+        assert_eq!(placed(11, 0.0), 10.0);
+        // The stream broke off for a minute, and its clock began again.
+        assert_eq!(placed(70, 0.0), 70.0);
+        // After many ad breaks, the dates are wrong by more.
+        assert_eq!(placed(20, -9.0), 10.0);
+    }
+
+    /// Needs the network, and the names of live channels in `CHANNELS`. Some channels keep no archive.
+    #[test]
+    #[ignore = "asks Twitch"]
+    fn a_recording_gets_what_it_missed_in_full_quality() {
+        let channels = std::env::var("CHANNELS").expect("channels");
+        thread::scope(|scope| {
+            for channel in channels.split(',') {
+                scope.spawn(move || {
+                    let session = Session::open(channel).expect("a live channel");
+                    let lines = session.variant(Quality::Recorded).resolution.map(|(_, height)| height);
+                    let (shelf, ended) = (Shelf::new(600.0, None, channel.to_owned()), AtomicBool::new(false));
+                    let from = Moment::now() + -90.0;
+                    thread::scope(|scope| {
+                        scope.spawn(|| session.follow(Quality::Recorded, &shelf, Some(from), &ended));
+                        thread::sleep(Duration::from_secs(55));
+                        ended.store(true, Ordering::Relaxed);
+                    });
+                    let mut next = from;
+                    while let Some(segment) = shelf.at(next, Duration::ZERO) {
+                        let (start, missing) = (segment.start - from, segment.start - next);
+                        println!(
+                            "{channel}: {start:.2} s, {:.2} s long, {missing:.2} s missing, {}, clock {:.2}",
+                            segment.duration,
+                            segment.video.description(),
+                            segment.start - segment.origin
+                        );
+                        next = segment.end();
+                    }
+                    assert_eq!(shelf.trouble(), None);
+                    assert!(next - from > 90.0);
+                    let segments = shelf.stretch(from, next);
+                    for pair in segments.windows(2) {
+                        assert!((pair[1].start() - (pair[0].start() + pair[0].duration())).abs() < 0.1, "{channel}");
+                    }
+                    for segment in segments {
+                        let Arrived::Here(segment) = segment else { continue };
+                        assert_eq!(Some(segment.video.lines() as u32), lines);
+                    }
+                });
+            }
+        });
     }
 
     #[test]

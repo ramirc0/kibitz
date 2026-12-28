@@ -226,7 +226,14 @@ mod tests {
 
     fn segment(start: i64) -> Segment {
         let video = Track { parameters: ffmpeg_next::codec::Parameters::new(), packets: Vec::new() };
-        Segment { start: Moment(start * SECOND), duration: 2.0, video, audio: None, bytes: Vec::new() }
+        Segment {
+            start: Moment(start * SECOND),
+            duration: 2.0,
+            video,
+            audio: None,
+            bytes: Vec::new(),
+            origin: Moment(0),
+        }
     }
 
     fn shelf(starts: impl Iterator<Item = i64>) -> Shelf {

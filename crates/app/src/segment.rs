@@ -15,6 +15,9 @@ use recorder::{Piece, Rewind};
 
 use crate::moment::{Clock, Moment};
 
+/// Seconds by which a keyframe may come after the moment from which it is needed.
+const KEYFRAME_ERROR: f64 = 0.1;
+
 /// The packets of one kind in a segment. Their timestamps are moments.
 pub struct Track {
     /// What a decoder needs to know before the first packet.
@@ -54,6 +57,8 @@ pub struct Segment {
     pub audio: Option<Track>,
     /// The segment as it arrived, for recording.
     pub bytes: Vec<u8>,
+    /// The moment at which the clock of the stream itself was at zero. Every copy of a stream has the same clock.
+    pub origin: Moment,
 }
 
 // SAFETY: `codec::Parameters` is the only part that is not `Sync` on its own. A segment never changes after
@@ -73,7 +78,22 @@ impl Segment {
             video: dated(video, first, start),
             audio: audio.map(|track| dated(track, first, start)),
             bytes,
+            origin: start + -first,
         })
+    }
+
+    /// The same segment from the last keyframe on that is needed to show `moment`.
+    pub fn starting_at(self, moment: Moment) -> Self {
+        let is_early = |packet: &&Packet| {
+            packet.is_key() && packet.pts().is_some_and(|time| Moment(time) - moment < KEYFRAME_ERROR)
+        };
+        let keyframe = self.video.packets.iter().skip(1).rfind(is_early);
+        let shorter = keyframe.and_then(|packet| {
+            let start = Moment(packet.pts()?);
+            let bytes = without_start(&self.bytes, usize::try_from(packet.position()).ok()?)?;
+            Self::read(bytes, start, self.end() - start).ok()
+        });
+        shorter.unwrap_or(self)
     }
 
     /// The same segment, moved by `seconds`.
@@ -92,6 +112,7 @@ impl Segment {
             video: moved(&self.video),
             audio: self.audio.as_ref().map(moved),
             bytes: self.bytes.clone(),
+            origin: self.origin + seconds,
         }
     }
 
@@ -99,6 +120,34 @@ impl Segment {
     pub fn end(&self) -> Moment {
         self.start + self.duration
     }
+}
+
+/// The bytes of a segment from the part on that holds the packet at `position`.
+///
+/// Twitch puts longer segments together from shorter ones, and each of these can be read without the ones before.
+fn without_start(bytes: &[u8], position: usize) -> Option<Vec<u8>> {
+    const TS_PACKET: usize = 188;
+    if bytes.first() == Some(&0x47) {
+        // Every part begins with the table of what the stream has, which is packet 0.
+        let is_table =
+            |start: &usize| bytes.get(start + 1..start + 3).is_some_and(|id| id[0] & 0x1f == 0 && id[1] == 0);
+        let part = (0..=position / TS_PACKET).rev().map(|index| index * TS_PACKET).find(is_table)?;
+        return Some(bytes[part..].to_vec());
+    }
+    // An MP4 has boxes. The ones before the first `moof` are its head, and each part begins with a `moof`.
+    let (mut start, mut parts) = (0, Vec::new());
+    while let Some(head) = bytes.get(start..start + 8) {
+        if &head[4..] == b"moof" {
+            parts.push(start);
+        }
+        let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        if length < 8 {
+            return None;
+        }
+        start += length;
+    }
+    let part = parts.iter().rfind(|part| **part <= position)?;
+    Some([&bytes[..parts[0]], &bytes[*part..]].concat())
 }
 
 /// Packets together with the unit of their timestamps.
@@ -176,6 +225,7 @@ pub fn read_recording(path: &Path, start: Moment) -> Result<Vec<Segment>> {
             video: within(&video, pair[0], pair[1]),
             audio: audio.as_ref().map(|audio| within(audio, pair[0], pair[1])),
             bytes: Vec::new(),
+            origin: start + -first,
         })
         .collect())
 }
@@ -448,10 +498,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_segment_can_begin_at_a_later_keyframe() {
+        let files: [&[u8]; 2] =
+            [include_bytes!("../tests/files/three-keyframes.ts"), include_bytes!("../tests/files/three-keyframes.mp4")];
+        for bytes in files {
+            let read = || Segment::read(bytes.to_vec(), Moment(10_000_000), 6.0).expect("a segment");
+            let whole = read();
+            let last = read().starting_at(Moment(13_950_000));
+            assert!((last.start - Moment(14_000_000)).abs() < 0.01);
+            assert!((last.end() - whole.end()).abs() < 0.01);
+            assert!((last.origin - whole.origin).abs() < 0.01);
+            assert_eq!((whole.video.packets.len(), last.video.packets.len()), (30, 10));
+            assert!(last.audio.expect("sound").packets.len() >= 14);
+            assert!((read().starting_at(Moment(13_000_000)).start - Moment(12_000_000)).abs() < 0.01);
+            assert_eq!(read().starting_at(Moment(11_000_000)).start, whole.start);
+        }
+    }
+
+    #[test]
     fn what_is_live_ends_with_the_last_segment() {
         let shelf = Shelf::new(60.0, None, String::new());
         let video = Track { parameters: codec::Parameters::new(), packets: Vec::new() };
-        shelf.put(Segment { start: Moment(0), duration: 2.0, video, audio: None, bytes: Vec::new() });
+        let origin = Moment(0);
+        shelf.put(Segment { start: Moment(0), duration: 2.0, video, audio: None, bytes: Vec::new(), origin });
         shelf.begin();
         // The segment arrived just now, so the clock is past its end already.
         assert_eq!(shelf.live(-5.0), Some(Moment(2_000_000)));

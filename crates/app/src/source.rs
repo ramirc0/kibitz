@@ -17,6 +17,8 @@ pub enum Quality {
     Warm,
     /// The best quality on offer whose pictures have at most this many lines.
     UpTo(u32),
+    /// The best quality throughout, for recordings. They can wait for a copy that comes later.
+    Recorded,
 }
 
 impl Quality {

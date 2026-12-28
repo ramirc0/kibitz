@@ -165,7 +165,7 @@ fn follow(name: &str, shelf: &Shelf, ended: &AtomicBool, progress: &Mutex<Progre
         match Source::open(name) {
             Ok(source) => {
                 let from = shelf.newest();
-                if let Err(error) = source.follow(Quality::BEST, shelf, from, ended) {
+                if let Err(error) = source.follow(Quality::Recorded, shelf, from, ended) {
                     log::warn!("the recording of {name} lost its stream: {error:#}");
                 }
                 lost = Instant::now();
