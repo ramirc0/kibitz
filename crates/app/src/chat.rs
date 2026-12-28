@@ -403,6 +403,16 @@ impl Chat {
     }
 }
 
+/// The image of an emote at twice its usual size, which stays sharp on screens with small pixels.
+pub fn image_of(emote: &Emote) -> SharedString {
+    match emote.provider {
+        Provider::Twitch => emotes::twitch_emote_url(&emote.id, "2.0").into(),
+        // Not every one of these has a second size.
+        Provider::Ffz => emote.url_large.clone().into(),
+        _ => emote.url.replace("/1x.", "/2x.").into(),
+    }
+}
+
 /// A task that ends when this is dropped.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
@@ -755,7 +765,7 @@ fn pieces<'a>(text: &str, twitch: &[TwitchEmoteRange], known: impl Fn(&str) -> O
             Piece::Emote { name, url, from: Provider::Twitch, is_stacked: false }
         } else if let Some(emote) = known(word) {
             let is_stacked = emote.zero_width && matches!(pieces.last(), Some(Piece::Emote { .. }));
-            Piece::Emote { name, url: emote.url.clone().into(), from: emote.provider, is_stacked }
+            Piece::Emote { name, url: image_of(emote), from: emote.provider, is_stacked }
         } else if address(word).is_some() {
             Piece::Link(name)
         } else if word.len() > 1 && word.starts_with('@') {

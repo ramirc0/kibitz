@@ -63,7 +63,7 @@ impl Badges {
 
 /// Asks Twitch, signed out, for the badges of a channel or for those that work everywhere.
 pub async fn of_twitch(http: &reqwest::Client, channel: Option<&str>) -> Result<TwitchBadgeMap> {
-    const FIELDS: &str = "{ setID version title imageURL(size: DOUBLE) }";
+    const FIELDS: &str = "{ setID version title imageURL(size: QUADRUPLE) }";
     let (query, place) = match channel {
         Some(_) => (
             format!("query($login: String) {{ user(login: $login) {{ broadcastBadges {FIELDS} }} }}"),

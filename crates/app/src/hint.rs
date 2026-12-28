@@ -36,7 +36,7 @@ impl Render for Hint {
             .border_1()
             .border_color(theme.edge)
             .rounded(theme.radius);
-        frame.children(self.image.clone().map(|image| img(image).h(px(72.0)))).child(words)
+        frame.children(self.image.clone().map(|image| img(image).h(px(56.0)))).child(words)
     }
 }
 

@@ -9,6 +9,7 @@ use super::elements::raised;
 use super::panes::keeping_focus;
 use super::player::remember;
 use super::{App, Mode};
+use crate::chat::image_of;
 use crate::room::Images;
 use crate::theme::Theme;
 
@@ -56,7 +57,7 @@ impl App {
                 let found = names.iter().filter_map(|name| emotes.iter().find(|emote| emote.name == *name));
                 let completions = found.map(|emote| Completion {
                     text: emote.name.clone().into(),
-                    url: Some(emote.url.clone().into()),
+                    url: Some(image_of(emote)),
                     from: emote.provider.label().into(),
                 });
                 completions.collect()

@@ -207,9 +207,10 @@ impl App {
         if keys.is_empty() {
             return None;
         }
+        let longest = keys.iter().map(|(typed, _)| typed.chars().count()).max().unwrap_or(1);
         let rows = keys.into_iter().map(|(typed, command)| {
             let does = command.does();
-            let typed = div().w(px(64.0)).flex_none().flex().justify_end().child(key(typed, theme));
+            let typed = div().w(px(8.0 * longest as f32 + 12.0)).flex_none().flex().child(key(typed, theme));
             div().flex().items_center().gap(px(14.0)).child(typed).child(does)
         });
         let title = div()
