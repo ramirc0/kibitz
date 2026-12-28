@@ -120,8 +120,8 @@ impl App {
     pub(super) fn hear_not_signed_in(&mut self, problem: String, cx: &mut Context<Self>) {
         self.account = None;
         match &mut self.page {
-            Some(Page::SignIn(state)) => *state = SignIn::Failed(problem.into()),
-            _ => self.say(format!("Signed out: {problem}"), cx),
+            Some(Page::SignIn(state)) => *state = SignIn::Failed(in_short(&problem).into()),
+            _ => self.say(format!("Signed out: {}", in_short(&problem)), cx),
         }
         cx.notify();
     }
@@ -157,7 +157,7 @@ impl App {
                 .rounded(look.radius)
                 .child(letters)
         };
-        let page = raised(look).w(px(520.0)).max_w(relative(0.92)).px(px(30.0)).py(px(26.0));
+        let page = raised(look).w(px(640.0)).max_w(relative(0.92)).px(px(30.0)).py(px(26.0));
         let page = page.flex().flex_col().gap(px(15.0)).child(heading("Sign in to Twitch", 22.0, look));
         let page = match state {
             SignIn::NoClient => page.child(div().text_color(look.dim).child("This build has no client ID.")),
@@ -165,8 +165,7 @@ impl App {
             SignIn::Waiting(shown) => {
                 let left = shown.until.saturating_duration_since(Instant::now()).as_secs_f64();
                 let left = div().text_color(look.dim).child(duration(left));
-                let row =
-                    div().flex().items_center().gap(px(16.0)).child(button("Open twitch.tv/activate")).child(left);
+                let row = div().flex().items_center().gap(px(16.0)).child(button("Open Twitch")).child(left);
                 page.child(code(shown.letters.clone())).child(row)
             }
             SignIn::Failed(problem) => page
@@ -175,5 +174,24 @@ impl App {
         };
         let page = page.on_mouse_down_out(cx.listener(|app, _, _, cx| app.close_page(cx)));
         div().absolute().inset_0().flex().items_center().justify_center().child(page)
+    }
+}
+
+/// What Twitch says in an answer that it sends for programs, or the whole text.
+fn in_short(problem: &str) -> String {
+    let answer = problem.find('{').and_then(|start| serde_json::from_str::<serde_json::Value>(&problem[start..]).ok());
+    let message = answer.as_ref().and_then(|answer| answer["message"].as_str());
+    message.map_or_else(|| problem.to_owned(), |message| format!("Twitch: {message}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_for_programs_is_shortened() {
+        let problem = r#"device authorization failed: {"status":400,"message":"invalid client"}"#;
+        assert_eq!(in_short(problem), "Twitch: invalid client");
+        assert_eq!(in_short("no connection"), "no connection");
     }
 }
