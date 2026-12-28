@@ -1,0 +1,21 @@
+<p><kbd>Space ,</kbd> opens the settings. <kbd>J</kbd> and <kbd>K</kbd> change the page, and <kbd>a</kbd> shows the advanced ones.</p>
+<p><a href="pictures/settings.webp"><img src="pictures/settings.webp" alt="The settings page for recordings"></a></p>
+
+<h2 id="file">The file</h2>
+<p>Changes land in <code>~/.config/{{app}}/settings.kdl</code>. Editing the file works too, and counts as soon as it is saved. A line with a mistake is named in the app, and the old settings stay. Without a line, the default counts.</p>
+<pre data-reads="settings">theme.name "paper"
+chat.width 400
+chat.timestamps "24 h"
+recording.when-full "delete oldest"
+recording.auto "nightferry" "foggygecko"
+video.low-latency #true</pre>
+
+<h2 id="filter-file">Filters</h2>
+<p>Rules for messages are in <code>filters.kdl</code>. A rule can <code>highlight</code>, <code>mention</code> or <code>hide</code>. <code>mention</code> also notifies. It is about <code>name</code>, <code>word</code>, <code>pattern</code>, <code>chatter</code>, <code>badge</code> or <code>first-message</code>.</p>
+<pre data-reads="filters">mention name
+mention word "speedrun" in="nightferry"
+highlight badge "moderator"
+hide pattern "^!\\w+"
+hide chatter "some_bot"</pre>
+
+{{settings}}

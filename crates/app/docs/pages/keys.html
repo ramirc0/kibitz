@@ -1,0 +1,26 @@
+<p>There are two sets, Vim and Twitch. While a sequence is unfinished, the app shows how it can go on.</p>
+<p><a href="pictures/key-hints.webp"><img src="pictures/key-hints.webp" alt="The keys that can follow Space"></a></p>
+
+<h2 id="grammar">Counts and motions</h2>
+<p>These belong to the Vim set.</p>
+<div class="table"><table>
+<tr><td><kbd>5k</kbd></td><td>Five messages up</td></tr>
+<tr><td><kbd>3b</kbd></td><td>Three minutes back</td></tr>
+<tr><td><kbd>yy</kbd></td><td>Copy the message</td></tr>
+<tr><td><kbd>y5k</kbd></td><td>Copy five messages</td></tr>
+<tr><td><kbd>y2b</kbd></td><td>Save the last two minutes as a clip</td></tr>
+</table></div>
+
+<h2 id="change">Changing keys</h2>
+<p>Press <kbd>Enter</kbd> on a key in the settings, or write it into <code>keys.kdl</code>. <code>nothing</code> frees a key.</p>
+<pre data-reads="keys">"Space f" "fullscreen"
+"g r" "layout" "rail"
+"1" "channel" 1
+"q" "nothing"</pre>
+
+<h2 id="all">All keys</h2>
+{{keys}}
+
+<h2 id="line">Command line</h2>
+<p><kbd>:</kbd> takes every command and every setting by name. The beginning of a name is enough.</p>
+{{words}}

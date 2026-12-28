@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Guide · app</title>
+<link rel="stylesheet" href="style.css">
+<nav><a href="index.html">Start</a><a href="guide.html" aria-current="page">Guide</a><a href="settings.html">Settings</a><a href="keys.html">Keys and commands</a><a href="shell.html">Shell</a><a href="looks.html">Layouts and themes</a><a href="schemes.html">Color schemes</a></nav>
+<main>
+<h1>Guide</h1>
+<h2 id="channels">Channels</h2>
+<p><kbd>Space Space</kbd> opens the list of channels. Type part of a name, or a new one. The five channels watched last stay loaded at 360p, and full quality follows after a change.</p>
+<p><a href="pictures/picker.webp"><img src="pictures/picker.webp" alt="The channel list over a stream" loading="lazy"></a></p>
+<div class="table"><table>
+<tr><th>In the list</th><th></th></tr>
+<tr><td><kbd>Enter</kbd></td><td>Go</td></tr>
+<tr><td><kbd>Ctrl-s</kbd></td><td>Open beside the current one</td></tr>
+<tr><td><kbd>Ctrl-t</kbd></td><td>Open in the background</td></tr>
+<tr><td><kbd>Ctrl-x</kbd></td><td>Close</td></tr>
+</table></div>
+
+<h2 id="chat">Chat</h2>
+<p><kbd>k</kbd> and <kbd>j</kbd> move through the messages, and new ones wait until <kbd>G</kbd>. <kbd>/</kbd> searches. <kbd>K</kbd> opens the card of a chatter. <kbd>Enter</kbd> plays the video from the moment of the message.</p>
+<p><a href="pictures/search.webp"><img src="pictures/search.webp" alt="Chat with the matches of a search" loading="lazy"></a></p>
+<p>Writing needs an account: <kbd>Space s</kbd> shows a code for twitch.tv/activate. A build without a client ID cannot sign in.</p>
+
+<h2 id="rewind">Rewind and clips</h2>
+<p>Every loaded channel keeps its last 30 minutes. <kbd>h</kbd> and <kbd>l</kbd> move 5 seconds, <kbd>b</kbd> and <kbd>w</kbd> a minute, and <kbd>$</kbd> goes back to live.</p>
+<p><a href="pictures/rewind.webp"><img src="pictures/rewind.webp" alt="The timeline after going back" loading="lazy"></a></p>
+<p><kbd>Y</kbd> saves the last 30 seconds. <kbd>v</kbd> starts a selection on the timeline, and <kbd>y</kbd> saves it. <kbd>y2b</kbd> saves the last two minutes. <kbd>M</kbd> and a letter set a mark, and <kbd>y'a</kbd> saves everything since mark <kbd>a</kbd>.</p>
+
+<h2 id="recording">Recording</h2>
+<p><kbd>q</kbd> starts and stops. Recordings take the best quality on offer, whatever the window shows. The files hold the video and sound of the stream unchanged, next to its chat.</p>
+<p><a href="pictures/recording.webp"><img src="pictures/recording.webp" alt="A channel that is being recorded" loading="lazy"></a></p>
+<p><b>Ad breaks</b> are cut out. A recording then takes the archive that Twitch keeps of the stream, in full quality. Channels that keep no archive are recorded at 360p until the break ends.</p>
+<p><b>Auto-record</b> (<kbd>Space R</kbd>) records a channel whenever it goes live. The app has to run for that, but needs no window. A closed lid stops it if the computer goes to sleep.</p>
+<p><kbd>Space r</kbd> lists all recordings.</p>
+<p><a href="pictures/recordings.webp"><img src="pictures/recordings.webp" alt="The page with all recordings" loading="lazy"></a></p>
+
+<h2 id="disk">Disk space</h2>
+<p>Two limits hold at the same time: the room for all recordings, and the space that stays free on the disk. At either one, recording stops, or the oldest recordings go. Recordings that you keep are never deleted for room.</p>
+
+<h2 id="tray">Closing the window</h2>
+<p>The app stays in the tray, or in the Dock. Chat, notifications and recordings go on, and no video loads. <code>:quit</code> ends it.</p>
+</main>
+</html>

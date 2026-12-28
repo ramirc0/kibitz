@@ -25,11 +25,11 @@ const VIDEO = {
 async function film(name) {
   const place = join(folder, "live", name);
   mkdirSync(place, { recursive: true });
-  await run("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", VIDEO[name], "-f", "lavfi", "-i", "anullsrc=r=48000",
-    "-t", SECONDS, "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-bf", "0", "-g", "120", "-keyint_min", "120",
+  await run("nice", ["-n", "19", "ffmpeg", "-v", "error", "-y", "-filter_threads", "2", "-f", "lavfi", "-i", VIDEO[name], "-f", "lavfi", "-i", "anullsrc=r=48000",
+    "-t", SECONDS, "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "30", "-bf", "0", "-g", "120", "-keyint_min", "120",
     "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-c:a", "aac", "-f", "segment", "-segment_time", "2",
     "-segment_format", "mpegts", join(place, "%03d.ts")]);
-  await run("ffmpeg", ["-v", "error", "-y", "-ss", "1", "-i", join(place, "010.ts"), "-frames:v", "1", "-vf", "crop=ih/2:ih/2,scale=140:140",
+  await run("ffmpeg", ["-v", "error", "-y", "-i", join(place, "010.ts"), "-frames:v", "1", "-vf", "crop=ih/2:ih/2,scale=140:140",
     join(place, "face.png")]);
 }
 

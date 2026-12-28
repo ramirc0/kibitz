@@ -1,0 +1,28 @@
+<p class="lead">A Twitch client for the keyboard. Channels stay loaded, so changing between them is instant.</p>
+<p><a href="pictures/watching.webp"><img src="pictures/watching.webp" alt="A stream with its chat and four open channels"></a></p>
+
+<h2 id="build">Build and run</h2>
+<p>It needs Rust, FFmpeg 9 with its headers, libclang and pkg-config. It runs on Linux and macOS.</p>
+<pre>cargo run --release -p app -- CHANNEL CHANNEL</pre>
+<p>Later starts open the channels of last time. A second start hands its channels to the app that runs.</p>
+
+<h2 id="first">First start</h2>
+<p>Pick a keybinding set. It can be changed at any time.</p>
+<p><a href="pictures/first-launch.webp"><img src="pictures/first-launch.webp" alt="The first page, with the choice between Vim and Twitch keys"></a></p>
+<div class="table"><table>
+<tr><th>Vim</th><th></th></tr>
+<tr><td><kbd>Space Space</kbd></td><td>Go to a channel</td></tr>
+<tr><td><kbd>L</kbd> <kbd>H</kbd></td><td>Next and previous channel</td></tr>
+<tr><td><kbd>i</kbd></td><td>Write</td></tr>
+<tr><td><kbd>q</kbd></td><td>Record</td></tr>
+<tr><td><kbd>Space ,</kbd></td><td>Settings</td></tr>
+<tr><td><kbd>?</kbd></td><td>All keys</td></tr>
+</table></div>
+
+<h2 id="files">Files</h2>
+<div class="table"><table>
+<tr><th></th><th>Linux</th><th>macOS</th></tr>
+<tr><td>Settings, keys, filters, layouts, themes</td><td><code>~/.config/{{app}}</code></td><td><code>~/.config/{{app}}</code></td></tr>
+<tr><td>Recordings and clips</td><td><code>~/Videos/recordings</code></td><td><code>~/Videos/recordings</code></td></tr>
+<tr><td>Log</td><td><code>~/.local/state/{{app}}/app.log</code></td><td><code>~/Library/Logs/{{app}}/app.log</code></td></tr>
+</table></div>

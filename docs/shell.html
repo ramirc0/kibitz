@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Shell · app</title>
+<link rel="stylesheet" href="style.css">
+<nav><a href="index.html">Start</a><a href="guide.html">Guide</a><a href="settings.html">Settings</a><a href="keys.html">Keys and commands</a><a href="shell.html" aria-current="page">Shell</a><a href="looks.html">Layouts and themes</a><a href="schemes.html">Color schemes</a></nav>
+<main>
+<h1>Shell</h1>
+<pre>app record nightferry
+app status --json | jq '.recording[].channel'
+app record --stop nightferry
+app run theme.name paper</pre>
+<p><code>record</code> starts the app without a window if it does not run. It answers once the first video is saved. That app ends with its last recording. <code>run</code> needs a window, except for <code>run quit</code>.</p>
+
+<h2 id="codes">Exit codes</h2>
+<div class="table"><table>
+<tr><td><code>0</code></td><td>Done</td></tr>
+<tr><td><code>1</code></td><td>It did not work, and the reason is on standard error. <code>status</code> also ends with 1 while the app does not run.</td></tr>
+<tr><td><code>2</code></td><td>Wrong usage</td></tr>
+</table></div>
+
+<h2 id="app"><code>app [CHANNELS]</code></h2>
+<div class="table"><table>
+<tr><th></th><th></th></tr>
+<tr><td><code>CHANNELS</code></td><td>Channels to open. Without any, those of last time open</td></tr>
+<tr><td><code>--layout LAYOUT</code></td><td>The layout</td></tr>
+<tr><td><code>--theme THEME</code></td><td>The theme</td></tr>
+<tr><td><code>--mute</code></td><td>Start without sound</td></tr>
+<tr><td><code>--background</code></td><td>Start without a window, to record the channels that are on the list. Starting the app again opens one</td></tr>
+</table></div>
+<h2 id="record"><code>app record</code></h2>
+<p>Record a channel, also without a window.</p>
+<div class="table"><table>
+<tr><th></th><th></th></tr>
+<tr><td><code>CHANNEL</code></td><td>The channel. With --stop, all of them without one</td></tr>
+<tr><td><code>--stop</code></td><td>End the recording and print its folder</td></tr>
+</table></div>
+<h2 id="recordings"><code>app recordings</code></h2>
+<p>List the recordings.</p>
+<div class="table"><table>
+<tr><th></th><th></th></tr>
+<tr><td><code>--json</code></td><td>Print JSON</td></tr>
+</table></div>
+<h2 id="status"><code>app status</code></h2>
+<p>Show what plays and what records.</p>
+<div class="table"><table>
+<tr><th></th><th></th></tr>
+<tr><td><code>--json</code></td><td>Print JSON</td></tr>
+</table></div>
+<h2 id="run"><code>app run</code></h2>
+<p>Do what a command does after <code>:</code> in the app.</p>
+<div class="table"><table>
+<tr><th></th><th></th></tr>
+<tr><td><code>COMMAND</code></td><td>The command, such as <code>theme.name paper</code></td></tr>
+</table></div>
+
+
+<h2 id="json-status">JSON of <code>status</code></h2>
+<pre>{
+  &quot;running&quot;: true,
+  &quot;window&quot;: true,
+  &quot;watching&quot;: &quot;nightferry&quot;,
+  &quot;tabs&quot;: [
+    {
+      &quot;channel&quot;: &quot;nightferry&quot;,
+      &quot;is_recording&quot;: false,
+      &quot;live&quot;: true,
+      &quot;title&quot;: &quot;Zooming until the numbers run out&quot;,
+      &quot;category&quot;: &quot;Science &amp; Technology&quot;,
+      &quot;viewers&quot;: 2841
+    }
+  ],
+  &quot;recording&quot;: [
+    {
+      &quot;channel&quot;: &quot;nightferry&quot;,
+      &quot;state&quot;: &quot;running&quot;,
+      &quot;seconds&quot;: 612.0,
+      &quot;bytes&quot;: 636000000,
+      &quot;bytes_per_second&quot;: 1040000
+    }
+  ],
+  &quot;room&quot;: {
+    &quot;used&quot;: 42000000000,
+    &quot;free&quot;: 180000000000,
+    &quot;left&quot;: 58000000000
+  }
+}</pre>
+
+<h2 id="json-recordings">JSON of <code>recordings</code></h2>
+<pre>[
+  {
+    &quot;channel&quot;: &quot;nightferry&quot;,
+    &quot;started&quot;: &quot;2026-12-27T20:04:00-05:00&quot;,
+    &quot;seconds&quot;: 5421.0,
+    &quot;bytes&quot;: 5640000000,
+    &quot;title&quot;: &quot;Seahorse valley, the long way&quot;,
+    &quot;categories&quot;: [
+      &quot;Science &amp; Technology&quot;
+    ],
+    &quot;folder&quot;: &quot;/home/viewer/Videos/recordings/01798419840000000 nightferry&quot;,
+    &quot;mp4&quot;: null,
+    &quot;running&quot;: false,
+    &quot;kept&quot;: true
+  }
+]</pre>
+
+</main>
+</html>

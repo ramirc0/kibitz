@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Keys and commands · app</title>
+<link rel="stylesheet" href="style.css">
+<nav><a href="index.html">Start</a><a href="guide.html">Guide</a><a href="settings.html">Settings</a><a href="keys.html" aria-current="page">Keys and commands</a><a href="shell.html">Shell</a><a href="looks.html">Layouts and themes</a><a href="schemes.html">Color schemes</a></nav>
+<main>
+<h1>Keys and commands</h1>
+<p>There are two sets, Vim and Twitch. While a sequence is unfinished, the app shows how it can go on.</p>
+<p><a href="pictures/key-hints.webp"><img src="pictures/key-hints.webp" alt="The keys that can follow Space"></a></p>
+
+<h2 id="grammar">Counts and motions</h2>
+<p>These belong to the Vim set.</p>
+<div class="table"><table>
+<tr><td><kbd>5k</kbd></td><td>Five messages up</td></tr>
+<tr><td><kbd>3b</kbd></td><td>Three minutes back</td></tr>
+<tr><td><kbd>yy</kbd></td><td>Copy the message</td></tr>
+<tr><td><kbd>y5k</kbd></td><td>Copy five messages</td></tr>
+<tr><td><kbd>y2b</kbd></td><td>Save the last two minutes as a clip</td></tr>
+</table></div>
+
+<h2 id="change">Changing keys</h2>
+<p>Press <kbd>Enter</kbd> on a key in the settings, or write it into <code>keys.kdl</code>. <code>nothing</code> frees a key.</p>
+<pre data-reads="keys">"Space f" "fullscreen"
+"g r" "layout" "rail"
+"1" "channel" 1
+"q" "nothing"</pre>
+
+<h2 id="all">All keys</h2>
+<h3>Channels</h3>
+<div class="table"><table>
+<tr><th></th><th>Vim</th><th>Twitch</th><th>Command</th></tr>
+<tr><td>Go to channel</td><td><kbd>Space Space</kbd></td><td><kbd>Ctrl-k</kbd> <kbd>Ctrl-t</kbd></td><td><code>go-to-channel</code></td></tr>
+<tr><td>Next channel</td><td><kbd>L</kbd> <kbd>g t</kbd></td><td><kbd>Ctrl-Tab</kbd></td><td><code>next-channel</code></td></tr>
+<tr><td>Previous channel</td><td><kbd>H</kbd> <kbd>g T</kbd></td><td><kbd>Ctrl-Shift-Tab</kbd></td><td><code>previous-channel</code></td></tr>
+<tr><td>Last used channel</td><td><kbd>Ctrl-6</kbd> <kbd>Ctrl-^</kbd></td><td><kbd>Backspace</kbd></td><td><code>last-channel</code></td></tr>
+<tr><td>Next mention</td><td><kbd>g m</kbd></td><td></td><td><code>next-mention</code></td></tr>
+<tr><td>Close tab</td><td><kbd>x</kbd></td><td><kbd>Ctrl-w</kbd></td><td><code>close-tab</code></td></tr>
+<tr><td>Reopen closed tab</td><td><kbd>u</kbd></td><td><kbd>Ctrl-T</kbd></td><td><code>reopen-tab</code></td></tr>
+<tr><td>Move tab left</td><td><kbd>&lt; &lt;</kbd></td><td></td><td><code>move-tab-left</code></td></tr>
+<tr><td>Move tab right</td><td><kbd>&gt; &gt;</kbd></td><td></td><td><code>move-tab-right</code></td></tr>
+<tr><td>Pin video</td><td><kbd>g p</kbd></td><td><kbd>P</kbd></td><td><code>pin-video</code></td></tr>
+<tr><td>Watch this channel</td><td><kbd>g v</kbd></td><td></td><td><code>watch-here</code></td></tr>
+</table></div>
+
+<h3>Video</h3>
+<div class="table"><table>
+<tr><th></th><th>Vim</th><th>Twitch</th><th>Command</th></tr>
+<tr><td>Rewind 5 s</td><td><kbd>Left</kbd> <kbd>h</kbd></td><td><kbd>Left</kbd></td><td><code>rewind</code></td></tr>
+<tr><td>Forward 5 s</td><td><kbd>Right</kbd> <kbd>l</kbd></td><td><kbd>Right</kbd></td><td><code>forward</code></td></tr>
+<tr><td>Rewind 1 min</td><td><kbd>Down</kbd> <kbd>b</kbd></td><td><kbd>Shift-Left</kbd></td><td><code>rewind-minute</code></td></tr>
+<tr><td>Forward 1 min</td><td><kbd>Up</kbd> <kbd>w</kbd></td><td><kbd>Shift-Right</kbd></td><td><code>forward-minute</code></td></tr>
+<tr><td>Go to live</td><td><kbd>$</kbd></td><td><kbd>End</kbd></td><td><code>live</code></td></tr>
+<tr><td>Pause</td><td><kbd>p</kbd></td><td><kbd>Space</kbd> <kbd>k</kbd></td><td><code>pause</code></td></tr>
+<tr><td>Record</td><td><kbd>q</kbd></td><td><kbd>r</kbd></td><td><code>record</code></td></tr>
+<tr><td>Clip</td><td><kbd>Y</kbd></td><td><kbd>Alt-x</kbd></td><td><code>clip</code></td></tr>
+<tr><td>Select clip</td><td><kbd>v</kbd></td><td></td><td><code>select-clip</code></td></tr>
+<tr><td>Set mark</td><td><kbd>M</kbd></td><td></td><td><code>mark</code></td></tr>
+<tr><td>Go to mark</td><td><kbd>'</kbd></td><td></td><td><code>go-to-mark</code></td></tr>
+<tr><td>Picture-in-picture</td><td><kbd>s</kbd></td><td><kbd>i</kbd></td><td><code>picture-in-picture</code></td></tr>
+<tr><td>Fullscreen</td><td><kbd>f</kbd> <kbd>Ctrl-w o</kbd></td><td><kbd>f</kbd></td><td><code>fullscreen</code></td></tr>
+<tr><td>Mute</td><td><kbd>m</kbd></td><td><kbd>m</kbd></td><td><code>mute</code></td></tr>
+<tr><td>Volume up</td><td><kbd>0</kbd></td><td><kbd>Up</kbd></td><td><code>volume-up</code></td></tr>
+<tr><td>Volume down</td><td><kbd>9</kbd></td><td><kbd>Down</kbd></td><td><code>volume-down</code></td></tr>
+<tr><td>Video stats</td><td><kbd>I</kbd></td><td><kbd>Alt-s</kbd></td><td><code>stats</code></td></tr>
+</table></div>
+
+<h3>Chat</h3>
+<div class="table"><table>
+<tr><th></th><th>Vim</th><th>Twitch</th><th>Command</th></tr>
+<tr><td>Write message</td><td><kbd>i</kbd></td><td><kbd>Enter</kbd></td><td><code>write</code></td></tr>
+<tr><td>Reply</td><td><kbd>r</kbd></td><td><kbd>Ctrl-r</kbd></td><td><code>reply</code></td></tr>
+<tr><td>Next message</td><td><kbd>j</kbd></td><td></td><td><code>message-down</code></td></tr>
+<tr><td>Previous message</td><td><kbd>k</kbd></td><td></td><td><code>message-up</code></td></tr>
+<tr><td>Latest message</td><td><kbd>G</kbd></td><td></td><td><code>latest-message</code></td></tr>
+<tr><td>First message</td><td><kbd>g g</kbd></td><td><kbd>Home</kbd></td><td><code>first-message</code></td></tr>
+<tr><td>Search</td><td><kbd>/</kbd></td><td><kbd>Ctrl-f</kbd></td><td><code>search</code></td></tr>
+<tr><td>Next match</td><td><kbd>n</kbd></td><td></td><td><code>next-match</code></td></tr>
+<tr><td>Previous match</td><td><kbd>N</kbd></td><td><kbd>Shift-F3</kbd></td><td><code>previous-match</code></td></tr>
+<tr><td>Play from message</td><td><kbd>Enter</kbd></td><td><kbd>Alt-Enter</kbd></td><td><code>play-from-message</code></td></tr>
+<tr><td>User card</td><td><kbd>K</kbd></td><td></td><td><code>user-card</code></td></tr>
+<tr><td>Next message by user</td><td><kbd>*</kbd></td><td></td><td><code>next-by-user</code></td></tr>
+<tr><td>Copy</td><td><kbd>y</kbd></td><td></td><td><code>copy</code></td></tr>
+<tr><td>Select messages</td><td><kbd>V</kbd></td><td></td><td><code>select-messages</code></td></tr>
+<tr><td>Open link</td><td><kbd>g x</kbd></td><td></td><td><code>open-link</code></td></tr>
+<tr><td>Next chat pane</td><td><kbd>Ctrl-w Ctrl-w</kbd> <kbd>Ctrl-w w</kbd></td><td></td><td><code>next-chat</code></td></tr>
+<tr><td>Toggle chat</td><td><kbd>C</kbd> <kbd>Ctrl-w c</kbd></td><td><kbd>Alt-c</kbd></td><td><code>chat</code></td></tr>
+</table></div>
+
+<h3>App</h3>
+<div class="table"><table>
+<tr><th></th><th>Vim</th><th>Twitch</th><th>Command</th></tr>
+<tr><td>Mentions</td><td><kbd>Space m</kbd></td><td><kbd>Ctrl-m</kbd></td><td><code>mentions</code></td></tr>
+<tr><td>Recordings</td><td><kbd>Space r</kbd></td><td><kbd>Ctrl-l</kbd></td><td><code>recordings</code></td></tr>
+<tr><td>Auto-record channel</td><td><kbd>Space R</kbd></td><td></td><td><code>auto-record</code></td></tr>
+<tr><td>Notify when live</td><td><kbd>Space a</kbd></td><td></td><td><code>notify-when-live</code></td></tr>
+<tr><td>Last notification</td><td><kbd>g o</kbd></td><td><kbd>Ctrl-n</kbd></td><td><code>last-notification</code></td></tr>
+<tr><td>Channel list</td><td><kbd>Ctrl-w e</kbd> <kbd>Space e</kbd></td><td><kbd>Ctrl-b</kbd></td><td><code>channel-list</code></td></tr>
+<tr><td>Link hints</td><td><kbd>F</kbd></td><td></td><td><code>link-hints</code></td></tr>
+<tr><td>Command line</td><td><kbd>:</kbd></td><td></td><td><code>command-line</code></td></tr>
+<tr><td>Settings</td><td><kbd>Space ,</kbd></td><td><kbd>Ctrl-,</kbd></td><td><code>settings</code></td></tr>
+<tr><td>Sign in</td><td><kbd>Space s</kbd></td><td></td><td><code>sign-in</code></td></tr>
+<tr><td>Keyboard shortcuts</td><td><kbd>?</kbd> <kbd>Space ?</kbd></td><td><kbd>?</kbd></td><td><code>help</code></td></tr>
+</table></div>
+
+<h3>More</h3>
+<div class="table"><table>
+<tr><th></th><th>Vim</th><th>Twitch</th><th>Command</th></tr>
+<tr><td>Half page down</td><td><kbd>Ctrl-d</kbd></td><td><kbd>PageDown</kbd></td><td><code>half-page-down</code></td></tr>
+<tr><td>Half page up</td><td><kbd>Ctrl-u</kbd></td><td><kbd>PageUp</kbd></td><td><code>half-page-up</code></td></tr>
+<tr><td>Normal mode</td><td><kbd>Escape</kbd></td><td><kbd>Escape</kbd></td><td><code>normal</code></td></tr>
+<tr><td>Start of buffer</td><td><kbd>Home</kbd> <kbd>^</kbd></td><td></td><td><code>rewind-start</code></td></tr>
+<tr><td>Low latency</td><td><kbd>D</kbd></td><td></td><td><code>low-latency</code></td></tr>
+<tr><td>Next theme</td><td></td><td></td><td><code>next-theme</code></td></tr>
+<tr><td>Open on Twitch</td><td><kbd>Space t</kbd></td><td></td><td><code>open-on-twitch</code></td></tr>
+<tr><td>Copy message</td><td></td><td><kbd>Ctrl-c</kbd></td><td><code>copy-message</code></td></tr>
+</table></div>
+
+
+<h2 id="line">Command line</h2>
+<p><kbd>:</kbd> takes every command and every setting by name. The beginning of a name is enough.</p>
+<div class="table"><table>
+<tr><th>Line</th><th></th></tr>
+<tr><td><code>:close-window</code></td><td>Close the window</td></tr>
+<tr><td><code>:open CHANNEL</code></td><td>Go to a channel</td></tr>
+<tr><td><code>:quit</code></td><td>Quit</td></tr>
+<tr><td><code>:reload</code></td><td>Read the files again</td></tr>
+<tr><td><code>:website-token</code></td><td>Paste the token of the website</td></tr>
+<tr><td><code>:SETTING VALUE</code></td><td>Change a setting, such as <code>:chat.width 400</code></td></tr>
+<tr><td><code>:layout NAME</code></td><td>Use a layout</td></tr>
+</table></div>
+
+</main>
+</html>

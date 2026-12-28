@@ -6,6 +6,8 @@ mod channels;
 mod chat_pane;
 mod command_line;
 mod commands;
+#[cfg(test)]
+mod docs;
 mod elements;
 mod first_page;
 pub mod labels;

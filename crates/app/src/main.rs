@@ -318,6 +318,7 @@ async fn measure(window: WindowHandle<App>, arguments: &Arguments, cx: &mut Asyn
         AnyWindowHandle::from(window).update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))?;
         pause(0.3).await;
     }
+    log::info!("all keys are typed");
     if arguments.flood > 0 {
         flood(window, arguments, cx);
     }

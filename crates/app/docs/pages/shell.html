@@ -1,0 +1,19 @@
+<pre>{{app}} record nightferry
+{{app}} status --json | jq '.recording[].channel'
+{{app}} record --stop nightferry
+{{app}} run theme.name paper</pre>
+<p><code>record</code> starts the app without a window if it does not run. It answers once the first video is saved. That app ends with its last recording. <code>run</code> needs a window, except for <code>run quit</code>.</p>
+
+<h2 id="codes">Exit codes</h2>
+<div class="table"><table>
+<tr><td><code>0</code></td><td>Done</td></tr>
+<tr><td><code>1</code></td><td>It did not work, and the reason is on standard error. <code>status</code> also ends with 1 while the app does not run.</td></tr>
+<tr><td><code>2</code></td><td>Wrong usage</td></tr>
+</table></div>
+
+{{shell}}
+
+<h2 id="json-status">JSON of <code>status</code></h2>
+{{status-json}}
+<h2 id="json-recordings">JSON of <code>recordings</code></h2>
+{{recordings-json}}

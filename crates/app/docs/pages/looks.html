@@ -1,0 +1,27 @@
+<p>Any layout goes with any theme. The settings take a layout each for wide, tall, very wide and small windows. A theme for the night follows the system.</p>
+
+<h2 id="layouts">Layouts</h2>
+{{layouts}}
+
+<h2 id="themes">Themes</h2>
+{{themes}}
+<p>A <a href="schemes.html">color scheme</a> changes the colors of a theme and leaves the rest.</p>
+
+<h2 id="own-layout">Your own layout</h2>
+<p>“Copy the shipped files” in the settings, under Files, puts all layouts and themes into <code>~/.config/{{app}}</code>. A file there wins over the shipped one with its name, and a new name adds one. This is <code>layouts/strip.kdl</code>:</p>
+{{layout-file}}
+<div class="table"><table>
+<tr><th>Pane</th><th></th></tr>
+<tr><td><code>row</code>, <code>column</code>, <code>layers</code></td><td>Hold other panes side by side, one below the other, or on top of each other</td></tr>
+<tr><td><code>tabs</code>, <code>channels</code>, <code>stills</code>, <code>wall</code></td><td>The open channels as text, as a list, as moving stills, or as one wall</td></tr>
+<tr><td><code>picture</code>, <code>second</code></td><td>The video, and the one beside it</td></tr>
+<tr><td><code>caption</code></td><td>Name, title and buttons. <code>line=#true</code> makes it one line.</td></tr>
+<tr><td><code>names</code></td><td>The open channels, only while you change them</td></tr>
+<tr><td><code>chat</code>, <code>mentions</code></td><td>Messages. <code>of="last"</code> shows the channel before, and <code>of="all"</code> merges all.</td></tr>
+<tr><td><code>status</code></td><td>The line at the bottom</td></tr>
+</table></div>
+<p><code>width</code> and <code>height</code> are pixels, or a share such as <code>"25%"</code>. <code>tall</code> is for windows higher than wide, and <code>two</code> for two videos.</p>
+
+<h2 id="own-theme">Your own theme</h2>
+<p>A theme sets every value. This is <code>themes/quiet.kdl</code>:</p>
+{{theme-file}}

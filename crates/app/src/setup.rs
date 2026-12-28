@@ -209,7 +209,7 @@ impl Setup {
         settings::replace(&self.folder.join(FILTERS), text).context(FILTERS)
     }
 
-    /// Writes the layouts, themes and keys that ship into the folder of the viewer, except those that are there.
+    /// Writes the layouts, themes and filters that ship into the folder of the viewer, except those that are there.
     pub fn write_examples(&self) -> Result<()> {
         let named = |folder: &'static str, files: &'static [(&str, &str)]| {
             files.iter().map(move |(name, text)| (format!("{folder}/{name}.kdl"), *text))
