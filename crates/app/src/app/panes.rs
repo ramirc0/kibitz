@@ -171,6 +171,8 @@ impl App {
             .absolute()
             .left_1()
             .bottom_1()
+            .max_w_full()
+            .truncate()
             .px_1()
             .bg(look.over)
             .text_color(look.over_text)
