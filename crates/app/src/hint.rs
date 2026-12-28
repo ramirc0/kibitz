@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyView, App, AppContext, Context, Image, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    Styled, Window, div, img, px,
+    Styled, Window, div, img,
 };
 
 use crate::theme::Theme;
@@ -20,14 +20,14 @@ impl Render for Hint {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
         let note = self.note.clone().map(|note| div().text_color(theme.dim).child(note));
-        let words = div().flex().items_center().gap(px(10.0)).child(self.title.clone()).children(note);
+        let words = div().flex().items_center().gap(theme.scaled(10.0)).child(self.title.clone()).children(note);
         let frame = div()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(6.0))
-            .px(px(10.0))
-            .py(px(5.0))
+            .gap(theme.scaled(6.0))
+            .px(theme.scaled(10.0))
+            .py(theme.scaled(5.0))
             .bg(theme.raised)
             .text_color(theme.text)
             .font(theme.font.clone())
@@ -37,7 +37,7 @@ impl Render for Hint {
             .border_color(theme.edge)
             .rounded(theme.radius);
         // Only an image with a name moves.
-        frame.children(self.image.clone().map(|image| img(image).id("image").h(px(56.0)))).child(words)
+        frame.children(self.image.clone().map(|image| img(image).id("image").h(theme.scaled(56.0)))).child(words)
     }
 }
 

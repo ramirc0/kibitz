@@ -322,7 +322,7 @@ async fn measure(window: WindowHandle<App>, arguments: &Arguments, cx: &mut Asyn
     if arguments.flood > 0 {
         flood(window, arguments, cx);
     }
-    let next = keystroke("L");
+    let next = keystroke("J");
     // A typed handle would hold on to the app while the key reaches it.
     let keyboard = AnyWindowHandle::from(window);
     for change in 0..arguments.changes {

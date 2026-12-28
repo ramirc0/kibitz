@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, black, div, px, relative, size,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, black, div, px, relative,
 };
 
 use gpui_component::scroll::ScrollableElement;
@@ -17,12 +17,10 @@ use crate::filter::{SUBJECTS, VERDICTS, rule};
 use crate::hint;
 use crate::icons::{Icon, icon};
 use crate::keys::{Command, GROUPS};
-use crate::layout::arrangement::arrange;
-use crate::layout::{Layout, Pane};
 use crate::scheme::Scheme;
 use crate::settings::{
-    ALERT_GAME, ALERT_LIVE, ALWAYS, BADGE_SIZE, CHAT_OPACITY, CHAT_WIDTH, EMOTE_SIZE, Kind, NIGHT_THEME, NONE, PAGES,
-    PALETTE, ROW_GAP, SMALL_LAYOUT, Setting, TALL_LAYOUT, TEXT_SIZE, THEME, VERY_WIDE_LAYOUT, Value, WIDE_LAYOUT,
+    ALERT_GAME, ALERT_LIVE, ALWAYS, BADGE_SIZE, CHAT_OPACITY, CHAT_WIDTH, EMOTE_SIZE, Kind, LAYOUT, LIST_WIDTH,
+    NIGHT_THEME, NONE, PAGES, PALETTE, ROW_GAP, Setting, TEXT_SIZE, THEME, Value,
 };
 use crate::setup::log_path;
 use crate::theme::Theme;
@@ -41,25 +39,6 @@ const WIDE: f32 = 1100.0;
 
 /// The height from which the picture shows below the names of the pages.
 const HIGH: f32 = 640.0;
-
-/// Chat on the cards of themes.
-const SAMPLE: [(&str, &str); 4] = [
-    ("copper_finch", "that jump was clean"),
-    ("papertiger", "one more run"),
-    ("midnight_comet", "chat is this real"),
-    ("foggygecko", "LETS GO"),
-];
-
-/// The shapes of windows that layouts are chosen for.
-const SHAPES: [(&Setting, (f32, f32)); 4] = [
-    (&WIDE_LAYOUT, (1920.0, 1169.0)),
-    (&TALL_LAYOUT, (1440.0, 2529.0)),
-    (&VERY_WIDE_LAYOUT, (4096.0, 1121.0)),
-    (&SMALL_LAYOUT, (640.0, 480.0)),
-];
-
-/// The height of a drawing of a layout.
-const PLAN: f32 = 66.0;
 
 /// Where the viewer is on the page with all options.
 #[derive(Default)]
@@ -414,15 +393,16 @@ impl App {
                     cx.notify();
                 }))
             });
-            div().flex().flex_none().gap(px(4.0)).children(choices.collect::<Vec<_>>())
+            div().flex().flex_none().gap(theme.scaled(4.0)).children(choices.collect::<Vec<_>>())
         };
         let verdicts = VERDICTS.iter().map(|(name, _)| capitalized(name)).collect();
         let subjects = SUBJECTS.iter().map(|(_, name)| (*name).into()).collect();
         let verdicts = choices(verdicts, verdict, |options, place| options.new_filter.0 = place);
         let subjects = choices(subjects, subject, |options, place| options.new_filter.1 = place);
-        let text = field(theme).flex_1().min_w(px(160.0)).border_color(theme.current);
+        let text = field(theme).flex_1().min_w(theme.scaled(160.0)).border_color(theme.current);
         let text = text.child(typed_text(self.input(), theme.size, theme.line_height));
-        let line = div().flex().flex_wrap().items_center().gap(px(14.0)).child(verdicts).child(subjects).child(text);
+        let line =
+            div().flex().flex_wrap().items_center().gap(theme.scaled(14.0)).child(verdicts).child(subjects).child(text);
         self.left_by_a_click(line, cx)
     }
 
@@ -435,7 +415,7 @@ impl App {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let row = div().flex().flex_wrap().items_center().justify_end().gap(px(6.0));
+        let row = div().flex().flex_wrap().items_center().justify_end().gap(theme.scaled(6.0));
         let push = |sign: Icon, typed: &'static str, hint: &'static str, cx: &mut Context<Self>| {
             let push = small_push(sign, theme).hover(|push| push.text_color(theme.text));
             let push = push.id(SharedString::from(format!("{hint} {}", command.name())));
@@ -454,7 +434,12 @@ impl App {
             let losing: Vec<String> = losing.iter().map(|command| command.does().to_string()).collect();
             let losing = (!new.typed.is_empty() && !losing.is_empty())
                 .then(|| div().min_w_0().truncate().text_color(theme.alert).child(losing.join(", ")));
-            let typed = field(theme).flex().items_center().gap(px(6.0)).min_w(px(96.0)).border_color(theme.current);
+            let typed = field(theme)
+                .flex()
+                .items_center()
+                .gap(theme.scaled(6.0))
+                .min_w(theme.scaled(96.0))
+                .border_color(theme.current);
             let typed = if new.typed.is_empty() {
                 typed.text_color(theme.faint).child("Press keys")
             } else {
@@ -502,10 +487,8 @@ impl App {
 
     /// The words that can be chosen for an option.
     pub(super) fn choices(&self, setting: &'static Setting) -> Vec<SharedString> {
-        let (is_theme, is_layout) = (
-            [&THEME, &NIGHT_THEME].iter().any(|theme| theme.path == setting.path),
-            [&WIDE_LAYOUT, &TALL_LAYOUT, &VERY_WIDE_LAYOUT, &SMALL_LAYOUT].iter().any(|one| one.path == setting.path),
-        );
+        let (is_theme, is_layout) =
+            ([&THEME, &NIGHT_THEME].iter().any(|theme| theme.path == setting.path), setting.path == LAYOUT.path);
         if setting.path == PALETTE.path {
             return [NONE].into_iter().chain(Scheme::names()).map(SharedString::from).collect();
         }
@@ -558,7 +541,8 @@ impl App {
             (&EMOTE_SIZE, f32::from(theme.emote)),
             (&ROW_GAP, f32::from(theme.gap)),
             (&BADGE_SIZE, f32::from(theme.badge)),
-            (&CHAT_WIDTH, 340.0),
+            (&CHAT_WIDTH, 400.0),
+            (&LIST_WIDTH, f32::from(theme.list_width.round())),
             (&CHAT_OPACITY, theme.over.a * 100.0),
         ];
         let found = from_theme.iter().find(|(known, _)| known.path == setting.path);
@@ -582,7 +566,7 @@ impl App {
     }
 
     pub(super) fn options(&self, options: &Options, width: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let is_narrow = width < NARROW;
+        let is_narrow = px(width) < theme.scaled(NARROW);
         let rows = options.rows(self.setup.filters.0.len());
         let is_heading = |place: usize| rows.get(place).is_none_or(|row| matches!(row, Row::Heading(_)));
         let drawn = rows.iter().enumerate().map(|(place, row)| {
@@ -592,7 +576,8 @@ impl App {
             }
             // One card for the rows between two headings.
             let (is_first, is_last) = (place == 0 || is_heading(place - 1), is_heading(place + 1));
-            let part = div().w_full().max_w(px(COLUMN)).mx_auto().px(px(4.0)).py(px(3.0)).bg(theme.raised);
+            let part =
+                div().w_full().max_w(theme.scaled(COLUMN)).mx_auto().px(theme.scaled(4.0)).py(px(3.0)).bg(theme.raised);
             let part = part.border_x_1().border_b_1().border_color(theme.edge);
             let part = if is_first { part.border_t_1().rounded_t(theme.radius) } else { part };
             let part = if is_last { part.rounded_b(theme.radius) } else { part };
@@ -604,16 +589,17 @@ impl App {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&options.scroll)
-            .px(px(if is_narrow { 14.0 } else { 26.0 }))
-            .pb(px(40.0))
+            .px(theme.scaled(if is_narrow { 14.0 } else { 26.0 }))
+            .pb(theme.scaled(40.0))
             .children(drawn.collect::<Vec<_>>());
-        let title = heading(title, 22.0, theme).w_full().max_w(px(COLUMN)).mx_auto();
-        let title = div().flex_none().px(px(if is_narrow { 14.0 } else { 26.0 })).child(title);
+        let title = heading(title, 22.0, theme).w_full().max_w(theme.scaled(COLUMN)).mx_auto();
+        let title = div().flex_none().px(theme.scaled(if is_narrow { 14.0 } else { 26.0 })).child(title);
         let body = div().flex_1().min_w_0().min_h_0().flex().flex_col();
-        let body = body.child(title.pt(px(24.0)).pb(px(12.0)));
+        let body = body.child(title.pt(theme.scaled(24.0)).pb(theme.scaled(12.0)));
         let list = div().relative().flex_1().min_h_0().child(list).vertical_scrollbar(&options.scroll);
         let body = body.child(list);
-        let file = (options.shows_all && width > WIDE).then(|| self.settings_file(options, &rows, theme, cx));
+        let file = (options.shows_all && px(width) > theme.scaled(WIDE))
+            .then(|| self.settings_file(options, &rows, theme, cx));
         let page = div().size_full().flex();
         if is_narrow {
             return page.flex_col().child(self.page_names_above(options, theme, cx)).child(body);
@@ -628,15 +614,22 @@ impl App {
             let entry = choice(*name, is_current, theme).id(*name);
             entry.on_click(cx.listener(move |app, _, _, cx| app.turn_options_to(place, cx)))
         });
-        div().flex_none().flex().flex_wrap().gap(px(4.0)).px(px(26.0)).pt(px(14.0)).children(names)
+        div()
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .gap(theme.scaled(4.0))
+            .px(theme.scaled(14.0))
+            .pt(theme.scaled(14.0))
+            .children(names)
     }
 
     /// The names of the pages in a column, with the picture below.
     fn page_names(&self, options: &Options, width: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let shelf_width = if width < 1000.0 { 200.0 } else { 224.0 };
+        let shelf_width = if px(width) < theme.scaled(1000.0) { 200.0 } else { 224.0 };
         let entry = |id: &'static str| {
-            let entry = div().id(id).flex().items_center().gap(px(10.0)).h(px(32.0));
-            let entry = entry.mx(px(6.0)).px(px(12.0)).rounded(theme.radius);
+            let entry = div().id(id).flex().items_center().gap(theme.scaled(10.0)).h(theme.scaled(32.0));
+            let entry = entry.mx(theme.scaled(6.0)).px(theme.scaled(12.0)).rounded(theme.radius);
             entry.cursor_pointer().hover(|entry| entry.bg(theme.picked))
         };
         let input = matches!(self.ask, Some(Ask::Option)).then(|| self.input());
@@ -645,7 +638,7 @@ impl App {
         let search = if is_asked { self.left_by_a_click(search, cx) } else { search };
         let names = PAGES.iter().enumerate().map(|(place, (page, _))| {
             let row = entry(page).on_click(cx.listener(move |app, _, _, cx| app.turn_options_to(place, cx)));
-            let row = row.children(icon_of(page).map(|sign| icon(sign, px(16.0))));
+            let row = row.children(icon_of(page).map(|sign| icon(sign, theme.scaled(16.0))));
             if place == options.page && options.wanted.is_empty() {
                 row.bg(theme.picked).child(name(*page, theme))
             } else {
@@ -655,12 +648,12 @@ impl App {
         let search = search
             .id("search-options")
             .w_auto()
-            .mx(px(12.0))
-            .mb(px(12.0))
+            .mx(theme.scaled(12.0))
+            .mb(theme.scaled(12.0))
             .on_click(cx.listener(|app, _, window, cx| app.press_on_options("/", window, cx)));
         let advanced = entry("advanced")
-            .mt(px(14.0))
-            .child(icon(Icon::Advanced, px(16.0)))
+            .mt(theme.scaled(14.0))
+            .child(icon(Icon::Advanced, theme.scaled(16.0)))
             .child("Advanced")
             .child(key("a", theme))
             .child(div().flex_1())
@@ -674,16 +667,17 @@ impl App {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .pt(px(14.0))
+            .pt(theme.scaled(14.0))
             .child(search)
             .children(names)
             .child(advanced);
-        let has_picture = self.size.height > px(HIGH) && !self.tabs.is_empty();
+        let has_picture = self.size.height > theme.scaled(HIGH) && !self.tabs.is_empty();
         let picture = has_picture.then(|| {
-            let area = div().relative().flex_none().w_full().h(px(shelf_width * 9.0 / 16.0)).overflow_hidden();
+            let area =
+                div().relative().flex_none().w_full().h(theme.scaled(shelf_width) * (9.0 / 16.0)).overflow_hidden();
             self.watched_picture(area.bg(black()), theme, cx)
         });
-        let shelf = div().flex_none().w(px(shelf_width)).h_full().flex().flex_col().bg(theme.shelf);
+        let shelf = div().flex_none().w(theme.scaled(shelf_width)).h_full().flex().flex_col().bg(theme.shelf);
         shelf.child(names).children(picture)
     }
 
@@ -697,16 +691,17 @@ impl App {
         let settings = &self.setup.settings;
         let lines = crate::settings::all().filter(|setting| settings.chosen(setting).is_some() || is_picked(setting));
         let lines = lines.map(|setting| {
-            let line = div().px(px(18.0)).py(px(1.0)).child(setting.line(&match setting.kind {
+            let line = div().px(theme.scaled(18.0)).py(px(1.0)).child(setting.line(&match setting.kind {
                 Kind::Amount(..) => Value::Amount(self.shown_amount(setting, cx)),
                 _ => settings.value(setting),
             }));
             let line = if settings.chosen(setting).is_some() { line } else { line.text_color(theme.faint) };
             if is_picked(setting) { line.bg(theme.picked) } else { line }
         });
-        let file = div().flex_none().w(px(340.0)).h_full().overflow_hidden().bg(theme.shelf).pt(px(26.0));
-        let title = div().px(px(18.0)).pb(px(12.0)).text_color(theme.dim).child("settings.kdl");
-        let file = file.font(theme.code_font.clone()).text_size(px(12.0)).line_height(px(19.0));
+        let file =
+            div().flex_none().w(theme.scaled(340.0)).h_full().overflow_hidden().bg(theme.shelf).pt(theme.scaled(26.0));
+        let title = div().px(theme.scaled(18.0)).pb(theme.scaled(12.0)).text_color(theme.dim).child("settings.kdl");
+        let file = file.font(theme.code_font.clone()).text_size(theme.scaled(12.0)).line_height(theme.scaled(19.0));
         file.child(title).children(lines.collect::<Vec<_>>())
     }
 
@@ -717,7 +712,12 @@ impl App {
         let path = |path: String| div().min_w_0().truncate().text_color(theme.dim).child(path);
         let (title, control) = match row {
             Row::Heading(title) => {
-                let heading = heading(title, 13.0, theme).w_full().max_w(px(COLUMN)).mx_auto().pt(px(22.0)).pb(px(8.0));
+                let heading = heading(title, 13.0, theme)
+                    .w_full()
+                    .max_w(theme.scaled(COLUMN))
+                    .mx_auto()
+                    .pt(theme.scaled(22.0))
+                    .pb(theme.scaled(8.0));
                 return heading.text_color(theme.dim).into_any_element();
             }
             Row::Setting(setting) => (text(setting.name), self.control(setting, theme, cx)),
@@ -728,7 +728,8 @@ impl App {
                 let filter = &self.setup.filters.0[place];
                 let counts = self.tabs.iter().map(|tab| tab.room.read(cx).count_of(filter, &tab.name, self.own_name()));
                 let count: usize = counts.sum();
-                let verdict = div().w(px(76.0)).flex_none().text_color(theme.dim).child(capitalized(filter.verdict()));
+                let verdict =
+                    div().w(theme.scaled(76.0)).flex_none().text_color(theme.dim).child(capitalized(filter.verdict()));
                 let title = div().flex().child(verdict).child(div().min_w_0().child(filter.in_words()));
                 let delete = small_push(Icon::Delete, theme).hover(|push| push.text_color(theme.text));
                 let delete = delete.id(("delete-filter", place));
@@ -738,18 +739,18 @@ impl App {
                 }));
                 let count = format!("{count} {}", if count == 1 { "match" } else { "matches" });
                 let count = div().text_color(theme.dim).child(count);
-                (title, div().flex().items_center().gap(px(14.0)).child(count).child(delete))
+                (title, div().flex().items_center().gap(theme.scaled(14.0)).child(count).child(delete))
             }
             Row::AddFilter if matches!(self.ask, Some(Ask::Filter)) => (self.filter_line(options, theme, cx), div()),
             Row::AddFilter => {
-                let title = div().flex().items_center().gap(px(8.0)).text_color(theme.dim);
-                (title.child(icon(Icon::Add, px(15.0))).child("Add filter"), key("o", theme))
+                let title = div().flex().items_center().gap(theme.scaled(8.0)).text_color(theme.dim);
+                (title.child(icon(Icon::Add, theme.scaled(15.0))).child("Add filter"), key("o", theme))
             }
             Row::Account => match &self.account {
                 Some(account) => {
                     let info = self.info_of(&account.login);
-                    let title = div().flex().items_center().gap(px(12.0));
-                    let title = title.child(face(info, &account.login, px(32.0), theme, cx));
+                    let title = div().flex().items_center().gap(theme.scaled(12.0));
+                    let title = title.child(face(info, &account.login, theme.scaled(32.0), theme, cx));
                     (title.child(name(account.login.clone(), theme)), push("Sign out", false))
                 }
                 None => (text("Twitch"), push("Sign in", true)),
@@ -757,24 +758,27 @@ impl App {
             Row::WebsiteToken => {
                 let is_asked = matches!(self.ask, Some(Ask::WebsiteToken));
                 let state = if self.memory.now.has_website_token { "Saved" } else { "None" };
-                let line = field(theme).child(if is_asked { self.text(theme, cx).w(px(220.0)) } else { text(state) });
+                let line = field(theme).child(if is_asked {
+                    self.text(theme, cx).w(theme.scaled(220.0))
+                } else {
+                    text(state)
+                });
                 (text("Website token"), line)
             }
             Row::File(title, file) => (text(title), path(self.setup.folder.join(file).display().to_string())),
             Row::Log => (text("Log"), path(log_path().display().to_string())),
-            Row::WriteExamples => (text("Layouts, themes and filters"), push("Write examples", false)),
+            Row::WriteExamples => (text("Layout, theme and filters"), push("Write examples", false)),
         };
-        let is_large = matches!(row, Row::Setting(setting) if is_drawn(setting));
         let mut frame = div()
             .id(("row", place))
             .w_full()
-            .min_h(px(38.0))
-            .px(px(12.0))
-            .py(px(7.0))
+            .min_h(theme.scaled(38.0))
+            .px(theme.scaled(12.0))
+            .py(theme.scaled(7.0))
             .rounded(theme.radius)
             .flex()
-            .gap_x(px(24.0))
-            .gap_y(px(8.0))
+            .gap_x(theme.scaled(24.0))
+            .gap_y(theme.scaled(8.0))
             .on_click(cx.listener(move |app, _, window, cx| {
                 if let Some(Page::Options(options)) = &mut app.page {
                     options.row = place;
@@ -787,14 +791,8 @@ impl App {
                 }
                 cx.notify();
             }));
-        frame = if is_large {
-            // The page about themes starts with them, under the same name.
-            let is_named = !matches!(row, Row::Setting(setting) if setting.path == THEME.path);
-            frame.flex_col().children(is_named.then_some(title)).child(control)
-        } else {
-            let title = title.flex_1().min_w(px(120.0));
-            frame.items_center().child(title).child(control.max_w(relative(0.66)))
-        };
+        let title = title.flex_1().min_w(theme.scaled(120.0));
+        frame = frame.items_center().child(title).child(control.max_w(relative(0.66)));
         if is_picked {
             frame = frame.bg(theme.picked);
         }
@@ -813,12 +811,10 @@ impl App {
                 app.choose(setting, Some(value.clone()), window, cx);
             }))
         };
-        let row = div().flex().flex_wrap().items_center().gap(px(4.0)).justify_end();
+        let row = div().flex().flex_wrap().items_center().gap(theme.scaled(4.0)).justify_end();
         let settings = &self.setup.settings;
         match setting.kind {
             Kind::Switch(_) => row.child(switch(settings.is_on(setting), theme)),
-            Kind::Choice(..) if setting.path == THEME.path => self.theme_cards(theme, cx),
-            Kind::Choice(..) if is_drawn(setting) => self.plans(setting, theme, cx),
             Kind::Choice(..) => {
                 let now = settings.text(setting);
                 let choices = self.choices(setting).into_iter();
@@ -840,7 +836,7 @@ impl App {
                 });
                 let row = row.children(choices.collect::<Vec<_>>());
                 if self.asks_for(setting) {
-                    row.child(field(theme).child(self.text(theme, cx).w(px(220.0))))
+                    row.child(field(theme).child(self.text(theme, cx).w(theme.scaled(220.0))))
                 } else {
                     row
                 }
@@ -855,9 +851,9 @@ impl App {
                     ((wanted / step).round() * step).clamp(least, most)
                 };
                 let (pressed, moved) = (area.clone(), area.clone());
-                let line = slider(share as f32, theme.current, theme.faint, &area)
+                let line = slider(share as f32, theme.current, theme.faint, &area, theme)
                     .id(setting.path)
-                    .w(px(130.0))
+                    .w(theme.scaled(130.0))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |app, event: &MouseDownEvent, window, cx| {
@@ -873,7 +869,7 @@ impl App {
                     }));
                 // Along a longer range, a pixel would be too much.
                 let line = (range[1] <= MOST_ON_A_LINE).then_some(line);
-                let number = field(theme).w(px(76.0)).flex().justify_end().cursor_text();
+                let number = field(theme).w(theme.scaled(76.0)).flex().justify_end().cursor_text();
                 let number = match self.asks_for(setting) {
                     true => number.border_color(theme.current).child(self.text(theme, cx)),
                     false => number.child(self.shown_number(setting, cx)),
@@ -883,10 +879,12 @@ impl App {
                     cx.stop_propagation();
                     app.use_row(Some(Row::Setting(setting)), window, cx);
                 }));
-                let unit = div().w(px(26.0)).text_color(theme.dim).child(unit);
-                row.flex_none().flex_nowrap().gap(px(12.0)).children(line).child(number).child(unit)
+                let unit = div().w(theme.scaled(26.0)).whitespace_nowrap().text_color(theme.dim).child(unit);
+                row.flex_none().flex_nowrap().gap(theme.scaled(12.0)).children(line).child(number).child(unit)
             }
-            Kind::Text(_) if self.asks_for(setting) => row.child(field(theme).child(self.text(theme, cx).w(px(220.0)))),
+            Kind::Text(_) if self.asks_for(setting) => {
+                row.child(field(theme).child(self.text(theme, cx).w(theme.scaled(220.0))))
+            }
             Kind::Text(_) => {
                 let text = Some(settings.text(setting)).filter(|text| !text.is_empty());
                 let is_word =
@@ -901,123 +899,12 @@ impl App {
         matches!(&self.ask, Some(Ask::Setting(asked)) if asked.path == setting.path)
     }
 
-    /// The themes, each one drawn as itself.
-    fn theme_cards(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let now = self.setup.settings.text(&THEME);
-        let cards = self.setup.themes.iter().map(|(title, card)| {
-            let lines = SAMPLE.iter().map(|(chatter, text)| {
-                let chatter = div().flex_none().font(card.name_font.clone()).text_color(card.current).child(*chatter);
-                let line = div().flex().gap(px(4.0)).overflow_hidden().child(chatter);
-                line.child(div().min_w_0().truncate().child(*text))
-            });
-            let colors = [card.text, card.dim, card.current, card.alert, card.recording];
-            let colors = colors.map(|color| div().size(px(18.0)).rounded(card.radius).bg(color));
-            let chosen = title.clone();
-            let title = heading(capitalized(title), 17.0, card);
-            div()
-                .id(title_of(&chosen))
-                .flex_1()
-                .min_w(px(170.0))
-                .p(px(3.0))
-                .rounded(theme.radius)
-                .bg(if now == chosen { theme.current } else { theme.edge.opacity(0.0) })
-                .cursor_pointer()
-                .child(
-                    div()
-                        .h_full()
-                        .px(px(14.0))
-                        .py(px(12.0))
-                        .bg(card.panel)
-                        .text_color(card.text)
-                        .font(card.font.clone())
-                        .text_size(card.size)
-                        .line_height(card.line_height)
-                        .border_1()
-                        .border_color(theme.faint)
-                        .rounded(card.radius)
-                        .child(title.mb(px(5.0)))
-                        .children(lines)
-                        .child(div().flex().gap(px(5.0)).mt(px(8.0)).children(colors)),
-                )
-                .on_click(cx.listener(move |app, _, window, cx| {
-                    cx.stop_propagation();
-                    app.choose(&THEME, Some(Value::Text(chosen.clone())), window, cx);
-                }))
-        });
-        div().flex().flex_wrap().gap(px(5.0)).children(cards.collect::<Vec<_>>())
-    }
-
-    /// The layouts, drawn for a window of the shape that the option is about.
-    fn plans(&self, setting: &'static Setting, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let shape =
-            SHAPES.iter().find(|(known, _)| known.path == setting.path).map_or((16.0, 9.0), |(_, shape)| *shape);
-        let now = self.setup.settings.text(setting);
-        let plans = self.choices(setting).into_iter().map(|chosen| {
-            // Windows of other shapes can have the layout of wide ones.
-            let named = if chosen == "the same" { self.setup.settings.text(&WIDE_LAYOUT) } else { chosen.clone() };
-            let layout = self.setup.layouts.iter().find(|(name, _)| *name == named).map(|(_, layout)| layout);
-            let is_chosen = now == chosen;
-            let drawing = match layout {
-                Some(layout) => plan(layout, shape, theme),
-                None => div().w(px(84.0)).h(px(PLAN)).bg(theme.void),
-            };
-            let frame = div().p(px(2.0)).bg(if is_chosen { theme.current } else { theme.edge }).child(drawing);
-            let title = capitalized(&chosen);
-            let title = if is_chosen { name(title, theme) } else { div().text_color(theme.dim).child(title) };
-            div()
-                .id(SharedString::from(format!("{} {chosen}", setting.path)))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(3.0))
-                .cursor_pointer()
-                .child(frame)
-                .child(title)
-                .on_click(cx.listener(move |app, _, window, cx| {
-                    cx.stop_propagation();
-                    app.choose(setting, Some(Value::Text(chosen.clone())), window, cx);
-                }))
-        });
-        div().flex().flex_wrap().gap(px(14.0)).children(plans.collect::<Vec<_>>())
-    }
-
     pub(super) fn delete_filter(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = self.setup.remove_filter(place) {
             self.refuse(format!("{error:#}"), cx);
         }
         self.follow_settings(window, cx);
     }
-}
-
-/// Whether the choices for an option are pictures.
-fn is_drawn(setting: &Setting) -> bool {
-    setting.path == THEME.path || SHAPES.iter().any(|(shape, _)| shape.path == setting.path)
-}
-
-fn title_of(theme: &str) -> SharedString {
-    format!("theme {theme}").into()
-}
-
-/// A small drawing of a layout in a window of this shape.
-fn plan(layout: &Layout, (width, height): (f32, f32), theme: &Theme) -> Div {
-    let scale = PLAN / height;
-    let placed = arrange(layout.panes(height > width, false), size(width, height), &theme.measures());
-    let panes = placed.iter().filter(|placed| !placed.place.is_brief).filter_map(|placed| {
-        let color = match placed.place.pane {
-            Pane::Picture | Pane::Wall | Pane::Second => theme.plan_picture,
-            Pane::Chat(_) | Pane::Mentions => theme.plan_chat,
-            Pane::Tabs | Pane::Channels | Pane::Stills => theme.plan_channels,
-            _ => return None,
-        };
-        let area = placed.area;
-        let pane = div().absolute().left(px(area.origin.x * scale)).top(px(area.origin.y * scale)).bg(color);
-        let gap = 1.0;
-        let pane =
-            pane.w(px((area.size.width * scale - gap).max(1.0))).h(px((area.size.height * scale - gap).max(1.0)));
-        Some(pane)
-    });
-    let drawing = div().relative().w(px(width * scale)).h(px(PLAN)).overflow_hidden().bg(theme.void);
-    drawing.children(panes.collect::<Vec<_>>())
 }
 
 #[cfg(test)]

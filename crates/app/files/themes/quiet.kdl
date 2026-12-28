@@ -3,16 +3,16 @@
 font "Hanken Grotesk"
 name-font "Hanken Grotesk"
 code-font "CommitMono Nerd Font"
-size 13
+size 16
 name-growth 0
-line-height 19
-gap 2.5
-emote 26
-badge 15
-padding 12
-bar-height 32
-status-height 24
-list-width 232
+line-height 24
+gap 3
+emote 32
+badge 18
+padding 14
+bar-height 40
+status-height 30
+list-width 286
 radius 0
 
 current-tab "picked"
@@ -43,6 +43,3 @@ recording "#ff5a5a"
 over "#0a0a0bcc"
 over-text "#f4f2ee"
 over-dim "#b9b6b0"
-plan-picture "#6f6d68"
-plan-chat "#38383c"
-plan-channels "#55534f"

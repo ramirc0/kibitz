@@ -41,7 +41,6 @@
 "Down" "volume-down"
 "m" "mute"
 "f" "fullscreen"
-"Alt-t" "layout" "cinema"
 "Alt-x" "clip"
 "r" "record"
 "i" "picture-in-picture"

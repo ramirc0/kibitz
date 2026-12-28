@@ -16,8 +16,8 @@ use crate::keys::{Command, GROUPS, Keys};
 use crate::record::State;
 use crate::scheme::Scheme;
 use crate::settings::{
-    self, AS_THE_LAYOUT, AS_THE_THEME, BADGE_SIZE, CHAT_OPACITY, CHAT_WIDTH, CLIENT, EMOTE_SIZE, Kind, PAGES, ROW_GAP,
-    Setting, Settings, TEXT_SIZE,
+    self, AS_THE_LAYOUT, AS_THE_THEME, BADGE_SIZE, CHAT_OPACITY, CHAT_WIDTH, CLIENT, EMOTE_SIZE, Kind, LIST_WIDTH,
+    PAGES, ROW_GAP, Setting, Settings, TEXT_SIZE,
 };
 use crate::shell::{OpenTab, Recording, RoomLeft, RunningRecording, Status};
 
@@ -33,10 +33,9 @@ const MENU: [(&str, &str); 7] = [
 ];
 
 /// What the name of an option leaves open.
-const NOTES: [(&str, &str); 8] = [
+const NOTES: [(&str, &str); 7] = [
     ("keys.timeout", "How long a started sequence waits for its next key. With 0, it waits forever."),
-    ("layout.very-wide", "From 2.4 times as wide as tall."),
-    ("layout.small", "Narrower than 800 px."),
+    ("channels.width", "Dragging the edge of the list changes it too."),
     ("chat.history", "Asks a service that is not part of Twitch."),
     ("video.preload", "Each one loads at 360p, about 0.7 Mbps."),
     ("video.low-latency", "4 s behind. Most ad breaks then stop the picture."),
@@ -105,7 +104,7 @@ fn values(setting: &Setting) -> (String, String) {
         Kind::Amount(usual, unit, [least, most, _]) => {
             let usual = match setting.path {
                 path if path == CHAT_WIDTH.path => AS_THE_LAYOUT.to_owned(),
-                path if [&TEXT_SIZE, &EMOTE_SIZE, &ROW_GAP, &BADGE_SIZE, &CHAT_OPACITY]
+                path if [&TEXT_SIZE, &LIST_WIDTH, &EMOTE_SIZE, &ROW_GAP, &BADGE_SIZE, &CHAT_OPACITY]
                     .iter()
                     .any(|s| s.path == path) =>
                 {
@@ -264,39 +263,6 @@ fn status_json() -> String {
     })
 }
 
-/// The files in a folder that ships, with what their first line says.
-fn shipped(kind: &str) -> Vec<(String, String)> {
-    let files = fs::read_dir(folder("files").join(kind)).expect("a folder").map(|file| file.expect("a file").path());
-    let mut files: Vec<PathBuf> = files.collect();
-    files.sort();
-    files
-        .iter()
-        .map(|file| {
-            let text = fs::read_to_string(file).expect("a file");
-            let about =
-                text.lines().next().and_then(|line| line.strip_prefix("// ")).expect("a first line that says why");
-            (file.file_stem().expect("a name").to_string_lossy().into_owned(), about.to_owned())
-        })
-        .collect()
-}
-
-fn gallery(kind: &str, pictures: &str) -> String {
-    let mut text = String::from("<div class=\"gallery\">\n");
-    for (name, about) in shipped(kind) {
-        let picture = match name.as_str() {
-            "strip" => "watching".to_owned(),
-            "quiet" => "layout-rail".to_owned(),
-            _ => format!("{pictures}-{name}"),
-        };
-        let _ = writeln!(
-            text,
-            "<figure><a href=\"pictures/{picture}.webp\"><img src=\"pictures/{picture}.webp\" alt=\"{name}\" loading=\"lazy\"></a>\
-             <figcaption><b>{name}</b> {about}</figcaption></figure>"
-        );
-    }
-    text + "</div>\n"
-}
-
 fn shipped_file(path: &str) -> String {
     format!("<pre>{}</pre>\n", escaped(&fs::read_to_string(folder("files").join(path)).expect("a file")))
 }
@@ -328,7 +294,7 @@ fn page(file: &str, title: &str) -> String {
         let current = if other == file { " aria-current=\"page\"" } else { "" };
         let _ = write!(menu, "<a href=\"{other}.html\"{current}>{name}</a>");
     }
-    let made: [Made; 13] = [
+    let made: [Made; 11] = [
         ("app", || env!("CARGO_PKG_NAME").to_owned()),
         ("settings", settings_tables),
         ("keys", command_tables),
@@ -336,9 +302,7 @@ fn page(file: &str, title: &str) -> String {
         ("shell", shell_tables),
         ("status-json", status_json),
         ("recordings-json", recordings_json),
-        ("layouts", || gallery("layouts", "layout")),
-        ("themes", || gallery("themes", "theme")),
-        ("layout-file", || shipped_file("layouts/strip.kdl")),
+        ("layout-file", || shipped_file("layouts/rail.kdl")),
         ("theme-file", || shipped_file("themes/quiet.kdl")),
         ("schemes", schemes),
         ("scheme-count", || Scheme::names().count().to_string()),

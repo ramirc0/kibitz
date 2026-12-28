@@ -29,10 +29,10 @@ pub enum Command {
     CloseChannel,
     /// Opens the channel that was closed last.
     ReopenChannel,
-    /// Moves the channel one place to the left.
-    MoveChannelLeft,
-    /// Moves the channel one place to the right.
-    MoveChannelRight,
+    /// Moves the channel one place up.
+    MoveChannelUp,
+    /// Moves the channel one place down.
+    MoveChannelDown,
     /// Goes to a newer message.
     MessageDown,
     /// Goes to an older message.
@@ -158,8 +158,8 @@ const COMMANDS: [(&str, Command, &str); 65] = [
     ("watch-here", Command::PictureHere, "Watch this channel"),
     ("close-tab", Command::CloseChannel, "Close tab"),
     ("reopen-tab", Command::ReopenChannel, "Reopen closed tab"),
-    ("move-tab-left", Command::MoveChannelLeft, "Move tab left"),
-    ("move-tab-right", Command::MoveChannelRight, "Move tab right"),
+    ("move-tab-up", Command::MoveChannelUp, "Move tab up"),
+    ("move-tab-down", Command::MoveChannelDown, "Move tab down"),
     ("message-down", Command::MessageDown, "Next message"),
     ("message-up", Command::MessageUp, "Previous message"),
     ("half-page-down", Command::MessagesDown, "Half page down"),
@@ -228,8 +228,8 @@ pub const GROUPS: [(&str, &[Command]); 4] = [
             Command::NextMention,
             Command::CloseChannel,
             Command::ReopenChannel,
-            Command::MoveChannelLeft,
-            Command::MoveChannelRight,
+            Command::MoveChannelUp,
+            Command::MoveChannelDown,
             Command::PinPicture,
             Command::PictureHere,
         ],

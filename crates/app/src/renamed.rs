@@ -11,6 +11,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("look.names-font", "theme.username-font"),
     ("look.text-size", "theme.font-size"),
     ("look.palette", "theme.color-scheme"),
+    ("layout.wide", "layout.name"),
     ("layout.remember", "layout.restore-tabs"),
     ("chat.names", "chat.username-colors"),
     ("chat.tint-rows", "chat.alternating-rows"),
@@ -34,6 +35,9 @@ const SETTINGS: &[(&str, &str)] = &[
     ("alerts.game", "notifications.category"),
 ];
 
+/// Settings that are gone.
+const GONE: &[&str] = &["layout.tall", "layout.very-wide", "layout.small"];
+
 /// Words that settings take.
 const WORDS: &[(&str, &str)] = &[
     ("familiar", "twitch"),
@@ -54,8 +58,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("picture-here", "watch-here"),
     ("close-channel", "close-tab"),
     ("reopen-channel", "reopen-tab"),
-    ("move-channel-left", "move-tab-left"),
-    ("move-channel-right", "move-tab-right"),
+    ("move-channel-left", "move-tab-up"),
+    ("move-tab-left", "move-tab-up"),
+    ("move-channel-right", "move-tab-down"),
+    ("move-tab-right", "move-tab-down"),
     ("messages-down", "half-page-down"),
     ("messages-up", "half-page-up"),
     ("oldest-message", "first-message"),
@@ -87,6 +93,11 @@ fn present<'a>(name: &'a str, renamed: &[(&str, &'static str)]) -> &'a str {
 /// The present name of a setting.
 pub fn setting(name: &str) -> &str {
     present(name, SETTINGS)
+}
+
+/// Whether a setting is gone, so that files can still name it.
+pub fn is_gone(name: &str) -> bool {
+    GONE.contains(&name)
 }
 
 /// The present form of a word that a setting takes.

@@ -1,8 +1,7 @@
 //! Writing messages: completing emotes and names, answering somebody, and sending.
 
 use gpui::{
-    Context, Div, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    img, px,
+    Context, Div, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, img,
 };
 
 use super::elements::raised;
@@ -118,7 +117,7 @@ impl App {
     /// The message that is answered, above the line for text.
     pub(super) fn answered(&self, theme: &Theme) -> Option<Div> {
         let target = self.tabs.get(self.current)?.answers.as_ref()?;
-        let line = div().flex().gap(px(5.0)).mb(px(4.0)).text_color(theme.dim);
+        let line = div().flex().gap(theme.scaled(5.0)).mb(theme.scaled(4.0)).text_color(theme.dim);
         let who = div().flex_none().font(theme.name_font.clone()).child(SharedString::from(target.name.clone()));
         let what = div().min_w_0().truncate().child(SharedString::from(target.body.clone()));
         Some(line.child("Reply to").child(who).child(what))
@@ -147,9 +146,9 @@ impl App {
             let row = div()
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .h(theme.emote + px(6.0))
-                .px(px(9.0))
+                .gap(theme.scaled(10.0))
+                .h(theme.emote + theme.scaled(6.0))
+                .px(theme.scaled(9.0))
                 .rounded(theme.radius)
                 .children(image)
                 .child(completion.text)
@@ -161,7 +160,7 @@ impl App {
                 app.complete(window, cx);
             }))
         });
-        let list = raised(theme).p(px(5.0)).children(rows.collect::<Vec<_>>());
+        let list = raised(theme).p(theme.scaled(5.0)).children(rows.collect::<Vec<_>>());
         Some(list.child(remember(&self.areas.completions)))
     }
 }

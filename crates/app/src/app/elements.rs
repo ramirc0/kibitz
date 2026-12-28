@@ -23,7 +23,7 @@ fn cap(key: impl Into<SharedString>, theme: &Theme) -> Div {
     let size = (theme.size - px(1.5)).max(px(11.0));
     div()
         .flex_none()
-        .px(px(5.0))
+        .px(theme.scaled(5.0))
         .font(theme.code_font.clone())
         .text_size(size)
         .line_height(size * 1.48)
@@ -43,7 +43,7 @@ pub fn key(key: impl Into<SharedString>, theme: &Theme) -> Div {
 
 /// A key and what it does.
 pub fn tip(name: impl Into<SharedString>, does: impl Into<SharedString>, theme: &Theme) -> Div {
-    div().flex().flex_none().items_center().gap(px(5.0)).child(key(name, theme)).child(does.into())
+    div().flex().flex_none().items_center().gap(theme.scaled(5.0)).child(key(name, theme)).child(does.into())
 }
 
 /// Something that can be done here: its icon, what it is, and its key.
@@ -53,7 +53,7 @@ pub fn action(sign: Icon, typed: &'static str, does: &'static str, theme: &Theme
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(6.0))
+        .gap(theme.scaled(6.0))
         .cursor_pointer()
         .hover(|action| action.text_color(theme.text))
         .child(icon(sign, theme.size + px(2.0)))
@@ -67,10 +67,10 @@ pub fn tips(tips: impl IntoIterator<Item = AnyElement>, theme: &Theme) -> Div {
         .flex_none()
         .flex()
         .flex_wrap()
-        .gap_x(px(20.0))
-        .gap_y(px(6.0))
-        .px(px(18.0))
-        .py(px(9.0))
+        .gap_x(theme.scaled(20.0))
+        .gap_y(theme.scaled(6.0))
+        .px(theme.scaled(18.0))
+        .py(theme.scaled(9.0))
         .text_color(theme.dim)
         .border_t_1()
         .border_color(theme.edge)
@@ -118,21 +118,28 @@ pub fn card(theme: &Theme) -> Div {
 
 /// Something to press, with its icon.
 pub fn push(sign: Icon, text: Option<&'static str>, theme: &Theme) -> Div {
-    let push = div().flex().flex_none().items_center().justify_center().gap(px(7.0)).h(px(32.0)).min_w(px(36.0));
-    let push = push.px(px(if text.is_some() { 12.0 } else { 8.0 })).rounded(theme.radius);
+    let push = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(theme.scaled(7.0))
+        .h(theme.scaled(32.0))
+        .min_w(theme.scaled(36.0));
+    let push = push.px(theme.scaled(if text.is_some() { 12.0 } else { 8.0 })).rounded(theme.radius);
     let push = push.bg(theme.key).border_1().border_color(theme.edge).text_color(theme.text).shadow_sm();
-    push.child(icon(sign, px(16.0))).children(text)
+    push.child(icon(sign, theme.scaled(16.0))).children(text)
 }
 
 /// A button in a row, which is no higher than the text beside it.
 pub fn small_push(sign: Icon, theme: &Theme) -> Div {
-    let push = div().flex().flex_none().items_center().justify_center().size(px(24.0)).rounded(theme.radius);
-    push.bg(theme.key).text_color(theme.dim).cursor_pointer().child(icon(sign, px(14.0)))
+    let push = div().flex().flex_none().items_center().justify_center().size(theme.scaled(24.0)).rounded(theme.radius);
+    push.bg(theme.key).text_color(theme.dim).cursor_pointer().child(icon(sign, theme.scaled(14.0)))
 }
 
 /// A fact with the icon that stands for it.
 pub fn fact(sign: Icon, text: impl Into<SharedString>, theme: &Theme) -> Div {
-    let fact = div().flex().flex_none().items_center().gap(px(5.0));
+    let fact = div().flex().flex_none().items_center().gap(theme.scaled(5.0));
     fact.child(icon(sign, theme.size + px(1.0))).child(text.into())
 }
 
@@ -143,16 +150,21 @@ pub fn viewers(count: u64, theme: &Theme) -> Div {
 
 /// A word that belongs to something, on a surface of its own.
 pub fn chip(text: impl Into<SharedString>, theme: &Theme) -> Div {
-    let chip = div().flex().flex_none().items_center().h(px(24.0)).px(px(9.0)).rounded(theme.radius);
+    let chip =
+        div().flex().flex_none().items_center().h(theme.scaled(24.0)).px(theme.scaled(9.0)).rounded(theme.radius);
     chip.bg(theme.key).text_color(theme.dim).text_size(small(theme)).child(text.into())
 }
 
 /// The picture of a channel in a ring that says whether it is live.
 pub fn ringed_face(info: Option<&Info>, name: &str, is_live: bool, size: Pixels, theme: &Theme, cx: &App) -> Div {
     let label = is_live.then(|| {
-        let label = div().px(px(6.0)).rounded(px(4.0)).bg(theme.recording).text_color(white());
-        let label = label.text_size(px(10.5)).line_height(px(15.0)).font_weight(FontWeight::BOLD).child("LIVE");
-        div().absolute().left_0().right_0().bottom(px(-6.0)).flex().justify_center().child(label)
+        let label = div().px(theme.scaled(6.0)).rounded(theme.scaled(4.0)).bg(theme.recording).text_color(white());
+        let label = label
+            .text_size(theme.scaled(10.5))
+            .line_height(theme.scaled(15.0))
+            .font_weight(FontWeight::BOLD)
+            .child("LIVE");
+        div().absolute().left_0().right_0().bottom(-theme.scaled(6.0)).flex().justify_center().child(label)
     });
     let ring = div().p(px(2.0)).border_2().rounded_full();
     let ring = ring.border_color(if is_live { theme.recording } else { theme.edge });
@@ -168,7 +180,7 @@ pub fn over_window() -> Div {
 /// A line in which something is typed.
 pub fn field(theme: &Theme) -> Div {
     div()
-        .px(px(10.0))
+        .px(theme.scaled(10.0))
         .py(px(3.0))
         .bg(theme.void)
         .text_color(theme.text)
@@ -191,7 +203,7 @@ pub fn search_field(input: Option<&Entity<InputState>>, wanted: &str, theme: &Th
         None => div().flex_1().min_w_0().truncate().child(SharedString::from(wanted.to_owned())),
     };
     let sign = div().text_color(theme.dim).child(icon(Icon::Search, theme.size));
-    let field = field(theme).flex().items_center().gap(px(8.0)).w(px(220.0)).cursor_pointer();
+    let field = field(theme).flex().items_center().gap(theme.scaled(8.0)).w(theme.scaled(220.0)).cursor_pointer();
     field.child(sign).child(text).child(key("/", theme))
 }
 
@@ -203,14 +215,14 @@ pub fn capitalized(text: &str) -> SharedString {
 
 /// A heading in the font of names.
 pub fn heading(text: impl Into<SharedString>, size: f32, theme: &Theme) -> Div {
-    let size = theme.size * (size / 13.0);
+    let size = theme.scaled(size);
     div().font(theme.name_font.clone()).text_size(size).line_height(size * 1.3).child(text.into())
 }
 
 /// A bar that is filled up to a share of its length.
 pub fn bar(share: f32, theme: &Theme) -> Div {
     let filled = div().h_full().w(relative(share.clamp(0.0, 1.0))).bg(theme.current);
-    div().h(px(5.0)).bg(theme.faint).child(filled)
+    div().h(theme.scaled(5.0)).bg(theme.faint).child(filled)
 }
 
 /// A switch. Where chats have frames, it is text.
@@ -219,16 +231,17 @@ pub fn switch(is_on: bool, theme: &Theme) -> Div {
         let color = if is_on { theme.current } else { theme.text };
         return div().flex_none().text_color(color).child(if is_on { "[x]" } else { "[ ]" });
     }
-    let round = if theme.radius > px(0.0) { px(9.0) } else { px(0.0) };
-    let knob = div().size(px(12.0)).bg(theme.panel).rounded(round);
-    let switch = div().flex_none().flex().w(px(34.0)).h(px(18.0)).p(px(3.0)).rounded(round);
+    let round = if theme.radius > px(0.0) { theme.scaled(9.0) } else { px(0.0) };
+    let knob = div().size(theme.scaled(12.0)).bg(theme.panel).rounded(round);
+    let switch = div().flex_none().flex().w(theme.scaled(34.0)).h(theme.scaled(18.0)).p(px(3.0)).rounded(round);
     let switch = switch.bg(if is_on { theme.current } else { theme.faint });
     if is_on { switch.justify_end().child(knob) } else { switch.child(knob) }
 }
 
 /// One of several things to choose from.
 pub fn choice(text: impl Into<SharedString>, is_chosen: bool, theme: &Theme) -> Div {
-    let choice = div().flex_none().px(px(10.0)).py(px(2.0)).rounded(theme.radius).cursor_pointer().child(text.into());
+    let choice =
+        div().flex_none().px(theme.scaled(10.0)).py(px(2.0)).rounded(theme.radius).cursor_pointer().child(text.into());
     if is_chosen {
         choice.bg(theme.current).text_color(theme.on_current)
     } else {
@@ -238,7 +251,7 @@ pub fn choice(text: impl Into<SharedString>, is_chosen: bool, theme: &Theme) -> 
 
 /// A round dot, which marks a recording.
 pub fn dot(theme: &Theme) -> Div {
-    div().flex_none().size(px(7.0)).rounded_full().bg(theme.recording)
+    div().flex_none().size(theme.scaled(7.0)).rounded_full().bg(theme.recording)
 }
 
 /// The dot of a recording, which is red only while video arrives.
@@ -346,7 +359,7 @@ mod tests {
 
     #[gpui::test]
     fn a_field_keeps_its_size_when_it_is_typed_in(cx: &mut TestAppContext) {
-        for text in [include_str!("../../files/themes/quiet.kdl"), include_str!("../../files/themes/paper.kdl")] {
+        for text in [include_str!("../../files/themes/quiet.kdl"), include_str!("../../tests/files/themes/paper.kdl")] {
             let theme = Theme::read(text, &FontFallbacks::from_fonts(Vec::new())).expect("a theme that ships");
             cx.update(gpui_component::init);
             let areas: [Area; 2] = Default::default();

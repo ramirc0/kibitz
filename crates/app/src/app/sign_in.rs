@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use gpui::{
     Context, Div, FontWeight, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px, relative,
+    Window, div, relative,
 };
 use twitch::chat::ChatAuth;
 use twitch::helix::Token;
@@ -135,7 +135,7 @@ impl App {
                 .flex()
                 .items_center()
                 .justify_center()
-                .py(px(9.0))
+                .py(theme.scaled(9.0))
                 .rounded(theme.radius)
                 .bg(theme.current)
                 .text_color(theme.on_current)
@@ -147,19 +147,20 @@ impl App {
         };
         let code = |letters: SharedString| {
             div()
-                .py(px(16.0))
+                .py(theme.scaled(16.0))
                 .flex()
                 .justify_center()
                 .font(theme.code_font.clone())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(58.0))
-                .line_height(px(64.0))
+                .text_size(theme.scaled(58.0))
+                .line_height(theme.scaled(64.0))
                 .bg(theme.picked)
                 .rounded(theme.radius)
                 .child(letters)
         };
-        let page = raised(theme).w(px(640.0)).max_w(relative(0.92)).px(px(30.0)).py(px(26.0));
-        let page = page.flex().flex_col().gap(px(15.0));
+        let page =
+            raised(theme).w(theme.scaled(640.0)).max_w(relative(0.92)).px(theme.scaled(30.0)).py(theme.scaled(26.0));
+        let page = page.flex().flex_col().gap(theme.scaled(15.0));
         let head = div().flex().items_center().justify_between().child(heading("Sign in to Twitch", 22.0, theme));
         let page = page.child(head.child(close));
         let page = match state {
@@ -168,7 +169,7 @@ impl App {
             SignIn::Waiting(shown) => {
                 let left = shown.until.saturating_duration_since(Instant::now()).as_secs_f64();
                 let left = div().text_color(theme.dim).child(duration(left));
-                let row = div().flex().items_center().gap(px(16.0)).child(button("Open Twitch")).child(left);
+                let row = div().flex().items_center().gap(theme.scaled(16.0)).child(button("Open Twitch")).child(left);
                 page.child(code(shown.letters.clone())).child(row)
             }
             SignIn::Failed(problem) => page

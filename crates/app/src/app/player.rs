@@ -21,12 +21,12 @@ use crate::icons::Icon;
 use crate::info::{duration, size};
 use crate::keys::Command;
 use crate::layout::Pane;
-use crate::layout::arrangement::ASPECT;
+use crate::layout::arrangement::{ASPECT, Placed};
 use crate::media::{MediaKeys, Showing};
 use crate::moment::Moment;
 use crate::room::Room;
 use crate::segment::Trouble;
-use crate::settings::{LIMIT, LOUDNESS, MEDIA_KEYS};
+use crate::settings::{CHAT_WIDTH, Kind, LIMIT, LIST_WIDTH, LOUDNESS, MEDIA_KEYS, Setting, Value};
 use crate::theme::Theme;
 
 /// How long the controls stay after the mouse has moved.
@@ -50,6 +50,12 @@ const SECOND: f32 = 0.28;
 /// Pixels that the mouse has to move before a click counts as dragging.
 const STILL: f32 = 4.0;
 
+/// The width of the strip in which the mouse gets hold of the edge of a pane.
+const EDGE: f32 = 8.0;
+
+/// The width that the picture keeps while a pane beside it grows.
+const LEAST_PICTURE: f32 = 240.0;
+
 /// Where something was drawn last. The mouse needs to know.
 pub type Area = Rc<Cell<Bounds<Pixels>>>;
 
@@ -68,7 +74,7 @@ pub struct Areas {
 }
 
 /// What the mouse holds.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 enum Grip {
     Timeline,
     Volume,
@@ -78,6 +84,12 @@ enum Grip {
     Chat,
     /// The corner of that chat.
     ChatCorner,
+    /// The edge of a pane beside the picture. `grows` is 1 or -1, the way it widens, up to `most`.
+    Edge {
+        setting: &'static Setting,
+        grows: f32,
+        most: f32,
+    },
 }
 
 /// Something that the mouse holds, since where, and where that thing was then.
@@ -124,15 +136,24 @@ pub fn share_along(position: Pixels, area: &Area) -> f32 {
 }
 
 /// A line that is filled with a color up to a share of its length, which the mouse can drag.
-pub fn slider(share: f32, color: Hsla, track: Hsla, area: &Area) -> Div {
-    let line = |color| div().absolute().left_0().top(px(8.0)).h(px(4.0)).bg(color);
+pub fn slider(share: f32, color: Hsla, track: Hsla, area: &Area, theme: &Theme) -> Div {
+    let line = |color| div().absolute().left_0().top(theme.scaled(8.0)).h(theme.scaled(4.0)).bg(color);
     div()
         .relative()
-        .h(px(20.0))
+        .h(theme.scaled(20.0))
         .cursor_pointer()
         .child(line(track).w_full())
         .child(line(color).w(relative(share)))
-        .child(div().absolute().left(relative(share)).ml(px(-6.0)).top(px(4.0)).size(px(12.0)).rounded_full().bg(color))
+        .child(
+            div()
+                .absolute()
+                .left(relative(share))
+                .ml(-theme.scaled(6.0))
+                .top(theme.scaled(4.0))
+                .size(theme.scaled(12.0))
+                .rounded_full()
+                .bg(color),
+        )
         .child(remember(area))
 }
 
@@ -238,10 +259,13 @@ impl App {
             parts.push(self.trouble_note(notice, theme, cx));
         }
         if let Some(card) = self.corner_card(theme, cx) {
-            let is_at_left = self.layout().has_chat_over_picture(self.is_tall());
-            let corner = div().absolute().w(px(400.0)).max_w_full().child(card);
-            let corner =
-                if is_at_left { corner.top(px(44.0)).left(px(16.0)) } else { corner.top(px(16.0)).right(px(16.0)) };
+            let is_at_left = self.layout().has_chat_over_picture(self.shape());
+            let corner = div().absolute().w(theme.scaled(400.0)).max_w_full().child(card);
+            let corner = if is_at_left {
+                corner.top(theme.scaled(44.0)).left(theme.scaled(16.0))
+            } else {
+                corner.top(theme.scaled(16.0)).right(theme.scaled(16.0))
+            };
             parts.push(corner.into_any_element());
         }
         parts
@@ -261,9 +285,19 @@ impl App {
             lines.push(("Last switch".to_owned(), format!("{change:.0} ms")));
         }
         let rows = lines.into_iter().map(|(name, value)| {
-            div().flex().gap(px(16.0)).child(div().w(px(124.0)).text_color(theme.over_dim).child(name)).child(value)
+            div()
+                .flex()
+                .gap(theme.scaled(16.0))
+                .child(div().w(theme.scaled(124.0)).text_color(theme.over_dim).child(name))
+                .child(value)
         });
-        let stats = div().absolute().left(px(16.0)).top(px(16.0)).px(px(16.0)).py(px(12.0)).rounded(theme.radius);
+        let stats = div()
+            .absolute()
+            .left(theme.scaled(16.0))
+            .top(theme.scaled(16.0))
+            .px(theme.scaled(16.0))
+            .py(theme.scaled(12.0))
+            .rounded(theme.radius);
         stats.bg(theme.over).text_color(theme.over_text).children(rows)
     }
 
@@ -273,13 +307,14 @@ impl App {
             || div().bg(theme.over).text_color(theme.over_text).text_size(theme.size).line_height(theme.line_height);
         if let Some((alert, _)) = &self.shown_alert {
             let info = alert.channel.as_ref().and_then(|channel| self.known.get(channel.as_ref()));
-            let face = info.map(|info| face(Some(info), &info.name, px(46.0), theme, cx));
+            let face = info.map(|info| face(Some(info), &info.name, theme.scaled(46.0), theme, cx));
             let text = div()
                 .flex_1()
                 .min_w_0()
                 .child(name(alert.title.clone(), theme).truncate())
                 .child(div().truncate().text_color(theme.over_dim).child(alert.text.clone()));
-            let row = card().flex().items_center().gap(px(14.0)).px(px(16.0)).py(px(14.0));
+            let row =
+                card().flex().items_center().gap(theme.scaled(14.0)).px(theme.scaled(16.0)).py(theme.scaled(14.0));
             let row = row.border_l(px(3.0)).border_color(theme.alert).children(face).child(text);
             return Some(self.button("alert", row, Command::LatestAlert, cx).into_any_element());
         }
@@ -294,21 +329,32 @@ impl App {
         let room = self.desk.room;
         rows.extend(room.map(|room| ("Space left", gigabytes(room.left as f64))));
         let rows = rows.into_iter().map(|(fact, value)| {
-            div().flex().gap(px(16.0)).child(div().w(px(80.0)).text_color(theme.over_dim).child(fact)).child(value)
+            div()
+                .flex()
+                .gap(theme.scaled(16.0))
+                .child(div().w(theme.scaled(80.0)).text_color(theme.over_dim).child(fact))
+                .child(value)
         });
         let limit = self.setup.settings.amount(&LIMIT) * 1e9;
         let title = heading(format!("Recording {}", self.display_name(channel)), 16.0, theme);
-        let panel = card().px(px(18.0)).py(px(15.0));
+        let panel = card().px(theme.scaled(18.0)).py(theme.scaled(15.0));
         let panel = panel
-            .child(div().flex().items_center().gap(px(9.0)).child(dot(theme)).child(title))
-            .child(div().mt(px(9.0)).mb(px(11.0)).flex().flex_col().gap(px(3.0)).children(rows))
+            .child(div().flex().items_center().gap(theme.scaled(9.0)).child(dot(theme)).child(title))
+            .child(div().mt(theme.scaled(9.0)).mb(theme.scaled(11.0)).flex().flex_col().gap(px(3.0)).children(rows))
             .children(room.map(|room| bar((room.used as f64 / limit) as f32, theme)));
         Some(panel.into_any_element())
     }
 
     fn trouble_note(&self, notice: &Notice, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         if !notice.is_over {
-            let note = div().absolute().left_0().top_0().max_w_full().px(px(16.0)).py(px(9.0)).bg(theme.over);
+            let note = div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .max_w_full()
+                .px(theme.scaled(16.0))
+                .py(theme.scaled(9.0))
+                .bg(theme.over);
             let note = note.text_color(theme.over_text).text_size(theme.size).line_height(theme.line_height);
             return note.font_weight(FontWeight::BOLD).child(notice.text.clone()).into_any_element();
         }
@@ -318,12 +364,19 @@ impl App {
         }
         ways.push(("ended-close", Command::CloseChannel));
         let ways = ways.into_iter().map(|(id, does)| {
-            let way = div().flex().items_center().gap(px(12.0)).px(px(8.0)).py(px(3.0)).rounded(theme.radius);
+            let way = div()
+                .flex()
+                .items_center()
+                .gap(theme.scaled(12.0))
+                .px(theme.scaled(8.0))
+                .py(px(3.0))
+                .rounded(theme.radius);
             let way = way.child(key(self.key_of(&does), theme)).child(does.does());
             self.button(id, way, does, cx).hover(|way| way.bg(theme.picked))
         });
-        let ways = div().mt(px(12.0)).ml(px(-8.0)).children(ways.collect::<Vec<_>>());
-        let ended = raised(theme).w(px(400.0)).max_w(relative(0.94)).px(px(28.0)).py(px(24.0));
+        let ways = div().mt(theme.scaled(12.0)).ml(-theme.scaled(8.0)).children(ways.collect::<Vec<_>>());
+        let ended =
+            raised(theme).w(theme.scaled(400.0)).max_w(relative(0.94)).px(theme.scaled(28.0)).py(theme.scaled(24.0));
         let ended = ended.child(heading(notice.text.clone(), 24.0, theme)).child(ways);
         let shade = div().absolute().inset_0().bg(black().opacity(0.65)).flex().items_center().justify_center();
         shade.child(ended).into_any_element()
@@ -360,9 +413,9 @@ impl App {
     pub(super) fn controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let tab = &self.tabs[self.watched()];
         let screen = tab.screen.as_ref();
-        let is_narrow = f32::from(self.areas.picture.get().size.width) < NARROW;
+        let is_narrow = self.areas.picture.get().size.width < theme.scaled(NARROW);
         let mut control = |sign: Icon, does: Command| {
-            let control = self.icon_button(sign, px(20.0), does, theme, cx).size(px(34.0));
+            let control = self.icon_button(sign, theme.scaled(20.0), does, theme, cx).size(theme.scaled(34.0));
             control.hover(|control| control.bg(theme.over_text.opacity(0.14)))
         };
         let pause = control(if is_paused(tab) { Icon::Play } else { Icon::Pause }, Command::Pause);
@@ -391,29 +444,36 @@ impl App {
             (Some(screen), _) => format!("{} behind", duration(screen.behind())).into(),
             (None, _) => SharedString::default(),
         };
-        let place =
-            div().flex().flex_none().items_center().gap(px(7.0)).children(is_live.then(|| dot(theme))).child(place);
+        let place = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(theme.scaled(7.0))
+            .children(is_live.then(|| dot(theme)))
+            .child(place);
         let place = self.button("live", place, Command::Live, cx).hover(|place| place.text_color(theme.over_dim));
         let quality =
             screen.filter(|_| !is_narrow).map(|screen| div().text_color(theme.over_dim).child(screen.quality()));
         let loud = if self.is_muted { 0.0 } else { self.volume };
-        let volume = slider(loud, theme.over_text, theme.over_dim.opacity(0.4), &self.areas.volume)
-            .w(px(if is_narrow { 56.0 } else { 90.0 }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::Volume, event, cx)));
+        let volume = (!is_narrow).then(|| {
+            slider(loud, theme.over_text, theme.over_dim.opacity(0.4), &self.areas.volume, theme)
+                .w(theme.scaled(90.0))
+                .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::Volume, event, cx)))
+        });
         let row = div()
-            .h(px(48.0))
-            .px(px(11.0))
+            .h(theme.scaled(48.0))
+            .px(theme.scaled(11.0))
             .flex()
             .items_center()
-            .gap(px(4.0))
-            .child(back)
+            .gap(theme.scaled(4.0))
+            .children((!is_narrow).then_some(back))
             .child(pause)
-            .child(ahead)
+            .children((!is_narrow).then_some(ahead))
             .child(mute)
-            .child(volume)
-            .child(place.ml(px(20.0)))
+            .children(volume)
+            .child(place.ml(theme.scaled(20.0)))
             .child(div().flex_1())
-            .children(quality.map(|quality| quality.mr(px(8.0))))
+            .children(quality.map(|quality| quality.mr(theme.scaled(8.0))))
             .children(right);
         div()
             .absolute()
@@ -424,7 +484,7 @@ impl App {
             .text_color(theme.over_text)
             .text_size(theme.size)
             .line_height(theme.line_height)
-            .children(self.seek_bar(theme, cx).map(|bar| bar.mx(px(18.0)).mt(px(6.0))))
+            .children(self.seek_bar(theme, cx).map(|bar| bar.mx(theme.scaled(18.0)).mt(theme.scaled(6.0))))
             .child(row)
     }
 
@@ -438,16 +498,26 @@ impl App {
         let now = if screen.is_live() { 1.0 } else { share(screen.moment()) };
         let picked = self.picked_from.map(|from| {
             let (start, end) = (share(from).min(now), share(from).max(now));
-            let picked = div().absolute().top(px(6.0)).h(px(8.0)).left(relative(start)).w(relative(end - start));
+            let picked = div()
+                .absolute()
+                .top(theme.scaled(6.0))
+                .h(theme.scaled(8.0))
+                .left(relative(start))
+                .w(relative(end - start));
             picked.min_w(px(3.0)).bg(theme.alert)
         });
         let marks = tab.marks.iter().filter(|(_, moment)| **moment >= oldest).map(|(letter, moment)| {
-            let sign = div().flex_none().px(px(4.0)).font(theme.code_font.clone()).font_weight(FontWeight::BOLD);
-            let sign = sign.text_size(px(11.0)).line_height(px(14.0)).bg(theme.alert).text_color(theme.panel);
-            let anchor = div().absolute().left(relative(share(*moment))).top(px(-9.0)).w(px(0.0));
+            let sign =
+                div().flex_none().px(theme.scaled(4.0)).font(theme.code_font.clone()).font_weight(FontWeight::BOLD);
+            let sign = sign
+                .text_size(theme.scaled(11.0))
+                .line_height(theme.scaled(14.0))
+                .bg(theme.alert)
+                .text_color(theme.panel);
+            let anchor = div().absolute().left(relative(share(*moment))).top(-theme.scaled(9.0)).w(px(0.0));
             anchor.flex().justify_center().child(sign.child(letter.to_string()))
         });
-        let bar = slider(now, theme.current, theme.over_dim.opacity(0.4), &self.areas.timeline)
+        let bar = slider(now, theme.current, theme.over_dim.opacity(0.4), &self.areas.timeline, theme)
             .children(picked)
             .children(marks.collect::<Vec<_>>())
             .children(self.hovered_moment(length, theme))
@@ -463,8 +533,13 @@ impl App {
             true => duration(f64::from(share) * length),
             false => format!("-{}", duration(f64::from(1.0 - share) * length)).into(),
         };
-        let label = div().absolute().left(relative(share)).top(px(-28.0)).ml(px(-20.0)).rounded(theme.radius);
-        Some(label.px(px(6.0)).bg(theme.raised).text_color(theme.text).child(text))
+        let label = div()
+            .absolute()
+            .left(relative(share))
+            .top(-theme.scaled(28.0))
+            .ml(-theme.scaled(20.0))
+            .rounded(theme.radius);
+        Some(label.px(theme.scaled(6.0)).bg(theme.raised).text_color(theme.text).child(text))
     }
 
     /// The name of the channel on a picture that stays while chat changes.
@@ -476,7 +551,7 @@ impl App {
 
     /// Whether the layout has a place for a second picture.
     fn has_second_pane(&self) -> bool {
-        let panes = self.layout().panes(self.is_tall(), true);
+        let panes = self.layout().panes(self.shape(), true);
         panes.iter().any(|place| place.contains(&|pane| *pane == Pane::Second))
     }
 
@@ -519,7 +594,7 @@ impl App {
             .absolute()
             .right_0()
             .top_0()
-            .size(px(12.0))
+            .size(theme.scaled(12.0))
             .border_t_2()
             .border_r_2()
             .border_color(theme.over_dim)
@@ -541,13 +616,48 @@ impl App {
         let was = match grip {
             Grip::Second => Bounds { origin: self.floating.second, size: Default::default() },
             Grip::Chat | Grip::ChatCorner => self.floating.chat.unwrap_or_else(|| self.usual_chat_place()),
-            Grip::Timeline | Grip::Volume => Bounds::default(),
+            Grip::Timeline | Grip::Volume | Grip::Edge { .. } => Bounds::default(),
         };
         self.held = Some(Held { grip, from: event.position, was, has_moved: false });
         if matches!(grip, Grip::Timeline | Grip::Volume) {
             self.drag_to(event.position, cx);
         }
         cx.notify();
+    }
+
+    /// Lies over the edge between the picture and a pane beside it. It changes the width of that pane.
+    pub(super) fn edge(&self, placed: &Placed, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let setting = match placed.place.pane {
+            Pane::Channels if !self.collapses_list(theme) => &LIST_WIDTH,
+            Pane::Chat(_) => &CHAT_WIDTH,
+            _ => return None,
+        };
+        let area = placed.area;
+        let is_first = area.origin.x == 0.0;
+        let (x, grows) = if is_first { (area.right(), 1.0) } else { (area.left(), -1.0) };
+        let most = area.size.width + f32::from(self.areas.picture.get().size.width) - LEAST_PICTURE;
+        let was = area;
+        let edge = div()
+            .absolute()
+            .left(px(x - EDGE / 2.0))
+            .top(px(area.origin.y))
+            .w(px(EDGE))
+            .h(px(area.size.height))
+            .occlude()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .hover(|edge| edge.bg(theme.current.opacity(0.25)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if event.click_count == 2 {
+                        return app.choose(setting, None, window, cx);
+                    }
+                    let grip = Grip::Edge { setting, grows, most };
+                    app.held = Some(Held { grip, from: event.position, was, has_moved: false });
+                }),
+            );
+        Some(edge)
     }
 
     /// Where a layout puts a chat over the picture, in shares of the window.
@@ -599,11 +709,17 @@ impl App {
                 place.size.width = (place.size.width + by.x).clamp(0.12, 1.0 - place.origin.x);
                 self.floating.chat = Some(place);
             }
+            Grip::Edge { setting, grows, most } => {
+                let Kind::Amount(_, _, [least, widest, _]) = setting.kind else { return };
+                let width = held.was.size.width + f32::from(moved.x) * grows;
+                let width = f64::from(width.round()).clamp(least, widest.min(f64::from(most)).max(least));
+                self.setup.settings.choose(setting, Some(Value::Amount(width)));
+            }
         }
         cx.notify();
     }
 
-    pub(super) fn move_mouse(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn move_mouse(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.is_mouse_on_picture = !self.shows_page() && self.areas.picture.get().contains(&event.position);
         if self.is_mouse_on_picture {
             if self.mouse_until.is_none() {
@@ -621,15 +737,25 @@ impl App {
         let moved = event.position - held.from;
         held.has_moved |= f32::from(moved.x.abs().max(moved.y.abs())) > STILL;
         if event.pressed_button != Some(MouseButton::Left) {
-            self.held = None;
+            self.let_go(window, cx);
         } else if held.has_moved {
             self.drag_to(event.position, cx);
         }
     }
 
     pub(super) fn release_mouse(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.let_go(window, cx);
+    }
+
+    /// Drops what the mouse holds, and writes down a width that it changed.
+    fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(held) = self.held.take() else { return };
-        if held.grip == Grip::Second && !held.has_moved {
+        if let Grip::Edge { setting, .. } = held.grip
+            && held.has_moved
+        {
+            self.choose(setting, Some(Value::Amount(self.setup.settings.amount(setting))), window, cx);
+        }
+        if matches!(held.grip, Grip::Second) && !held.has_moved {
             self.swap_pictures(window, cx);
         }
         cx.notify();

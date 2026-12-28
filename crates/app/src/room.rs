@@ -499,8 +499,9 @@ impl Room {
         }
         let place = origin.and_then(|origin| self.channels.iter().position(|channel| channel == origin));
         if let Some(place) = place.filter(|_| self.kind == Kind::Shared) {
-            let number = div().flex_none().min_w(px(15.0)).px(px(3.0)).flex().justify_center();
-            let number = number.text_size(px(11.0)).line_height(px(15.0)).font_weight(FontWeight::SEMIBOLD);
+            let number = div().flex_none().min_w(theme.scaled(15.0)).px(px(3.0)).flex().justify_center();
+            let number =
+                number.text_size(theme.scaled(11.0)).line_height(theme.scaled(15.0)).font_weight(FontWeight::SEMIBOLD);
             row = row.child(number.text_color(theme.dim).bg(theme.picked).child((place + 1).to_string()));
         }
         if let Some(notice) = &line.notice {

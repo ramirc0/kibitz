@@ -13,8 +13,37 @@ pub struct Layout {
     panes: Vec<Place>,
     /// The panes in a window that is taller than wide, if they differ.
     tall: Option<Vec<Place>>,
+    /// The panes in a small window, if they differ.
+    small: Option<Vec<Place>>,
     /// The panes while two channels show side by side, if they differ.
     two: Option<Vec<Place>>,
+}
+
+/// What a window looks like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// At least as wide as high.
+    Wide,
+    /// Higher than wide.
+    Tall,
+    /// Too narrow for panes beside the picture.
+    Small,
+}
+
+impl Shape {
+    /// The width below which a window is small.
+    const SMALL: f32 = 800.0;
+
+    /// The shape of a window of this size.
+    pub fn of(width: f32, height: f32) -> Self {
+        if width < Self::SMALL {
+            Self::Small
+        } else if height > width {
+            Self::Tall
+        } else {
+            Self::Wide
+        }
+    }
 }
 
 /// A pane and the room it gets.
@@ -114,28 +143,33 @@ impl Layout {
         let panes = places(&file, body("panes").ok_or_else(missing)?)?;
         let tall = body("tall").map(|tall| places(&file, tall)).transpose()?;
         let two = body("two").map(|two| places(&file, two)).transpose()?;
-        Ok(Self { panes, tall, two })
+        let small = body("small").map(|small| places(&file, small)).transpose()?;
+        Ok(Self { panes, tall, small, two })
     }
 
     /// The panes for a window of this shape, with one channel or two.
-    pub fn panes(&self, is_tall: bool, has_second: bool) -> &[Place] {
-        let tall = self.tall.as_deref().filter(|_| is_tall);
-        let two = self.two.as_deref().filter(|_| has_second);
-        tall.or(two).unwrap_or(&self.panes)
+    pub fn panes(&self, shape: Shape, has_second: bool) -> &[Place] {
+        let shaped = match shape {
+            Shape::Wide => &None,
+            Shape::Tall => &self.tall,
+            Shape::Small => &self.small,
+        };
+        let two = self.two.as_ref().filter(|_| has_second);
+        shaped.as_ref().or(two).unwrap_or(&self.panes)
     }
 
     /// Whether every open channel moves on screen, so that all of them have to be decoded.
-    pub fn shows_all_pictures(&self, is_tall: bool) -> bool {
+    pub fn shows_all_pictures(&self, shape: Shape) -> bool {
         let moves = |pane: &Pane| matches!(pane, Pane::Stills | Pane::Wall);
-        self.panes(is_tall, false).iter().any(|place| place.contains(&moves))
+        self.panes(shape, false).iter().any(|place| place.contains(&moves))
     }
 }
 
 impl Layout {
     /// Whether chat lies over the picture.
-    pub fn has_chat_over_picture(&self, is_tall: bool) -> bool {
+    pub fn has_chat_over_picture(&self, shape: Shape) -> bool {
         let is_layered = |place: &Place| matches!(place.pane, Pane::Layers(_)) && place.contains(&is_chat);
-        self.panes(is_tall, false).iter().any(is_layered)
+        self.panes(shape, false).iter().any(is_layered)
     }
 
     /// Whether it shows all pictures at once.
@@ -227,11 +261,13 @@ mod tests {
     fn every_layout_that_ships_can_be_read() {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/files/layouts");
         let files: Vec<_> = std::fs::read_dir(folder).expect("a folder").flatten().collect();
-        assert_eq!(files.len(), 8);
+        assert_eq!(files.len(), 1);
         for file in files {
             let text = std::fs::read_to_string(file.path()).expect("a file");
             let layout = Layout::read(&text).unwrap_or_else(|mistake| panic!("{:?}, {mistake}", file.path()));
-            assert!([false, true].iter().all(|is_tall| !layout.panes(*is_tall, false).is_empty()));
+            assert!(
+                [Shape::Wide, Shape::Tall, Shape::Small].iter().all(|shape| !layout.panes(*shape, false).is_empty())
+            );
         }
     }
 
@@ -239,10 +275,10 @@ mod tests {
     fn panes_sit_in_rows_and_columns() {
         let layout = Layout::read("panes {\n  row {\n    picture\n    chat width=\"25%\" of=\"last\"\n  }\n}");
         let layout = layout.expect("a layout");
-        let [Place { pane: Pane::Row(row), .. }] = layout.panes(true, true) else { panic!("{layout:?}") };
+        let [Place { pane: Pane::Row(row), .. }] = layout.panes(Shape::Tall, true) else { panic!("{layout:?}") };
         assert_eq!(row[0].pane, Pane::Picture);
         assert_eq!((row[1].pane.clone(), row[1].width), (Pane::Chat(Chatters::Last), Some(Length::Share(0.25))));
-        assert!(!layout.shows_all_pictures(false));
+        assert!(!layout.shows_all_pictures(Shape::Wide));
     }
 
     #[test]

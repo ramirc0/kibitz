@@ -13,7 +13,7 @@ use crate::layout::{Chatters, Pane};
 use crate::moment::Moment;
 use crate::room::Room;
 use crate::settings::{
-    ALERT_LIVE, ALWAYS, CLIP_LENGTH, KEY_MENU, KEY_MENU_DELAY, KEY_TIMEOUT, LOW_LATENCY, Setting, THEME, Value,
+    ALERT_LIVE, ALWAYS, CLIP_LENGTH, KEY_MENU, KEY_MENU_DELAY, KEY_TIMEOUT, LAYOUT, LOW_LATENCY, Setting, THEME, Value,
 };
 
 /// Messages that `Ctrl-d` skips.
@@ -365,8 +365,8 @@ impl App {
                 }
             }
             Command::CloseChannel => self.close(window, cx),
-            Command::MoveChannelLeft => self.move_channel(self.current.saturating_sub(count)),
-            Command::MoveChannelRight => self.move_channel((self.current + count).min(tabs - 1)),
+            Command::MoveChannelUp => self.move_channel(self.current.saturating_sub(count)),
+            Command::MoveChannelDown => self.move_channel((self.current + count).min(tabs - 1)),
             Command::MessageDown => self.in_room(cx, |room| room.move_by(steps)),
             Command::MessageUp => self.in_room(cx, |room| room.move_by(-steps)),
             Command::MessagesDown => self.in_room(cx, |room| room.move_by(steps.saturating_mul(HALF_A_PAGE))),
@@ -506,7 +506,7 @@ impl App {
             }
         }
         let mut found = Vec::new();
-        collect(self.layout().panes(self.is_tall(), self.second.is_some()), &mut found);
+        collect(self.layout().panes(self.shape(), self.second.is_some()), &mut found);
         found
     }
 
@@ -566,13 +566,13 @@ impl App {
         self.say(note, cx);
     }
 
-    /// Uses a layout for windows of this shape.
+    /// Uses another layout.
     pub(super) fn change_layout(&mut self, name: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
         if self.setup.layouts.iter().any(|(known, _)| known == name) {
             if self.layout.is_some() {
                 self.layout = Some(name.clone());
             } else {
-                self.choose(self.layout_setting(), Some(Value::Text(name.clone())), window, cx);
+                self.choose(&LAYOUT, Some(Value::Text(name.clone())), window, cx);
             }
             self.brief_until = Some(Instant::now() + BRIEF);
             self.ask_for_channel(window, cx);

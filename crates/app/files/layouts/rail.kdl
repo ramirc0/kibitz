@@ -1,4 +1,4 @@
-// A list on the left. For seeing who else is live, as on twitch.tv.
+// The channels on the left, chat on the right.
 
 panes {
     row {
@@ -10,7 +10,7 @@ panes {
                 caption
             }
         }
-        chat width=340
+        chat width=400
     }
     status
 }
@@ -22,5 +22,10 @@ tall {
             chat
         }
     }
+    status
+}
+small {
+    picture
+    chat
     status
 }

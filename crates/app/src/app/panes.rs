@@ -13,10 +13,10 @@ use super::{App, Mode, Page};
 use crate::hint;
 use crate::icons::{Icon, icon};
 use crate::keys::Command;
-use crate::layout::arrangement::{Placed, arrange, fitted, make_room_for_controls};
+use crate::layout::arrangement::{Placed, arrange, fitted, is_main, make_room_for_controls};
 use crate::layout::{Chatters, Edges, Length, Pane, Place};
 use crate::picture::Picture;
-use crate::settings::{CHAT_SIDE, CHAT_WIDTH, STATUS_LINE};
+use crate::settings::{CHAT_SIDE, CHAT_WIDTH, LIST_WIDTH, STATUS_LINE};
 use crate::theme::Theme;
 
 /// The height of the bar above a page.
@@ -43,7 +43,7 @@ fn have(places: &[Place], is_wanted: impl Fn(&Pane) -> bool) -> bool {
 }
 
 /// The width of a window from which the list of channels has names.
-const LIST: f32 = 900.0;
+const LIST: f32 = 800.0;
 
 /// The width of that list with faces only.
 const FACES: f32 = 52.0;
@@ -51,7 +51,7 @@ const FACES: f32 = 52.0;
 impl App {
     /// Whether the layout shows one chat for all channels.
     pub(super) fn shares_chat(&self) -> bool {
-        have(self.layout().panes(self.is_tall(), self.second.is_some()), |pane| *pane == Pane::Chat(Chatters::All))
+        have(self.layout().panes(self.shape(), self.second.is_some()), |pane| *pane == Pane::Chat(Chatters::All))
     }
 
     /// Whether a page has the window to itself.
@@ -65,13 +65,13 @@ impl App {
             let status = self.shows_status(false).then(|| Place::of(Pane::Status));
             return [Place::of(Pane::Page)].into_iter().chain(status).collect();
         }
-        let layout = self.layout().panes(self.is_tall(), self.second.is_some());
+        let layout = self.layout().panes(self.shape(), self.second.is_some());
         layout.iter().filter_map(|place| self.shown(place, theme)).collect()
     }
 
     /// Whether the window is too narrow for the names in the list of channels.
-    fn collapses_list(&self) -> bool {
-        self.size.width < px(LIST)
+    pub(super) fn collapses_list(&self, theme: &Theme) -> bool {
+        self.size.width < theme.scaled(LIST)
     }
 
     /// Whether panes show that a layout has only for a moment.
@@ -112,7 +112,7 @@ impl App {
         }
         let inside = |inner: &[Place]| inner.iter().filter_map(|place| self.shown(place, theme)).collect::<Vec<_>>();
         let pane = match &place.pane {
-            Pane::Row(inner) => Pane::Row(self.on_chosen_side(inside(inner))),
+            Pane::Row(inner) => Pane::Row(self.on_chosen_side(self.as_wide_as_chosen(inside(inner)))),
             Pane::Column(inner) => Pane::Column(inside(inner)),
             Pane::Layers(inner) => Pane::Layers(self.over_each_other(inside(inner), theme)),
             // Without chat, the names of the channels are enough.
@@ -126,6 +126,18 @@ impl App {
         let is_chat = matches!(pane, Pane::Chat(_)) && place.width.is_some();
         let width = place.width.map(|width| chosen.filter(|_| is_chat).unwrap_or(width));
         Some(Place { pane, width, ..place.clone() })
+    }
+
+    /// Gives a chat beside the picture the width that the viewer chose, if they did.
+    fn as_wide_as_chosen(&self, mut row: Vec<Place>) -> Vec<Place> {
+        if let Some(chosen) = self.setup.settings.chosen_amount(&CHAT_WIDTH)
+            && row.iter().any(is_main)
+        {
+            for chat in row.iter_mut().filter(|place| matches!(place.pane, Pane::Chat(_))) {
+                chat.width = Some(Length::Pixels(chosen));
+            }
+        }
+        row
     }
 
     /// Puts chat on the side that the viewer chose, if they did.
@@ -162,7 +174,7 @@ impl App {
     /// Shows in fullscreen what the layout has to change channels with, in place of the names.
     fn change_switcher(&self, layers: &mut [Place]) {
         let Some(names) = layers.iter_mut().find(|place| place.pane == Pane::Names) else { return };
-        let usual = self.windowed_layout().panes(self.is_tall(), false);
+        let usual = self.windowed_layout().panes(self.shape(), false);
         let zero = Some(Length::Pixels(0.0));
         let (pane, edges) = if have(usual, |pane| *pane == Pane::Channels) {
             (Pane::Channels, Edges { left: zero, top: zero, ..Edges::default() })
@@ -199,7 +211,7 @@ impl App {
             }
             Pane::Channels => {
                 let list = area.occlude().bg(theme.panel).border_r_1().border_color(theme.line);
-                let list = match self.collapses_list() {
+                let list = match self.collapses_list(theme) {
                     true => list.child(self.channel_faces(theme, cx)),
                     false => list.child(self.channels(theme, cx)),
                 };
@@ -234,7 +246,7 @@ impl App {
 
     /// Whether the layout itself says which channels are open.
     fn shows_switcher(&self) -> bool {
-        let panes = self.layout().panes(self.is_tall(), self.second.is_some());
+        let panes = self.layout().panes(self.shape(), self.second.is_some());
         have(panes, |pane| matches!(pane, Pane::Tabs | Pane::Channels | Pane::Stills | Pane::Wall))
     }
 
@@ -243,12 +255,12 @@ impl App {
         div()
             .id("close-page")
             .flex_none()
-            .p(px(6.0))
+            .p(theme.scaled(6.0))
             .rounded(theme.radius)
             .text_color(theme.dim)
             .cursor_pointer()
             .hover(|close| close.bg(theme.picked).text_color(theme.text))
-            .child(icon(Icon::Close, px(18.0)))
+            .child(icon(Icon::Close, theme.scaled(18.0)))
             .tooltip(hint::with_key("Close".into(), "Escape".to_owned()))
             .on_click(cx.listener(|app, _, _, cx| app.close_page(cx)))
     }
@@ -263,16 +275,16 @@ impl App {
         let close = Self::close_page_button(theme, cx);
         let bar = div()
             .flex_none()
-            .h(px(PAGE_BAR))
-            .pl(px(18.0))
-            .pr(px(12.0))
+            .h(theme.scaled(PAGE_BAR))
+            .pl(theme.scaled(18.0))
+            .pr(theme.scaled(12.0))
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(theme.scaled(10.0))
             .bg(theme.bar)
             .border_b_1()
             .border_color(theme.line)
-            .child(icon(sign, px(18.0)))
+            .child(icon(sign, theme.scaled(18.0)))
             .child(heading(title, 16.0, theme))
             .child(div().flex_1())
             .child(close);
@@ -355,15 +367,17 @@ impl App {
     fn question(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let footer =
             tips([tip("Enter", "OK", theme), tip("Escape", "Cancel", theme)].map(Div::into_any_element), theme);
-        let question =
-            raised(theme).w(px(560.0)).child(field(theme).m(px(16.0)).child(self.text(theme, cx))).child(footer);
-        over_window().pt(px(160.0)).flex().justify_center().items_start().child(question)
+        let question = raised(theme)
+            .w(theme.scaled(560.0))
+            .child(field(theme).m(theme.scaled(16.0)).child(self.text(theme, cx)))
+            .child(footer);
+        over_window().pt(theme.scaled(160.0)).flex().justify_center().items_start().child(question)
     }
 
     /// The messages that mention the viewer, where no chat shows.
     fn mentions_box(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let pane = self.mentions_pane(div().size_full().relative(), theme, cx);
-        let mentions = raised(theme).w(px(620.0)).h(px(560.0)).overflow_hidden().child(pane);
+        let mentions = raised(theme).w(theme.scaled(620.0)).h(theme.scaled(560.0)).overflow_hidden().child(pane);
         let mentions = mentions.on_mouse_down_out(cx.listener(|app, _, _, cx| app.close_page(cx)));
         over_window().flex().items_center().justify_center().child(mentions)
     }
@@ -395,21 +409,25 @@ impl Render for App {
         let places = self.places(&theme);
         let window_size = size(f32::from(self.size.width), f32::from(self.size.height));
         let mut measures = theme.measures();
-        if self.collapses_list() {
-            measures.channels = FACES;
+        if self.collapses_list(&theme) {
+            measures.channels = theme.scaled(FACES).into();
+        } else if let Some(chosen) = self.setup.settings.chosen_amount(&LIST_WIDTH) {
+            measures.channels = chosen;
         }
         let mut placed = arrange(&places, window_size, &measures);
         // The line at the bottom stays readable under everything that lies over a picture.
         placed.sort_by_key(|placed| placed.is_over);
         let controls_above = match self.shows_controls() {
-            true => make_room_for_controls(&mut placed, CONTROLS_HEIGHT),
+            true => make_room_for_controls(&mut placed, theme.scaled(CONTROLS_HEIGHT).into()),
             false => 0.0,
         };
         let is_bare = placed.iter().any(|placed| placed.is_over);
         let panes: Vec<_> = placed.iter().map(|placed| self.pane(placed, controls_above, &theme, cx)).collect();
+        let beside = placed.iter().filter(|placed| placed.is_beside);
+        let edges: Vec<_> = beside.filter_map(|placed| self.edge(placed, &theme, cx)).collect();
         let labels = self.labels(&theme, cx);
         let frame = if is_bare { frame.bg(black()) } else { frame };
-        frame.children(panes).children(self.boxes(&theme, cx)).children(labels)
+        frame.children(panes).children(edges).children(self.boxes(&theme, cx)).children(labels)
     }
 }
 

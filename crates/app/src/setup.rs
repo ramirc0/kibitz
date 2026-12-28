@@ -17,24 +17,10 @@ use crate::settings::{self, KEY_SET, Setting, Settings, Value};
 use crate::theme::Theme;
 
 /// The layouts that ship, by name.
-const LAYOUTS: [(&str, &str); 8] = [
-    ("cinema", include_str!("../files/layouts/cinema.kdl")),
-    ("desk", include_str!("../files/layouts/desk.kdl")),
-    ("film", include_str!("../files/layouts/film.kdl")),
-    ("rail", include_str!("../files/layouts/rail.kdl")),
-    ("stack", include_str!("../files/layouts/stack.kdl")),
-    ("strip", include_str!("../files/layouts/strip.kdl")),
-    ("tile", include_str!("../files/layouts/tile.kdl")),
-    ("wall", include_str!("../files/layouts/wall.kdl")),
-];
+const LAYOUTS: [(&str, &str); 1] = [("rail", include_str!("../files/layouts/rail.kdl"))];
 
 /// The themes that ship, by name.
-const THEMES: [(&str, &str); 4] = [
-    ("paper", include_str!("../files/themes/paper.kdl")),
-    ("quiet", include_str!("../files/themes/quiet.kdl")),
-    ("roomy", include_str!("../files/themes/roomy.kdl")),
-    ("terminal", include_str!("../files/themes/terminal.kdl")),
-];
+const THEMES: [(&str, &str); 1] = [("quiet", include_str!("../files/themes/quiet.kdl"))];
 
 /// The layout of a window that fills the screen.
 const FULLSCREEN: &str = include_str!("../files/fullscreen.kdl");
@@ -300,13 +286,13 @@ mod tests {
     fn a_file_with_a_mistake_keeps_what_it_said_before() {
         let folder = std::env::temp_dir().join(format!("setup-{}", std::process::id()));
         let mut setup = setup_in(&folder);
-        assert_eq!((setup.layouts.len(), setup.themes.len(), setup.mistakes.len()), (8, 4, 0));
+        assert_eq!((setup.layouts.len(), setup.themes.len(), setup.mistakes.len()), (1, 1, 0));
 
         let layout = folder.join("layouts/rail.kdl");
         settings::replace(&layout, "panes {\n  tabs\n}").expect("a file");
         setup.reload();
         let before = setup.layouts.clone();
-        assert_eq!((before.len(), setup.mistakes.len()), (8, 0));
+        assert_eq!((before.len(), setup.mistakes.len()), (1, 0));
 
         fs::write(&layout, "panes {\n  tabz\n}").expect("a file");
         setup.reload();

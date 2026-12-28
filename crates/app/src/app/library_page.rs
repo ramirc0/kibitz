@@ -427,12 +427,18 @@ impl App {
 
     fn still_of(&self, saved: &Saved, width: f32, height: f32, theme: &Theme, cx: &gpui::App) -> Div {
         let image = cx.global::<Images>().0.get(&still_name(&saved.folder));
-        let still = div().flex_none().w(px(width)).h(px(height)).bg(theme.void).rounded(theme.radius).overflow_hidden();
+        let still = div()
+            .flex_none()
+            .w(theme.scaled(width))
+            .h(theme.scaled(height))
+            .bg(theme.void)
+            .rounded(theme.radius)
+            .overflow_hidden();
         still.children(image.map(|image| img(image.clone()).size_full().object_fit(ObjectFit::Cover)))
     }
 
     pub(super) fn library_page(&self, page: &LibraryPage, width: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let is_narrow = width < NARROW;
+        let is_narrow = px(width) < theme.scaled(NARROW);
         let shown = page.shown();
         let recordings = shown.iter().filter(|(saved, _)| !is_clip(saved)).count();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -446,15 +452,17 @@ impl App {
                     // Its last bytes are being written if the desk no longer has it.
                     let state = running.map_or(State::Ended, |figures| figures.state);
                     let state = div().child(recording_dot(state, theme)).child(state.label());
-                    Some(state.flex().items_center().gap(px(7.0)))
+                    Some(state.flex().items_center().gap(theme.scaled(7.0)))
                 }
-                Saved { is_kept: true, .. } => Some(div().text_color(theme.current).child(icon(Icon::Keep, px(15.0)))),
+                Saved { is_kept: true, .. } => {
+                    Some(div().text_color(theme.current).child(icon(Icon::Keep, theme.scaled(15.0))))
+                }
                 _ => None,
             };
             let facts = div()
                 .flex()
                 .items_center()
-                .gap(px(16.0))
+                .gap(theme.scaled(16.0))
                 .text_color(theme.dim)
                 .child(name(title, theme).text_color(theme.text))
                 .child(when(saved))
@@ -466,11 +474,11 @@ impl App {
                 .id(("recording", place))
                 .flex()
                 .items_center()
-                .gap(px(16.0))
-                .h(px(82.0))
-                .mx(px(28.0))
-                .mb(px(8.0))
-                .px(px(11.0))
+                .gap(theme.scaled(16.0))
+                .h(theme.scaled(82.0))
+                .mx(theme.scaled(28.0))
+                .mb(theme.scaled(8.0))
+                .px(theme.scaled(11.0))
                 .border_1()
                 .rounded(theme.radius)
                 .cursor_pointer()
@@ -490,25 +498,43 @@ impl App {
                 let facts = format!("{:.0} s, {}, {}", saved.seconds, size(saved.size), when(saved));
                 let clip = div()
                     .id(("clip", place))
-                    .w(px(194.0))
-                    .p(px(8.0))
+                    .w(theme.scaled(194.0))
+                    .p(theme.scaled(8.0))
                     .rounded(theme.radius)
                     .cursor_pointer()
                     .child(self.still_of(saved, 178.0, 100.0, theme, cx))
-                    .child(name(channel, theme).mt(px(6.0)))
+                    .child(name(channel, theme).mt(theme.scaled(6.0)))
                     .child(div().truncate().text_color(theme.dim).child(facts))
                     .on_click(
                         cx.listener(move |app, event, window, cx| app.click_on_library(place, event, window, cx)),
                     );
                 if place == page.row { clip.bg(theme.picked) } else { clip.hover(|clip| clip.bg(theme.stripe)) }
             });
-            let clips = div().flex().flex_wrap().px(px(20.0)).pb(px(16.0)).children(clips.collect::<Vec<_>>());
-            rows.push(heading("Clips", 18.0, theme).px(px(28.0)).pt(px(20.0)).pb(px(8.0)).into_any_element());
+            let clips = div()
+                .flex()
+                .flex_wrap()
+                .px(theme.scaled(20.0))
+                .pb(theme.scaled(16.0))
+                .children(clips.collect::<Vec<_>>());
+            rows.push(
+                heading("Clips", 18.0, theme)
+                    .px(theme.scaled(28.0))
+                    .pt(theme.scaled(20.0))
+                    .pb(theme.scaled(8.0))
+                    .into_any_element(),
+            );
             rows.push(clips.into_any_element());
         }
         if shown.is_empty() {
             let text = if page.found.is_some() { "Nothing found" } else { "No recordings" };
-            rows.push(div().px(px(28.0)).py(px(16.0)).text_color(theme.dim).child(text).into_any_element());
+            rows.push(
+                div()
+                    .px(theme.scaled(28.0))
+                    .py(theme.scaled(16.0))
+                    .text_color(theme.dim)
+                    .child(text)
+                    .into_any_element(),
+            );
         }
         let list = div().id("recordings").size_full().overflow_y_scroll().track_scroll(&page.scroll).children(rows);
         let list = div().relative().flex_1().min_h_0().child(list).vertical_scrollbar(&page.scroll);
@@ -531,7 +557,7 @@ impl App {
                 }))
                 .into_any_element()
         });
-        let keys = tips(keys, theme).px(px(28.0));
+        let keys = tips(keys, theme).px(theme.scaled(28.0));
         let room = self.desk.room.map(|room| self.room_for_recordings(page, room, theme, cx));
         let page = div().size_full().flex().flex_col().children(room).child(list);
         page.child(keys)
@@ -550,7 +576,7 @@ impl App {
         let others = used.saturating_sub(kept);
         let whole = rules.limit.max(used).max(1) as f32;
         let part = |bytes: u64, color| div().h_full().w(relative(bytes as f32 / whole)).bg(color);
-        let bar = div().h(px(12.0)).w_full().flex().bg(theme.void).rounded(theme.radius).overflow_hidden();
+        let bar = div().h(theme.scaled(12.0)).w_full().flex().bg(theme.void).rounded(theme.radius).overflow_hidden();
         let bar = bar.child(part(kept, theme.current)).child(part(others, theme.faint));
         let left = self.seconds_left().unwrap_or(0.0);
         let facts = [
@@ -559,9 +585,14 @@ impl App {
             format!("{} free on disk", gigabytes(room.free)),
         ];
         let entry = |color, text: String| {
-            div().flex().items_center().gap(px(7.0)).child(div().size(px(10.0)).bg(color)).child(text)
+            div()
+                .flex()
+                .items_center()
+                .gap(theme.scaled(7.0))
+                .child(div().size(theme.scaled(10.0)).bg(color))
+                .child(text)
         };
-        let legend = div().flex().gap(px(22.0)).text_color(theme.dim);
+        let legend = div().flex().gap(theme.scaled(22.0)).text_color(theme.dim);
         let legend = legend.child(entry(theme.current, format!("Kept, {}", size(kept))));
         let legend = legend.child(entry(theme.faint, format!("Not kept, {}", size(others))));
         let input = matches!(self.ask, Some(Ask::Recordings)).then(|| self.input());
@@ -572,26 +603,38 @@ impl App {
         let search = search
             .id("search-recordings")
             .on_click(cx.listener(|app, _, window, cx| app.press_on_library("/", window, cx)));
-        let facts = div().flex().flex_wrap().gap_x(px(22.0)).text_color(theme.dim).children(facts);
-        let facts = div().flex().items_center().justify_between().gap(px(16.0)).child(facts).child(search.flex_none());
+        let facts = div().flex().flex_wrap().gap_x(theme.scaled(22.0)).text_color(theme.dim).children(facts);
+        let facts = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(theme.scaled(16.0))
+            .child(facts)
+            .child(search.flex_none());
         let beyond = (room.used > rules.limit).then(|| {
             let count = page.beyond.len();
             let delete = (count > 0).then(|| {
                 let delete = choice(format!("Delete the oldest {count}"), true, theme).id("delete-oldest");
                 delete.on_click(cx.listener(|app, _, window, cx| app.press_on_library("X", window, cx)))
             });
-            let notice = div().flex().items_center().justify_between().gap(px(16.0)).px(px(14.0)).py(px(9.0));
+            let notice = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(theme.scaled(16.0))
+                .px(theme.scaled(14.0))
+                .py(theme.scaled(9.0));
             let notice = notice.bg(theme.alert_fill).border_l(px(3.0)).border_color(theme.alert);
             notice.child(name("Over the limit, recording is off", theme)).children(delete)
         });
         card(theme)
             .flex_none()
-            .mx(px(28.0))
-            .my(px(16.0))
-            .p(px(16.0))
+            .mx(theme.scaled(28.0))
+            .my(theme.scaled(16.0))
+            .p(theme.scaled(16.0))
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(theme.scaled(8.0))
             .child(facts)
             .child(bar)
             .child(legend)

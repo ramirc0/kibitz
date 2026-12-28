@@ -14,12 +14,8 @@ use crate::theme::{ModeStyle, Theme};
 /// The width below which only what matters most has room.
 const NARROW: f32 = 1100.0;
 
-fn text_size(theme: &Theme) -> Pixels {
-    theme.size.min(px(13.0)).max(px(12.0))
-}
-
 fn line_height(theme: &Theme) -> Pixels {
-    theme.status_height - px(4.0)
+    theme.status_height - theme.scaled(4.0)
 }
 
 impl App {
@@ -41,13 +37,13 @@ impl App {
     }
 
     pub(super) fn status(&self, area: Div, width: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let is_narrow = width < NARROW;
-        let mode = div().h_full().flex().flex_none().items_center().min_w(px(96.0)).px(px(12.0));
+        let is_narrow = px(width) < theme.scaled(NARROW);
+        let mode = div().h_full().flex().flex_none().items_center().min_w(theme.scaled(96.0)).px(theme.scaled(12.0));
         let mode = match theme.mode {
             ModeStyle::Plain => mode.font_weight(FontWeight::BOLD).text_color(theme.current),
             ModeStyle::Filled => mode.font_weight(FontWeight::BOLD).bg(theme.current).text_color(theme.on_current),
             ModeStyle::Italic => {
-                mode.font(theme.name_font.clone()).italic().text_size(px(15.0)).text_color(theme.current)
+                mode.font(theme.name_font.clone()).italic().text_size(theme.scaled(15.0)).text_color(theme.current)
             }
         };
         let name = self.mode_name();
@@ -56,13 +52,13 @@ impl App {
             .occlude()
             .flex()
             .items_center()
-            .gap(px(18.0))
-            .pr(px(12.0))
+            .gap(theme.scaled(18.0))
+            .pr(theme.scaled(12.0))
             .bg(theme.bar)
             .border_t_1()
             .border_color(theme.line)
             .text_color(theme.dim)
-            .text_size(text_size(theme))
+            .text_size(theme.size)
             .line_height(line_height(theme))
             .child(match (self.mode, &self.page) {
                 (Mode::Normal, None) => mode.child(name).into_any_element(),
@@ -88,13 +84,13 @@ impl App {
         let free = self.desk.room.filter(|_| !is_narrow);
         line = line.children(free.map(|free| part(format!("{:.0} GB free", free.free as f64 / 1e9))));
         if self.account.is_none() {
-            let sign_in = div().flex().flex_none().items_center().gap(px(5.0)).text_color(theme.current);
-            let sign_in = sign_in.child(icon(Icon::SignIn, px(14.0))).child("Sign in");
+            let sign_in = div().flex().flex_none().items_center().gap(theme.scaled(5.0)).text_color(theme.current);
+            let sign_in = sign_in.child(icon(Icon::SignIn, theme.scaled(14.0))).child("Sign in");
             line = line.child(self.button("status-sign-in", sign_in, Command::SignIn, cx));
         }
         let pages = [(Icon::Recordings, Command::Recordings), (Icon::Settings, Command::Settings)];
         line.children(pages.map(|(sign, does)| {
-            self.icon_button(sign, px(15.0), does, theme, cx).hover(|page| page.text_color(theme.text))
+            self.icon_button(sign, theme.scaled(15.0), does, theme, cx).hover(|page| page.text_color(theme.text))
         }))
     }
 
@@ -103,14 +99,14 @@ impl App {
         let searched = self.room().map_or(SharedString::default(), |room| room.read(cx).searched());
         let code = div().flex_none().flex().items_center().font(theme.code_font.clone()).text_color(theme.text);
         let code = if self.mode == Mode::Searching {
-            let typed = typed_text(self.input(), text_size(theme), line_height(theme)).w(px(220.0));
+            let typed = typed_text(self.input(), theme.size, line_height(theme)).w(theme.scaled(220.0));
             code.child("/").child(self.left_by_a_click(typed, cx))
         } else {
             code.child(format!("/{searched}"))
         };
         let found = if place > 0 { format!("{place} of {count}") } else { format!("{count} found") };
         let moves = [Command::NextMatch, Command::PreviousMatch].map(|command| quiet_key(self.key_of(&command), theme));
-        vec![code, part(found), div().flex_none().flex().gap(px(5.0)).children(moves)]
+        vec![code, part(found), div().flex_none().flex().gap(theme.scaled(5.0)).children(moves)]
     }
 
     /// The channel, its quality and how far behind it is.
@@ -123,11 +119,15 @@ impl App {
         let second = self.tabs.iter().position(|tab| Some(&tab.name) == self.second.as_ref());
         let mut facts = match (&self.pinned, second) {
             (Some(_), _) if self.watched() != self.current => vec![
-                part("Chat").flex().gap(px(5.0)).child(label(self.current)),
-                part("Video").flex().gap(px(5.0)).child(label(self.watched())).child(icon(Icon::Pin, px(13.0))),
+                part("Chat").flex().gap(theme.scaled(5.0)).child(label(self.current)),
+                part("Video")
+                    .flex()
+                    .gap(theme.scaled(5.0))
+                    .child(label(self.watched()))
+                    .child(icon(Icon::Pin, theme.scaled(13.0))),
             ],
             (_, Some(second)) => vec![
-                part("").flex().gap(px(5.0)).child(label(self.watched())).child("with").child(label(second)),
+                part("").flex().gap(theme.scaled(5.0)).child(label(self.watched())).child("with").child(label(second)),
                 part(format!("Sound from {}", tab.title())),
             ],
             _ => vec![label(self.watched())],
@@ -151,7 +151,7 @@ impl App {
         };
         facts.push(part(if screen.is_paused() { format!("Paused, {behind}") } else { behind }));
         if self.is_muted {
-            facts.push(div().flex_none().child(icon(Icon::Muted, px(14.0))));
+            facts.push(div().flex_none().child(icon(Icon::Muted, theme.scaled(14.0))));
         }
         if let Some(from) = self.picked_from {
             let seconds = (screen.moment() - from).abs();
@@ -166,7 +166,7 @@ impl App {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(theme.scaled(6.0))
                 .child(recording_dot(progress.state, theme))
                 .child(self.display_name(name));
             recorded.child(size(progress.bytes as u64))

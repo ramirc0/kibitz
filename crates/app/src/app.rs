@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use futures::StreamExt;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use gpui::{AppContext, Context, Entity, FocusHandle, Image, Pixels, SharedString, Size, Window, WindowAppearance, px};
+use gpui::{AppContext, Context, Entity, FocusHandle, Image, Pixels, SharedString, Size, Window, WindowAppearance};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollbarMode;
 use gpui_component::theme::Theme as WidgetTheme;
@@ -45,7 +45,7 @@ use crate::emoji;
 use crate::filter::Verdict;
 use crate::info::Info;
 use crate::instance::Call;
-use crate::layout::Layout;
+use crate::layout::{Layout, Shape};
 use crate::measure::Measurements;
 use crate::media::MediaKeys;
 use crate::memory::Memory;
@@ -55,9 +55,8 @@ use crate::room::{Click, Images, Kind, Room, drop_decoded, kept_messages};
 use crate::scheme::Scheme;
 use crate::script::warm_up;
 use crate::settings::{
-    self, ALWAYS, AUTOSTART, DELAY, FLOOR, KEEP_RUNNING, LIMIT, LOW_LATENCY, NIGHT_THEME, NONE, PALETTE, QUALITY,
-    REMEMBER_TABS, REWIND, SHARED_LIMIT, SHARPEN_AFTER, SMALL_LAYOUT, Setting, TALL_LAYOUT, THEME, VERY_WIDE_LAYOUT,
-    VOLUME, WARM, WHEN_FULL, WIDE_LAYOUT,
+    self, ALWAYS, AUTOSTART, DELAY, FLOOR, KEEP_RUNNING, LAYOUT, LIMIT, LOW_LATENCY, NIGHT_THEME, NONE, PALETTE,
+    QUALITY, REMEMBER_TABS, REWIND, SHARED_LIMIT, SHARPEN_AFTER, Setting, THEME, VOLUME, WARM, WHEN_FULL,
 };
 use crate::setup::{Setup, cache_folder};
 use crate::sound::Sound;
@@ -80,12 +79,6 @@ const TIDY_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Time between two looks at whether something is to be written down.
 const REMEMBER_INTERVAL: Duration = Duration::from_secs(2);
-
-/// The width in pixels below which a window counts as small.
-const SMALL: f32 = 800.0;
-
-/// From this many times as wide as tall on, a window counts as very wide.
-const VERY_WIDE: f32 = 2.4;
 
 /// How long a note stays, and how long names show after changing channels.
 const BRIEF: Duration = Duration::from_millis(2500);
@@ -755,19 +748,8 @@ impl App {
         self.size.height > self.size.width
     }
 
-    /// The option that names the layout for a window of this shape.
-    fn layout_setting(&self) -> &'static Setting {
-        let settings = &self.setup.settings;
-        let is_set = |setting| settings.text(setting) != "the same";
-        if self.size.width < px(SMALL) && is_set(&SMALL_LAYOUT) {
-            &SMALL_LAYOUT
-        } else if self.is_tall() && is_set(&TALL_LAYOUT) {
-            &TALL_LAYOUT
-        } else if self.size.width / self.size.height.max(px(1.0)) >= VERY_WIDE && is_set(&VERY_WIDE_LAYOUT) {
-            &VERY_WIDE_LAYOUT
-        } else {
-            &WIDE_LAYOUT
-        }
+    fn shape(&self) -> Shape {
+        Shape::of(self.size.width.into(), self.size.height.into())
     }
 
     /// The layout that counts now.
@@ -775,9 +757,9 @@ impl App {
         if self.is_fullscreen { &self.setup.fullscreen } else { self.windowed_layout() }
     }
 
-    /// The layout of a window of this shape.
+    /// The layout of a window that does not fill the screen.
     fn windowed_layout(&self) -> &Layout {
-        let name = self.layout.clone().unwrap_or_else(|| self.setup.settings.text(self.layout_setting()));
+        let name = self.layout.clone().unwrap_or_else(|| self.setup.settings.text(&LAYOUT));
         let layouts = &self.setup.layouts;
         &layouts.iter().find(|(known, _)| known.eq_ignore_ascii_case(&name)).unwrap_or(&layouts[0]).1
     }
@@ -1061,7 +1043,7 @@ impl App {
 
     /// Opens the screens of visible channels, closes the others, and sharpens the one that is watched.
     fn open_screens(&mut self, now: Instant) {
-        let shows_all = self.layout().shows_all_pictures(self.is_tall());
+        let shows_all = self.layout().shows_all_pictures(self.shape());
         let delay = self.delay();
         let watched = self.watched();
         for (index, tab) in self.tabs.iter_mut().enumerate() {

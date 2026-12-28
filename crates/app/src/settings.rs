@@ -96,8 +96,8 @@ pages! {
     }
     "Theme" {
         "" {
-            THEME = setting("theme.name", "Theme", Kind::Choice("quiet", &[]));
-            NIGHT_THEME = setting("theme.night", "Night theme", Kind::Choice("the same", &["the same"]));
+            THEME = advanced("theme.name", "Theme", Kind::Choice("quiet", &[]));
+            NIGHT_THEME = advanced("theme.night", "Night theme", Kind::Choice("the same", &["the same"]));
             FONT = setting("theme.font", "Font", Kind::Text(AS_THE_THEME));
             NAMES_FONT = advanced("theme.username-font", "Username font", Kind::Text(AS_THE_THEME));
             TEXT_SIZE = setting("theme.font-size", "Font size", Kind::Amount(0.0, "px", [9.0, 28.0, 0.5]));
@@ -106,12 +106,10 @@ pages! {
     }
     "Layout" {
         "" {
-            WIDE_LAYOUT = setting("layout.wide", "Wide windows", Kind::Choice("strip", &[]));
-            TALL_LAYOUT = setting("layout.tall", "Tall windows", Kind::Choice("the same", &["the same"]));
-            VERY_WIDE_LAYOUT = setting("layout.very-wide", "Very wide windows", Kind::Choice("the same", &["the same"]));
-            SMALL_LAYOUT = setting("layout.small", "Small windows", Kind::Choice("tile", &["the same"]));
+            LAYOUT = advanced("layout.name", "Layout", Kind::Choice("rail", &[]));
         }
         "Panes" {
+            LIST_WIDTH = setting("channels.width", "Channel list width", Kind::Amount(0.0, "px", [160.0, 720.0, 20.0]));
             CHAT_WIDTH = setting("chat.width", "Chat width", Kind::Amount(0.0, "px", [240.0, 720.0, 20.0]));
             CHAT_OPACITY = setting("chat.opacity", "Overlay chat opacity", Kind::Amount(0.0, "%", [0.0, 100.0, 5.0]));
             CHAT_SIDE = setting("chat.side", "Chat side", Kind::Choice(AS_THE_LAYOUT, &[AS_THE_LAYOUT, "left", "right"]));
@@ -313,7 +311,7 @@ impl Settings {
     pub fn read(text: &str) -> Result<Self, Mistake> {
         let file = File::read(text)?;
         let mut chosen = HashMap::new();
-        for node in file.document.nodes() {
+        for node in file.document.nodes().iter().filter(|node| !renamed::is_gone(node.name().value())) {
             let path = renamed::setting(node.name().value());
             let setting = all().find(|setting| setting.path == path);
             let setting = setting.ok_or_else(|| file.mistake(node, format!("there is no setting {path}")))?;
@@ -484,6 +482,12 @@ mod tests {
         for text in ["", "many", "3 min", "150 TB", "5"] {
             assert!(LIMIT.typed_amount(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn settings_that_are_gone_do_no_harm() {
+        let text = "layout.wide \"rail\"\nlayout.tall \"the same\"\nlayout.small \"tile\"";
+        assert_eq!(Settings::read(text).expect("settings").text(&LAYOUT), "rail");
     }
 
     #[test]

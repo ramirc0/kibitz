@@ -43,6 +43,8 @@ pub struct Placed<'a> {
     pub area: Bounds<f32>,
     /// Whether it lies over another pane.
     pub is_over: bool,
+    /// Whether it is beside the picture.
+    pub is_beside: bool,
 }
 
 impl Length {
@@ -113,6 +115,7 @@ fn place_all<'a>(
         Around::Column => one_below_another(places, area, measures),
         Around::Layers => places.iter().map(|place| layer(place, area, measures)).collect(),
     };
+    let is_beside = around == Around::Row && places.iter().any(is_main);
     for (index, (place, area)) in places.iter().zip(areas).enumerate().filter(|(_, (_, area))| area.size.width > 0.0) {
         let is_over = is_over || (around == Around::Layers && index > 0);
         let mut inside = |inner: &'a [Place], around| place_all(inner, around, area, is_over, measures, placed);
@@ -120,7 +123,7 @@ fn place_all<'a>(
             Pane::Row(inner) => inside(inner, Around::Row),
             Pane::Column(inner) => inside(inner, Around::Column),
             Pane::Layers(inner) => inside(inner, Around::Layers),
-            _ => placed.push(Placed { place, area, is_over }),
+            _ => placed.push(Placed { place, area, is_over, is_beside: is_beside && !is_main(place) }),
         }
     }
 }
@@ -135,7 +138,7 @@ fn is_picture(place: &Place) -> bool {
 }
 
 /// Whether the room that a pane does not need goes to the panes beside it.
-fn is_main(place: &Place) -> bool {
+pub fn is_main(place: &Place) -> bool {
     place.contains(&|pane| matches!(pane, Pane::Picture | Pane::Wall))
 }
 
@@ -278,18 +281,19 @@ fn layer(place: &Place, area: Bounds<f32>, measures: &Measures) -> Bounds<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::Layout;
+    use crate::layout::{Layout, Shape};
 
     const MEASURES: Measures = Measures { tabs: 32.0, status: 24.0, channels: 232.0, line: 37.0, label: 25.0 };
 
     fn layout(name: &str) -> Layout {
-        let file = format!("{}/files/layouts/{name}.kdl", env!("CARGO_MANIFEST_DIR"));
+        let folder = if name == "rail" { "files" } else { "tests/files" };
+        let file = format!("{}/{folder}/layouts/{name}.kdl", env!("CARGO_MANIFEST_DIR"));
         Layout::read(&std::fs::read_to_string(file).expect("a file")).expect("a layout")
     }
 
     /// The width and height of the first pane that is wanted.
     fn room_for(layout: &Layout, window: (f32, f32), is_wanted: impl Fn(&Pane) -> bool) -> (f32, f32) {
-        let panes = layout.panes(window.1 > window.0, false);
+        let panes = layout.panes(Shape::of(window.0, window.1), false);
         let placed = arrange(panes, size(window.0, window.1), &MEASURES);
         let Placed { area, .. } = placed.iter().find(|placed| is_wanted(&placed.place.pane)).expect("this pane");
         (area.size.width.round(), area.size.height.round())
@@ -300,7 +304,7 @@ mod tests {
         let is_picture = |pane: &Pane| *pane == Pane::Picture;
         for (name, window, picture) in [
             ("strip", (1920.0, 1169.0), (1580.0, 889.0)),
-            ("rail", (1920.0, 1169.0), (1348.0, 758.0)),
+            ("rail", (1920.0, 1169.0), (1288.0, 725.0)),
             ("film", (1920.0, 1169.0), (1580.0, 889.0)),
             ("stack", (1440.0, 2529.0), (1440.0, 810.0)),
             ("desk", (4096.0, 1121.0), (1950.0, 1097.0)),
@@ -324,7 +328,7 @@ mod tests {
         for name in ["cinema", "desk", "film", "rail", "stack", "strip", "tile", "wall"] {
             for (window, has_second) in windows.into_iter().flat_map(|window| [(window, false), (window, true)]) {
                 let layout = layout(name);
-                let panes = layout.panes(window.1 > window.0, has_second);
+                let panes = layout.panes(Shape::of(window.0, window.1), has_second);
                 let placed = arrange(panes, size(window.0, window.1), &MEASURES);
                 for (index, one) in placed.iter().enumerate() {
                     let end = one.area.bottom_right();
@@ -343,12 +347,22 @@ mod tests {
     }
 
     #[test]
+    fn panes_beside_the_picture_have_an_edge_to_drag() {
+        for (name, beside) in [("rail", 2), ("strip", 1), ("desk", 4), ("wall", 1), ("cinema", 0)] {
+            let layout = layout(name);
+            let placed = arrange(layout.panes(Shape::Wide, false), size(1920.0, 1169.0), &MEASURES);
+            assert_eq!(placed.iter().filter(|placed| placed.is_beside).count(), beside, "{name}");
+        }
+    }
+
+    #[test]
     fn nothing_covers_the_controls() {
         const CONTROLS: f32 = 74.0;
         for name in ["cinema", "tile"] {
             for window in [(1920.0, 1169.0), (1920.0, 1080.0), (4096.0, 1121.0), (960.0, 1169.0), (640.0, 480.0)] {
                 let layout = layout(name);
-                let mut placed = arrange(layout.panes(window.1 > window.0, true), size(window.0, window.1), &MEASURES);
+                let mut placed =
+                    arrange(layout.panes(Shape::of(window.0, window.1), true), size(window.0, window.1), &MEASURES);
                 let above = make_room_for_controls(&mut placed, CONTROLS);
                 let is_picture = |placed: &&Placed| placed.place.pane == Pane::Picture;
                 let picture = fitted(placed.iter().find(is_picture).expect("a picture").area);
@@ -367,7 +381,7 @@ mod tests {
     #[test]
     fn a_picture_alone_leaves_no_strip_below_what_lies_over_it() {
         let tile = layout("tile");
-        let placed = arrange(tile.panes(false, false), size(640.0, 480.0), &MEASURES);
+        let placed = arrange(tile.panes(Shape::Wide, false), size(640.0, 480.0), &MEASURES);
         let status = placed.iter().find(|placed| placed.place.pane == Pane::Status).expect("this pane");
         assert_eq!(status.area.bottom_right().y, 480.0);
     }
@@ -381,5 +395,7 @@ mod tests {
                 assert!(width >= 239.0 && height >= 160.0, "{name} in {window:?}: {width} x {height}");
             }
         }
+        let (width, height) = room_for(&layout("rail"), (640.0, 480.0), is_chat);
+        assert!(width >= 239.0 && height >= 160.0, "{width} x {height}");
     }
 }

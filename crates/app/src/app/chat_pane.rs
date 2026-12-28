@@ -105,18 +105,25 @@ impl App {
         let title = div().min_w_0().truncate().font(theme.name_font.clone()).text_size(title_size).child(head.title);
         let sign = head.counts_viewers.then(|| icon(Icon::Viewers, theme.size));
         let note = head.note.map(|note| {
-            let line = div().flex().flex_none().items_center().gap(px(6.0)).text_color(note_color);
+            let line = div().flex().flex_none().items_center().gap(theme.scaled(6.0)).text_color(note_color);
             line.children(sign).child(note)
         });
         let area = area.text_size(theme.size).line_height(theme.line_height);
         if theme.is_framed && !is_over {
             let color = if is_focused { theme.current } else { theme.line };
             let title = title.text_color(if is_focused { theme.current } else { theme.text });
-            let on_frame = |part: Div| part.px(px(6.0)).bg(theme.panel);
-            let head = div().absolute().left(px(7.0)).right(px(7.0)).top_0().h(px(18.0)).flex().items_center();
+            let on_frame = |part: Div| part.px(theme.scaled(6.0)).bg(theme.panel);
+            let head = div()
+                .absolute()
+                .left(theme.scaled(7.0))
+                .right(theme.scaled(7.0))
+                .top_0()
+                .h(theme.scaled(18.0))
+                .flex()
+                .items_center();
             let head = head.child(on_frame(title)).child(div().flex_1()).children(note.map(on_frame));
-            let body = div().size_full().pt(px(9.0)).border_1().border_color(color).flex().flex_col();
-            return area.bg(theme.panel).pt(px(9.0)).child(fill(body)).child(head);
+            let body = div().size_full().pt(theme.scaled(9.0)).border_1().border_color(color).flex().flex_col();
+            return area.bg(theme.panel).pt(theme.scaled(9.0)).child(fill(body)).child(head);
         }
         let head = div()
             .flex_none()
@@ -124,7 +131,7 @@ impl App {
             .px(theme.padding)
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(theme.scaled(10.0))
             .child(title.text_color(text))
             .child(div().flex_1())
             .children(note);
@@ -173,16 +180,21 @@ impl App {
         let note = div()
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .px(px(10.0))
+            .gap(theme.scaled(6.0))
+            .px(theme.scaled(10.0))
             .py(px(2.0))
             .rounded(theme.radius)
             .bg(theme.current)
             .text_color(theme.on_current)
-            .child(div().font(theme.code_font.clone()).text_size(px(11.5)).child(self.key_of(&Command::NewestMessage)))
+            .child(
+                div()
+                    .font(theme.code_font.clone())
+                    .text_size(theme.scaled(11.5))
+                    .child(self.key_of(&Command::NewestMessage)),
+            )
             .child(format!("{newer} newer"));
         let note = self.button("newer", note, Command::NewestMessage, cx);
-        div().absolute().left_0().right_0().bottom(px(8.0)).flex().justify_center().child(note)
+        div().absolute().left_0().right_0().bottom(theme.scaled(8.0)).flex().justify_center().child(note)
     }
 
     /// The messages of all channels that mention the viewer.
@@ -192,8 +204,9 @@ impl App {
         let is_focused = self.focused == ChatPane::Mentions || matches!(self.page, Some(Page::Mentions));
         let messages = self.messages(self.mentions.clone(), false, cx);
         let is_empty = self.mentions.read(cx).count() == 0;
-        let hint = is_empty
-            .then(|| div().absolute().bottom_0().px(theme.padding).py(px(6.0)).text_color(theme.faint).child("None"));
+        let hint = is_empty.then(|| {
+            div().absolute().bottom_0().px(theme.padding).py(theme.scaled(6.0)).text_color(theme.faint).child("None")
+        });
         Self::framed(area, head, false, is_focused, theme, |body| {
             body.child(div().relative().flex_1().min_h_0().child(messages).children(hint))
         })
@@ -206,8 +219,8 @@ impl App {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .h(theme.bar_height + px(4.0))
+            .gap(theme.scaled(8.0))
+            .h(theme.bar_height + theme.scaled(4.0))
             .px(theme.padding)
             .border_t_1()
             .border_color(theme.line)
@@ -236,7 +249,7 @@ impl App {
             _ => "Write".into(),
         };
         let line = line
-            .child(icon(if self.account.is_some() { Icon::Chat } else { Icon::SignIn }, px(15.0)))
+            .child(icon(if self.account.is_some() { Icon::Chat } else { Icon::SignIn }, theme.scaled(15.0)))
             .child(div().flex_1().min_w_0().truncate().child(text))
             .child(quiet_key(self.key_of(&does), theme));
         self.button("write", line, does, cx).hover(|line| line.text_color(theme.text)).into_any_element()
@@ -245,14 +258,21 @@ impl App {
     /// The box in which the viewer writes, with what it answers and what the last word can become.
     fn writing_box(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let completions = self.completion_list(theme, cx);
-        let list = completions
-            .map(|list| div().absolute().left(px(8.0)).right(px(8.0)).bottom(relative(1.0)).pb(px(8.0)).child(list));
+        let list = completions.map(|list| {
+            div()
+                .absolute()
+                .left(theme.scaled(8.0))
+                .right(theme.scaled(8.0))
+                .bottom(relative(1.0))
+                .pb(theme.scaled(8.0))
+                .child(list)
+        });
         div()
             .relative()
             .flex_none()
-            .min_h(theme.bar_height + px(4.0))
+            .min_h(theme.bar_height + theme.scaled(4.0))
             .px(theme.padding)
-            .py(px(8.0))
+            .py(theme.scaled(8.0))
             .bg(theme.picked)
             .text_color(theme.text)
             .border_t_1()

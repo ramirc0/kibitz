@@ -12,6 +12,9 @@ use crate::settings::{
     TINT_ROWS,
 };
 
+/// The size of text for which the parts of the app are measured.
+const MEASURED_AT: f32 = 13.0;
+
 /// Hours and minutes of a whole day.
 const HOURS_24: &str = "%H:%M";
 
@@ -90,12 +93,6 @@ pub struct Theme {
     pub shelf: Hsla,
     /// Behind keys and buttons.
     pub key: Hsla,
-    /// The picture on small drawings of layouts.
-    pub plan_picture: Hsla,
-    /// Chat on those drawings.
-    pub plan_chat: Hsla,
-    /// The channels on those drawings.
-    pub plan_channels: Hsla,
     /// Needs the viewer.
     pub alert: Hsla,
     /// Behind what needs the viewer.
@@ -221,9 +218,6 @@ impl Theme {
             edge: color("edge")?,
             shelf: color("shelf")?,
             key: color("key")?,
-            plan_picture: color("plan-picture")?,
-            plan_chat: color("plan-chat")?,
-            plan_channels: color("plan-channels")?,
             alert: color("alert")?,
             alert_fill: color("alert-fill")?,
             recording: color("recording")?,
@@ -238,7 +232,18 @@ impl Theme {
         if let Some(size) = settings.chosen_amount(&TEXT_SIZE).map(px) {
             let growth = size / self.size;
             self.size = size;
-            for length in [&mut self.line_height, &mut self.bar_height, &mut self.status_height] {
+            let lengths = [
+                &mut self.name_growth,
+                &mut self.line_height,
+                &mut self.gap,
+                &mut self.emote,
+                &mut self.badge,
+                &mut self.padding,
+                &mut self.bar_height,
+                &mut self.status_height,
+                &mut self.list_width,
+            ];
+            for length in lengths {
                 *length *= growth;
             }
         }
@@ -292,10 +297,14 @@ impl Theme {
         (self.current, self.alert, self.recording) = (blue, red, red);
         (self.on_current, self.raised, self.edge) = (behind, behind.blend(colors[1].opacity(0.6)), colors[2]);
         (self.shelf, self.key) = (self.void, colors[2]);
-        (self.plan_picture, self.plan_chat, self.plan_channels) = (colors[4], colors[2], colors[3]);
         self.alert_fill = behind.blend(red.opacity(0.15));
         (self.over, self.over_text, self.over_dim) = (behind.alpha(self.over.a), text, colors[4]);
         self
+    }
+
+    /// A length that is `length` pixels beside text of 13 pixels, and grows with the text.
+    pub fn scaled(&self, length: f32) -> Pixels {
+        self.size * (length / MEASURED_AT)
     }
 
     /// The lengths that panes have by themselves.
@@ -305,8 +314,8 @@ impl Theme {
             tabs: self.bar_height.into(),
             status: self.status_height.into(),
             channels: self.list_width.into(),
-            line: (line + px(15.0)).into(),
-            label: 25.0,
+            line: (line + self.scaled(15.0)).into(),
+            label: self.scaled(25.0).into(),
         }
     }
 
@@ -348,9 +357,9 @@ mod tests {
 
     const THEMES: [(&str, &str); 4] = [
         ("quiet", include_str!("../files/themes/quiet.kdl")),
-        ("terminal", include_str!("../files/themes/terminal.kdl")),
-        ("roomy", include_str!("../files/themes/roomy.kdl")),
-        ("paper", include_str!("../files/themes/paper.kdl")),
+        ("terminal", include_str!("../tests/files/themes/terminal.kdl")),
+        ("roomy", include_str!("../tests/files/themes/roomy.kdl")),
+        ("paper", include_str!("../tests/files/themes/paper.kdl")),
     ];
 
     fn theme(text: &str) -> Result<Theme, Mistake> {
@@ -358,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn every_theme_that_ships_can_be_read() {
+    fn every_theme_can_be_read() {
         for (name, text) in THEMES {
             theme(text).unwrap_or_else(|mistake| panic!("{name}, {mistake}"));
         }
@@ -388,6 +397,8 @@ mod tests {
         settings.choose(&TEXT_SIZE, Some(crate::settings::Value::Amount(27.0)));
         let after = before.clone().changed_by(&settings);
         assert_eq!((after.size, after.line_height), (px(27.0), before.line_height * 2.0));
+        assert_eq!((after.list_width, after.padding), (before.list_width * 2.0, before.padding * 2.0));
+        assert_eq!(after.scaled(32.0), before.scaled(32.0) * 2.0);
     }
 
     #[test]

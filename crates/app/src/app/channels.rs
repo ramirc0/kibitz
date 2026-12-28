@@ -84,7 +84,7 @@ impl App {
             marks.push(recording_dot(figures.state, theme));
         }
         if self.pinned.as_ref() == Some(&tab.name) {
-            marks.push(div().flex_none().text_color(theme.alert).child(icon(Icon::Pin, px(13.0))));
+            marks.push(div().flex_none().text_color(theme.alert).child(icon(Icon::Pin, theme.scaled(13.0))));
         }
         marks
     }
@@ -92,23 +92,24 @@ impl App {
     pub(super) fn tabs(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let mut row = div().size_full().flex().overflow_hidden().text_size(theme.size).line_height(theme.line_height);
         if theme.radius > px(0.0) {
-            row = row.p(px(6.0)).gap(px(4.0));
+            row = row.p(theme.scaled(6.0)).gap(theme.scaled(4.0));
         }
         for (index, tab) in self.tabs.iter().enumerate() {
             let is_current = index == self.current;
             let is_filled = is_current && theme.current_tab == CurrentTab::Filled;
             let number_color = if is_filled { theme.on_current } else { theme.faint };
-            let face = theme.has_faces_in_tabs.then(|| face(tab.info.as_ref(), &tab.name, px(22.0), theme, cx));
+            let face =
+                theme.has_faces_in_tabs.then(|| face(tab.info.as_ref(), &tab.name, theme.scaled(22.0), theme, cx));
             let mut one = div()
                 .id(("tab", index))
                 .group("tab")
                 .relative()
-                .min_w(px(40.0))
+                .min_w(theme.scaled(40.0))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .pl(px(14.0))
-                .pr(px(8.0))
+                .gap(theme.scaled(8.0))
+                .pl(theme.scaled(14.0))
+                .pr(theme.scaled(8.0))
                 .rounded(theme.radius)
                 .text_color(theme.dim)
                 .cursor_pointer()
@@ -127,14 +128,21 @@ impl App {
                 one = match theme.current_tab {
                     CurrentTab::Picked => one.bg(theme.picked).text_color(theme.text),
                     CurrentTab::Filled => one.bg(theme.current).text_color(theme.on_current),
-                    CurrentTab::Underlined => one
-                        .text_color(theme.text)
-                        .child(div().absolute().left(px(12.0)).right(px(12.0)).bottom_0().h(px(2.0)).bg(theme.current)),
+                    CurrentTab::Underlined => one.text_color(theme.text).child(
+                        div()
+                            .absolute()
+                            .left(theme.scaled(12.0))
+                            .right(theme.scaled(12.0))
+                            .bottom_0()
+                            .h(px(2.0))
+                            .bg(theme.current),
+                    ),
                 };
             }
             row = row.child(one);
         }
-        let more = self.icon_button(Icon::Add, px(16.0), Command::PickChannel, theme, cx).px(px(12.0));
+        let more =
+            self.icon_button(Icon::Add, theme.scaled(16.0), Command::PickChannel, theme, cx).px(theme.scaled(12.0));
         row.child(more.text_color(theme.dim).hover(|more| more.text_color(theme.text)))
     }
 
@@ -148,7 +156,7 @@ impl App {
             .invisible()
             .group_hover("tab", |close| close.visible())
             .hover(|close| close.bg(theme.key).text_color(theme.text))
-            .child(icon(Icon::Close, px(13.0)))
+            .child(icon(Icon::Close, theme.scaled(13.0)))
             .on_click(cx.listener(move |app, _, window, cx| {
                 cx.stop_propagation();
                 app.close_at(index, window, cx);
@@ -163,7 +171,7 @@ impl App {
                 .items_center()
                 .justify_between()
                 .h(theme.bar_height)
-                .px(px(12.0))
+                .px(theme.scaled(12.0))
                 .text_size(small(theme))
                 .text_color(theme.faint)
                 .child(text)
@@ -194,11 +202,11 @@ impl App {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(6.0))
-                .px(px(12.0))
+                .gap(theme.scaled(6.0))
+                .px(theme.scaled(12.0))
                 .py(px(2.0))
                 .text_color(theme.dim)
-                .child(icon(Icon::SignIn, px(14.0)))
+                .child(icon(Icon::SignIn, theme.scaled(14.0)))
                 .child("Sign in")
                 .child(quiet_key(self.key_of(&Command::SignIn), theme));
             self.button("sign-in-from-list", sign_in, Command::SignIn, cx).hover(|row| row.text_color(theme.text))
@@ -206,11 +214,11 @@ impl App {
         let more = div()
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .px(px(12.0))
-            .py(px(6.0))
+            .gap(theme.scaled(6.0))
+            .px(theme.scaled(12.0))
+            .py(theme.scaled(6.0))
             .text_color(theme.faint)
-            .child(icon(Icon::Add, px(14.0)))
+            .child(icon(Icon::Add, theme.scaled(14.0)))
             .child("Open")
             .child(quiet_key(self.key_of(&Command::PickChannel), theme));
         let more =
@@ -220,8 +228,8 @@ impl App {
             .size_full()
             .overflow_y_scroll()
             .text_size(theme.size)
-            .line_height(px(18.0))
-            .px(if theme.radius > px(0.0) { px(8.0) } else { px(0.0) })
+            .line_height(theme.scaled(18.0))
+            .px(if theme.radius > px(0.0) { theme.scaled(8.0) } else { px(0.0) })
             .child(title("Open", Some(self.tabs.len())))
             .children(open)
             .child(more)
@@ -232,20 +240,26 @@ impl App {
 
     /// The faces of the open channels, for a narrow window.
     pub(super) fn channel_faces(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let row = || div().relative().flex_none().w_full().h(px(44.0)).flex().items_center().justify_center();
-        let mark = || div().absolute().left_0().top(px(6.0)).bottom(px(6.0)).w(px(3.0)).bg(theme.current);
+        let row = || div().relative().flex_none().w_full().h(theme.scaled(44.0)).flex().items_center().justify_center();
+        let mark =
+            || div().absolute().left_0().top(theme.scaled(6.0)).bottom(theme.scaled(6.0)).w(px(3.0)).bg(theme.current);
         let faces = self.tabs.iter().enumerate().map(|(index, tab)| {
             let row = row().id(("face", index)).cursor_pointer().hover(|row| row.bg(theme.picked));
             row.child(clickable(&self.areas.clickable, Target::Channel(index)))
                 .children((index == self.current).then(mark))
-                .child(face(tab.info.as_ref(), tab.channel_name(), px(30.0), theme, cx))
+                .child(face(tab.info.as_ref(), tab.channel_name(), theme.scaled(30.0), theme, cx))
                 .tooltip(hint::with_key(tab.title(), (index + 1).to_string()))
                 .on_click(cx.listener(move |app, _, window, cx| app.watch(index, window, cx)))
         });
         let faces: Vec<_> = faces.collect();
-        let more =
-            row().text_color(theme.dim).child(self.icon_button(Icon::Add, px(18.0), Command::PickChannel, theme, cx));
-        div().id("channel-faces").size_full().overflow_y_scroll().py(px(4.0)).children(faces).child(more)
+        let more = row().text_color(theme.dim).child(self.icon_button(
+            Icon::Add,
+            theme.scaled(18.0),
+            Command::PickChannel,
+            theme,
+            cx,
+        ));
+        div().id("channel-faces").size_full().overflow_y_scroll().py(theme.scaled(4.0)).children(faces).child(more)
     }
 
     /// A channel with its face, its name, what it does and how many watch.
@@ -262,23 +276,31 @@ impl App {
         let viewers = info.filter(|info| info.since.is_some()).map(|info| viewers(info.viewers, theme));
         let what = about
             .or_else(|| info.map(|info| if info.since.is_some() { info.category.clone() } else { "Offline".into() }));
-        let number =
-            index.map(|index| div().flex_none().text_color(theme.faint).child((index + 1).to_string()).mr(px(5.0)));
+        let number = index.map(|index| {
+            div().flex_none().text_color(theme.faint).child((index + 1).to_string()).mr(theme.scaled(5.0))
+        });
         let title = name(channel.clone(), theme).min_w_0().truncate();
         let title = if index.is_none() { title.font(theme.font.clone()).text_color(theme.dim) } else { title };
-        let first = div().flex().items_center().h(px(18.0)).children(number).child(title).child(div().flex_1()).child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(7.0))
-                .pl(px(8.0))
-                .children(index.map(|index| self.marks(index, theme)).unwrap_or_default()),
-        );
+        let first = div()
+            .flex()
+            .items_center()
+            .h(theme.scaled(18.0))
+            .children(number)
+            .child(title)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(theme.scaled(7.0))
+                    .pl(theme.scaled(8.0))
+                    .children(index.map(|index| self.marks(index, theme)).unwrap_or_default()),
+            );
         let second = div()
             .flex()
-            .gap(px(8.0))
-            .h(px(17.0))
+            .gap(theme.scaled(8.0))
+            .h(theme.scaled(17.0))
             .text_size(small(theme))
             .text_color(theme.dim)
             .child(div().flex_1().min_w_0().truncate().children(what))
@@ -288,16 +310,18 @@ impl App {
             .relative()
             .flex()
             .items_center()
-            .gap(px(10.0))
-            .h(if theme.has_faces_in_list { px(50.0) } else { px(40.0) })
-            .px(px(12.0))
+            .gap(theme.scaled(10.0))
+            .h(if theme.has_faces_in_list { theme.scaled(50.0) } else { theme.scaled(40.0) })
+            .px(theme.scaled(12.0))
             .rounded(theme.radius)
             .cursor_pointer()
             .hover(|row| row.bg(theme.picked.opacity(0.6)))
-            .children(theme.has_faces_in_list.then(|| face(info, channel, px(30.0), theme, cx)))
+            .children(theme.has_faces_in_list.then(|| face(info, channel, theme.scaled(30.0), theme, cx)))
             .child(div().flex_1().min_w_0().child(first).child(second));
         if is_current && theme.current_tab == CurrentTab::Underlined {
-            row = row.child(div().absolute().left_0().top(px(8.0)).bottom(px(8.0)).w(px(2.0)).bg(theme.current));
+            row = row.child(
+                div().absolute().left_0().top(theme.scaled(8.0)).bottom(theme.scaled(8.0)).w(px(2.0)).bg(theme.current),
+            );
         } else if is_current {
             row = row.bg(theme.picked);
         }
@@ -314,9 +338,9 @@ impl App {
             .max_w_full()
             .flex()
             .items_center()
-            .gap(px(9.0))
-            .px(px(11.0))
-            .py(px(4.0))
+            .gap(theme.scaled(9.0))
+            .px(theme.scaled(11.0))
+            .py(theme.scaled(4.0))
             .overflow_hidden()
             .bg(theme.over)
             .text_color(theme.over_text)
@@ -325,7 +349,9 @@ impl App {
             .child(div().flex_none().text_color(theme.over_dim).child((index + 1).to_string()))
             .child(name(tab.title(), theme).min_w_0().truncate())
             .children(self.marks(index, theme))
-            .children(role.map(|role| div().flex_none().text_color(theme.over_dim).child(icon(role, px(14.0)))))
+            .children(
+                role.map(|role| div().flex_none().text_color(theme.over_dim).child(icon(role, theme.scaled(14.0)))),
+            )
     }
 
     /// Puts the watched picture into `area`, and over it what belongs there.
@@ -403,7 +429,8 @@ impl App {
     pub(super) fn stills(&self, width: f32, height: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let is_column = height > width;
         let count = self.tabs.len();
-        let fitting = if is_column { count } else { ((width / STILL) as usize).clamp(1, count.max(1)) };
+        let fitting =
+            if is_column { count } else { ((px(width) / theme.scaled(STILL)) as usize).clamp(1, count.max(1)) };
         let first = self.current.saturating_sub(fitting / 2).min(count - fitting.min(count));
         let mut area = div().size_full().flex().overflow_hidden().text_size(theme.size);
         if is_column {
@@ -422,9 +449,9 @@ impl App {
             let label = div()
                 .flex()
                 .items_center()
-                .gap(px(7.0))
-                .h(px(25.0))
-                .px(px(8.0))
+                .gap(theme.scaled(7.0))
+                .h(theme.scaled(25.0))
+                .px(theme.scaled(8.0))
                 .overflow_hidden()
                 .child(div().flex_none().text_color(theme.faint).child((index + 1).to_string()))
                 .child(name(self.tabs[index].title(), theme).min_w_0().truncate())
@@ -488,13 +515,13 @@ impl App {
         (info.title.clone(), facts)
     }
 
-    fn facts(facts: Vec<Div>) -> Div {
-        div().flex().items_center().gap(px(16.0)).overflow_hidden().children(facts)
+    fn facts(facts: Vec<Div>, theme: &Theme) -> Div {
+        div().flex().items_center().gap(theme.scaled(16.0)).overflow_hidden().children(facts)
     }
 
     /// What is on in the watched channel, and in the second one.
     pub(super) fn captions(&self, room: Size<f32>, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        if room.height < HEADER {
+        if px(room.height) < theme.scaled(HEADER) {
             return self.caption_line(theme, cx);
         }
         let second = self.tabs.iter().position(|tab| Some(&tab.name) == self.second.as_ref());
@@ -503,7 +530,7 @@ impl App {
         let width = room.width / shown.len().max(1) as f32;
         let headers = shown.into_iter().map(|index| self.channel_header(index, width, theme, cx));
         let headers = headers.collect::<Vec<_>>();
-        let area = div().size_full().flex().items_start().gap(px(10.0)).p(px(10.0));
+        let area = div().size_full().flex().items_start().gap(theme.scaled(10.0)).p(theme.scaled(10.0));
         area.text_size(theme.size).line_height(theme.line_height).children(headers)
     }
 
@@ -512,9 +539,10 @@ impl App {
         let tab = &self.tabs[index];
         let info = self.info_of(tab.channel_name());
         let live = tab.info.as_ref().filter(|info| tab.replay.is_none() && info.since.is_some());
-        let face = ringed_face(info, tab.channel_name(), live.is_some(), px(60.0), theme, cx);
+        let face = ringed_face(info, tab.channel_name(), live.is_some(), theme.scaled(60.0), theme, cx);
         let (title, facts) = self.about(tab, theme);
-        let heading = div().flex().items_center().gap(px(9.0)).child(heading(tab.title(), 20.0, theme).truncate());
+        let heading =
+            div().flex().items_center().gap(theme.scaled(9.0)).child(heading(tab.title(), 20.0, theme).truncate());
         let title_size = theme.size * (15.0 / 13.0);
         let mut texts = div()
             .flex_1()
@@ -524,27 +552,41 @@ impl App {
         let mut facts = facts;
         if let Some(live) = live {
             let cover = live.cover.as_ref().and_then(|url| cx.global::<Images>().0.get(url));
-            let cover = cover.map(|cover| img(cover.clone()).w(px(18.0)).h(px(24.0)));
+            let cover = cover.map(|cover| img(cover.clone()).w(theme.scaled(18.0)).h(theme.scaled(24.0)));
             let category = (!live.category.is_empty()).then(|| {
                 facts.remove(0);
                 let has_cover = cover.is_some();
-                let category = chip("", theme).gap(px(8.0)).overflow_hidden().text_color(theme.text);
+                let category = chip("", theme).gap(theme.scaled(8.0)).overflow_hidden().text_color(theme.text);
                 let category = category.when(has_cover, |category| category.pl_0()).children(cover);
-                let category = category.children((!has_cover).then(|| icon(Icon::Category, px(14.0))));
+                let category = category.children((!has_cover).then(|| icon(Icon::Category, theme.scaled(14.0))));
                 category.child(live.category.clone())
             });
             let tags = live.tags.iter().map(|tag| chip(tag.clone(), theme));
-            let chips = div().flex().flex_wrap().gap(px(6.0)).mt(px(6.0)).h(px(24.0)).overflow_hidden();
+            let chips = div()
+                .flex()
+                .flex_wrap()
+                .gap(theme.scaled(6.0))
+                .mt(theme.scaled(6.0))
+                .h(theme.scaled(24.0))
+                .overflow_hidden();
             texts = texts.child(chips.children(category).children(tags));
         }
-        let facts = Self::facts(facts).text_color(theme.dim);
-        let header = card(theme).flex_1().min_w_0().flex().items_center().gap(px(16.0)).px(px(18.0)).py(px(14.0));
-        if width < NARROW_HEADER {
-            return header.child(face).child(texts.child(facts.mt(px(6.0))));
+        let facts = Self::facts(facts, theme).text_color(theme.dim);
+        let header = card(theme)
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(theme.scaled(16.0))
+            .px(theme.scaled(18.0))
+            .py(theme.scaled(14.0));
+        if px(width) < theme.scaled(NARROW_HEADER) {
+            return header.child(face).child(texts.child(facts.mt(theme.scaled(6.0))));
         }
         let can_act = tab.replay.is_none() && index == self.current;
         let buttons = can_act.then(|| self.channel_buttons(tab, theme, cx));
-        let side = div().flex().flex_col().flex_none().items_end().gap(px(10.0)).child(facts).children(buttons);
+        let side =
+            div().flex().flex_col().flex_none().items_end().gap(theme.scaled(10.0)).child(facts).children(buttons);
         header.child(face).child(texts).child(side)
     }
 
@@ -565,7 +607,7 @@ impl App {
         let bell = if has_alert { bell.bg(theme.current).text_color(theme.on_current) } else { bell };
         div()
             .flex()
-            .gap(px(8.0))
+            .gap(theme.scaled(8.0))
             .child(pressable(record, Command::Record))
             .child(pressable(push(Icon::Clip, Some("Clip"), theme), Command::Clip))
             .child(pressable(bell, Command::AlertAbout))
@@ -581,12 +623,12 @@ impl App {
             .size_full()
             .flex()
             .items_center()
-            .gap(px(12.0))
-            .px(px(12.0))
+            .gap(theme.scaled(12.0))
+            .px(theme.scaled(12.0))
             .bg(theme.panel)
             .text_size(theme.size)
             .line_height(theme.size * 1.7)
-            .child(face(info, tab.channel_name(), px(24.0), theme, cx))
+            .child(face(info, tab.channel_name(), theme.scaled(24.0), theme, cx))
             .child(
                 div()
                     .flex_none()
@@ -595,7 +637,7 @@ impl App {
                     .child(tab.title()),
             )
             .child(self.stream_title(&title, cx).flex_1())
-            .child(Self::facts(facts).flex_none().text_color(theme.dim))
+            .child(Self::facts(facts, theme).flex_none().text_color(theme.dim))
     }
 
     /// The name of the channel in large letters, what is on, and the names of all channels.
@@ -608,7 +650,7 @@ impl App {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(5.0))
+                .gap(theme.scaled(5.0))
                 .child((index + 1).to_string())
                 .child(tab.title())
                 .children(self.marks(index, theme));
@@ -618,7 +660,7 @@ impl App {
         let title_size = theme.size * (17.0 / 13.0);
         let heading = div()
             .flex()
-            .gap(px(14.0))
+            .gap(theme.scaled(14.0))
             .text_size(big)
             .line_height(big * 1.1)
             .child(div().text_color(theme.over_dim).child((self.current + 1).to_string()))
@@ -627,18 +669,18 @@ impl App {
             .max_w(relative(0.62))
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .px(px(26.0))
-            .pt(px(18.0))
-            .pb(px(20.0))
+            .gap(theme.scaled(10.0))
+            .px(theme.scaled(26.0))
+            .pt(theme.scaled(18.0))
+            .pb(theme.scaled(20.0))
             .bg(theme.over)
             .text_color(theme.over_text)
             .text_size(theme.size)
             .line_height(theme.line_height)
             .child(heading)
             .child(self.stream_title(&title, cx).text_size(title_size).line_height(title_size * 1.35))
-            .child(Self::facts(facts).text_color(theme.over_dim))
-            .child(div().flex().flex_wrap().gap_x(px(24.0)).text_color(theme.over_dim).children(all))
+            .child(Self::facts(facts, theme).text_color(theme.over_dim))
+            .child(div().flex().flex_wrap().gap_x(theme.scaled(24.0)).text_color(theme.over_dim).children(all))
     }
 
     /// The channels that mentioned the viewer, for a layout without tabs.
@@ -657,9 +699,9 @@ impl App {
                 .top_0()
                 .flex()
                 .items_center()
-                .gap(px(9.0))
-                .px(px(12.0))
-                .py(px(5.0))
+                .gap(theme.scaled(9.0))
+                .px(theme.scaled(12.0))
+                .py(theme.scaled(5.0))
                 .bg(theme.over)
                 .text_color(theme.over_text)
                 .text_size(theme.size)
