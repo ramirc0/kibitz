@@ -1,0 +1,98 @@
+{
+  "nightferry": {
+    "name": "NightFerry",
+    "title": "Zooming until the numbers run out",
+    "category": "Science & Technology",
+    "tags": ["English", "Math", "Chill"],
+    "viewers": 2841,
+    "minutes": 194,
+    "chat": [
+      ["copper_finch", "#e0a050", "how deep are we now"],
+      ["mothlamp_ada", "#b48ce0", "just got here, what did I miss"],
+      ["TinRooster", "#e06c75", "about nine zeroes"],
+      ["pixel_heron", "#61afef", "the colors on this one are unreal"],
+      ["quietstairs", "#98c379", "it never repeats, right?"],
+      ["TinRooster", "#e06c75", "almost, never exactly"],
+      ["foggygecko", "#56b6c2", "that spiral on the left"],
+      ["ferrisgull", "#d19a66", "I have this on my second monitor all day"],
+      ["MarbleOtter", "#e5c07b", "same, best background there is"],
+      ["copper_finch", "#e0a050", "turn left at the next one!"],
+      ["lanternfish_9", "#c678dd", "left left left"],
+      ["bricktide", "#61afef", "right, there is a whole island there"],
+      ["NightFerry", "#4f9dff", "Left it is. We come back for the island."],
+      ["mothlamp_ada", "#b48ce0", "democracy works"],
+      ["quietstairs", "#98c379", "what does it run on?"],
+      ["NightFerry", "#4f9dff", "Sixty lines of code and a warm laptop"],
+      ["pixel_heron", "#61afef", "my fan can hear this"],
+      ["ferrisgull", "#d19a66", "wait, is that the first shape again?"],
+      ["TinRooster", "#e06c75", "yes, that happens all the time in here"],
+      ["bricktide", "#61afef", "a tiny copy inside of itself, I love it"],
+      ["MarbleOtter", "#e5c07b", "somebody clip that"],
+      ["lanternfish_9", "#c678dd", "done, 30 seconds"],
+      ["copper_finch", "#e0a050", "new wallpaper found"],
+      ["foggygecko", "#56b6c2", "can you go slower for a bit?"],
+      ["NightFerry", "#4f9dff", "Sure, half speed for the next minute"],
+      ["foggygecko", "#56b6c2", "thank you!"],
+      ["quietstairs", "#98c379", "how long until it turns to blocks?"],
+      ["NightFerry", "#4f9dff", "Ten more minutes, then we start over somewhere else"],
+      ["mothlamp_ada", "#b48ce0", "I vote for the seahorse valley"],
+      ["bricktide", "#61afef", "seconded"],
+      ["ferrisgull", "#d19a66", "seahorses, please"],
+      ["pixel_heron", "#61afef", "third time this week and I still say yes"]
+    ]
+  },
+  "foggygecko": {
+    "name": "FoggyGecko",
+    "title": "Game of Life, but I may only add one cell a minute",
+    "category": "Software and Game Development",
+    "tags": ["English", "Puzzle"],
+    "viewers": 612,
+    "minutes": 71,
+    "chat": [
+      ["bricktide", "#61afef", "put it in the top corner"],
+      ["ferrisgull", "#d19a66", "no, wait for the glider"],
+      ["MarbleOtter", "#e5c07b", "it lives!"],
+      ["copper_finch", "#e0a050", "that one is going to eat everything"],
+      ["FoggyGecko", "#56b6c2", "I regret this cell already"],
+      ["lanternfish_9", "#c678dd", "two gliders, nice"],
+      ["quietstairs", "#98c379", "generation 900 and still going"],
+      ["TinRooster", "#e06c75", "leave the block alone, it is stable"],
+      ["pixel_heron", "#61afef", "nothing in here is stable"],
+      ["bricktide", "#61afef", "one more cell, one more minute"]
+    ]
+  },
+  "papertiger": {
+    "name": "PaperTiger",
+    "title": "Mixing colors with chat",
+    "category": "Art",
+    "tags": ["English", "Creative"],
+    "viewers": 1204,
+    "minutes": 38,
+    "chat": [
+      ["mothlamp_ada", "#b48ce0", "more teal"],
+      ["ferrisgull", "#d19a66", "this is what a sunset sounds like"],
+      ["copper_finch", "#e0a050", "keep the orange, it works"],
+      ["quietstairs", "#98c379", "can we get that as a palette?"],
+      ["PaperTiger", "#ff9e64", "Palette goes up after the stream"],
+      ["MarbleOtter", "#e5c07b", "the one from yesterday was my favorite"],
+      ["lanternfish_9", "#c678dd", "a bit darker at the edge maybe"],
+      ["pixel_heron", "#61afef", "perfect, stop there"],
+      ["mothlamp_ada", "#b48ce0", "teal won in the end"]
+    ]
+  },
+  "midnight_comet": {
+    "name": "midnight_comet",
+    "title": "Squares all the way down",
+    "category": "Science & Technology",
+    "tags": ["English"],
+    "viewers": 87,
+    "minutes": 12,
+    "chat": [
+      ["TinRooster", "#e06c75", "first"],
+      ["bricktide", "#61afef", "how many squares is that"],
+      ["midnight_comet", "#7dcfff", "All of them"],
+      ["foggygecko", "#56b6c2", "hi from next door"],
+      ["quietstairs", "#98c379", "this fits the music so well"]
+    ]
+  }
+}
