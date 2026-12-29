@@ -13,6 +13,7 @@ use player::access::WEB_CLIENT_ID;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Notify;
 use twitch::badges::{Badge, SevenTvEvents, TwitchBadgeMap};
 use twitch::chat::{ChatAuth, ChatClient, ChatEvent, ReplyTarget, RoomState};
 use twitch::emotes::{self, Emote, Provider};
@@ -240,6 +241,8 @@ pub struct Chat {
     sent: VecDeque<Instant>,
     /// Follows the account of the viewer.
     login: Option<AbortOnDrop>,
+    /// Hears when chat does not take the token of that account.
+    refused: Arc<Notify>,
     /// Runs the connection. It ends with this struct.
     runtime: Runtime,
 }
@@ -257,6 +260,7 @@ impl Chat {
         let past_from = Arc::new(Mutex::new(past_from));
         let (seventv, badges_arriving) = SevenTvEvents::start(runtime.handle());
         let (loaded, loads) = mpsc::unbounded();
+        let refused = Arc::new(Notify::new());
         let reader = Reader {
             images: Images { http: http.clone(), sender: sender.clone(), asked: asked.clone() },
             everywhere: Emotes::new(),
@@ -265,6 +269,7 @@ impl Chat {
             past_from: past_from.clone(),
             seventv,
             loaded,
+            refused: refused.clone(),
         };
         runtime.spawn(reader.run(arriving, loads, badges_arriving));
         let channels = Arc::new(Mutex::new(Vec::new()));
@@ -281,6 +286,7 @@ impl Chat {
                 past_from,
                 sent: VecDeque::new(),
                 login: None,
+                refused,
                 runtime,
             },
             receiver,
@@ -332,12 +338,13 @@ impl Chat {
 
     /// Asks Twitch for a code, and waits until the viewer has confirmed it. `client` is the number of this app.
     pub fn ask_for_code(&mut self, client: &str) {
-        self.follow_login(account::sign_in(self.http.clone(), client.to_owned(), self.sender.clone()));
+        let (http, refused, sender) = (self.http.clone(), self.refused.clone(), self.sender.clone());
+        self.follow_login(account::sign_in(http, client.to_owned(), refused, sender));
     }
 
     /// Signs in with the login in the keyring.
     pub fn sign_in_again(&mut self) {
-        self.follow_login(account::sign_in_again(self.http.clone(), self.sender.clone()));
+        self.follow_login(account::sign_in_again(self.http.clone(), self.refused.clone(), self.sender.clone()));
     }
 
     /// Lets new streams use the token of the website that the keyring has.
@@ -531,6 +538,7 @@ struct Reader {
     past_from: Arc<Mutex<Option<SharedString>>>,
     seventv: SevenTvEvents,
     loaded: UnboundedSender<Load>,
+    refused: Arc<Notify>,
 }
 
 impl Reader {
@@ -571,7 +579,7 @@ impl Reader {
             ChatEvent::Notice { channel: Some(channel), text } => {
                 self.tell(Event::Message(channel, Line::note(text)));
             }
-            ChatEvent::AuthFailed => self.tell(Event::NotSignedIn("Twitch refused the login".to_owned())),
+            ChatEvent::AuthFailed => self.refused.notify_one(),
             ChatEvent::Disconnected(reason) => log::info!("chat is disconnected: {reason}"),
             _ => {}
         }

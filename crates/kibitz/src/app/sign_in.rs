@@ -131,6 +131,7 @@ impl App {
 
     pub(super) fn hear_not_signed_in(&mut self, problem: String, cx: &mut Context<Self>) {
         self.account = None;
+        self.followed.clear();
         match &mut self.page {
             Some(Page::SignIn(state)) => *state = SignIn::Failed(in_short(&problem).into()),
             _ => self.say(format!("Signed out: {}", in_short(&problem)), cx),

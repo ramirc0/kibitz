@@ -1,18 +1,24 @@
 //! Signing in to Twitch by code, and the system keyring that holds the login.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::SharedString;
-use twitch::emotes::{self, EmoteScope};
+use tokio::sync::Notify;
+use twitch::emotes::{self, Emote, EmoteScope};
 use twitch::helix::{self, Helix, Token};
 
 use crate::chat::Event;
 use crate::info::{Info, about};
+use crate::live::is_unreachable;
 
 /// Time between two looks at who is live among the followed channels.
 const FOLLOWED_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Time between two tries to reach Twitch.
+const RETRY: Duration = Duration::from_secs(10);
 
 /// What the keyring calls the login by code.
 const LOGIN: &str = "login";
@@ -54,7 +60,7 @@ async fn aside<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'sta
 }
 
 /// Signs in with a code that the viewer confirms in a browser. Everything on the way arrives as events.
-pub async fn sign_in(http: reqwest::Client, client: String, sender: UnboundedSender<Event>) {
+pub async fn sign_in(http: reqwest::Client, client: String, refused: Arc<Notify>, sender: UnboundedSender<Event>) {
     let tell = |event| drop(sender.unbounded_send(event));
     let token = async {
         let code = helix::start_device_flow(&http, &client).await?;
@@ -68,7 +74,7 @@ pub async fn sign_in(http: reqwest::Client, client: String, sender: UnboundedSen
     match token.await {
         Ok(token) => {
             keep_login(token.clone(), &sender).await;
-            stay_signed_in(http, token, sender).await;
+            stay_signed_in(http, token, refused, sender).await;
         }
         Err(error) => tell(Event::NotSignedIn(format!("{error:#}"))),
     }
@@ -83,17 +89,17 @@ async fn keep_login(token: Token, sender: &UnboundedSender<Event>) {
 }
 
 /// Signs in with what the keyring holds.
-pub async fn sign_in_again(http: reqwest::Client, sender: UnboundedSender<Event>) {
+pub async fn sign_in_again(http: reqwest::Client, refused: Arc<Notify>, sender: UnboundedSender<Event>) {
     let token = async {
         let old: Token = serde_json::from_str(&aside(|| kept(LOGIN)).await.context("the keyring")?)?;
-        let token = helix::ensure_valid(&http, &old).await?;
+        let token = renewed(&http, &old).await?;
         if token.access_token != old.access_token {
             keep_login(token.clone(), &sender).await;
         }
         anyhow::Ok(token)
     };
     match token.await {
-        Ok(token) => stay_signed_in(http, token, sender).await,
+        Ok(token) => stay_signed_in(http, token, refused, sender).await,
         Err(error) => drop(sender.unbounded_send(Event::NotSignedIn(format!("{error:#}")))),
     }
 }
@@ -117,55 +123,122 @@ pub async fn website_token() -> Option<String> {
     aside(|| kept(WEBSITE_TOKEN)).await.inspect_err(|error| log::warn!("the website token: {error:#}")).ok()
 }
 
+/// A token that works. Without a connection it waits for one, because only Twitch can refuse a login.
+async fn renewed(http: &reqwest::Client, token: &Token) -> Result<Token> {
+    loop {
+        match helix::ensure_valid(http, token).await {
+            Err(error) if is_unreachable(&error) => log::info!("the login has to wait: {error:#}"),
+            answer => return answer,
+        }
+        tokio::time::sleep(RETRY).await;
+    }
+}
+
 /// Says who signed in, then which emotes they own and again and again which channels they follow are live.
-async fn stay_signed_in(http: reqwest::Client, mut token: Token, sender: UnboundedSender<Event>) {
+///
+/// Chat calls `refused` when it does not take the token, which lapses while a computer sleeps.
+async fn stay_signed_in(http: reqwest::Client, mut token: Token, refused: Arc<Notify>, sender: UnboundedSender<Event>) {
     let tell = |event| sender.unbounded_send(event).is_ok();
     tell(Event::SignedIn(token.clone()));
-    match Helix::new(http.clone(), token.clone()).user_emotes(None).await {
-        Ok(own) => {
-            let own = own.iter().map(|emote| emotes::from_helix(emote, EmoteScope::User)).collect();
-            tell(Event::OwnEmotes(own));
-        }
-        Err(error) => log::info!("your emotes: {error:#}"),
-    }
-    let mut is_open = true;
-    while is_open {
-        match Helix::new(http.clone(), token.clone()).followed_streams().await {
-            Ok(streams) => {
-                let names: Vec<String> = streams.iter().take(100).map(|stream| stream.user_login.clone()).collect();
-                let known = about(&http, &names).await.unwrap_or_default();
-                let live = streams.into_iter().map(|stream| {
-                    let known = known.iter().find(|(login, _)| *login == stream.user_login);
-                    let info = Info {
-                        name: stream.user_name.into(),
-                        title: stream.title.into(),
-                        category: stream.game_name.into(),
-                        cover: known.and_then(|(_, info)| info.cover.clone()),
-                        tags: known.map(|(_, info)| info.tags.clone()).unwrap_or_default(),
-                        viewers: stream.viewer_count,
-                        since: stream.started_at.parse().ok(),
-                        face: known.and_then(|(_, info)| info.face.clone()),
-                    };
-                    (stream.user_login, info)
-                });
-                is_open = tell(Event::Followed(live.collect()));
+    let (mut has_emotes, mut is_refused) = (false, false);
+    // The token that chat got after it had refused one.
+    let mut second_try = None;
+    while !sender.is_closed() {
+        if !has_emotes {
+            match own_emotes(&http, &token).await {
+                Ok(own) => has_emotes = tell(Event::OwnEmotes(own)),
+                Err(error) => log::info!("your emotes: {error:#}"),
             }
-            Err(error) => {
-                log::info!("followed channels: {error:#}");
-                match helix::ensure_valid(&http, &token).await {
-                    Ok(new) if new.access_token != token.access_token => {
-                        keep_login(new.clone(), &sender).await;
-                        token = new;
-                        is_open = tell(Event::SignedIn(token.clone()));
-                    }
-                    Ok(_) => is_open = !sender.is_closed(),
-                    Err(error) => {
-                        tell(Event::NotSignedIn(format!("{error:#}")));
-                        return;
-                    }
+        }
+        let live = followed(&http, &token).await;
+        let is_good = live.is_ok() && !is_refused;
+        match live {
+            Ok(live) => _ = tell(Event::Followed(live)),
+            Err(error) => log::info!("followed channels: {error:#}"),
+        }
+        if !is_good {
+            let new = match renewed(&http, &token).await {
+                Ok(new) if is_refused && second_try.as_ref() == Some(&new.access_token) => {
+                    tell(Event::NotSignedIn("Twitch refused the login".to_owned()));
+                    return;
                 }
+                Ok(new) => new,
+                Err(error) => {
+                    tell(Event::NotSignedIn(format!("{error:#}")));
+                    return;
+                }
+            };
+            let is_new = new.access_token != token.access_token;
+            token = new;
+            if is_new {
+                keep_login(token.clone(), &sender).await;
+            }
+            if is_refused {
+                second_try = Some(token.access_token.clone());
+            }
+            if is_new || is_refused {
+                tell(Event::SignedIn(token.clone()));
             }
         }
-        tokio::time::sleep(FOLLOWED_INTERVAL).await;
+        is_refused = tokio::select! {
+            () = tokio::time::sleep(FOLLOWED_INTERVAL) => false,
+            () = refused.notified() => true,
+        };
+    }
+}
+
+/// The emotes of Twitch that the viewer owns.
+async fn own_emotes(http: &reqwest::Client, token: &Token) -> Result<Vec<Emote>> {
+    let own = Helix::new(http.clone(), token.clone()).user_emotes(None).await?;
+    Ok(own.iter().map(|emote| emotes::from_helix(emote, EmoteScope::User)).collect())
+}
+
+/// The channels that the viewer follows and that are live.
+async fn followed(http: &reqwest::Client, token: &Token) -> Result<Vec<(String, Info)>> {
+    let streams = Helix::new(http.clone(), token.clone()).followed_streams().await?;
+    let names: Vec<String> = streams.iter().take(100).map(|stream| stream.user_login.clone()).collect();
+    let known = about(http, &names).await.unwrap_or_default();
+    let live = streams.into_iter().map(|stream| {
+        let known = known.iter().find(|(login, _)| *login == stream.user_login);
+        let info = Info {
+            name: stream.user_name.into(),
+            title: stream.title.into(),
+            category: stream.game_name.into(),
+            cover: known.and_then(|(_, info)| info.cover.clone()),
+            tags: known.map(|(_, info)| info.tags.clone()).unwrap_or_default(),
+            viewers: stream.viewer_count,
+            since: stream.started_at.parse().ok(),
+            face: known.and_then(|(_, info)| info.face.clone()),
+        };
+        (stream.user_login, info)
+    });
+    Ok(live.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::channel::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn a_lost_connection_signs_nobody_out() {
+        // Nothing listens on this port.
+        let nowhere = reqwest::Proxy::all("http://127.0.0.1:9").expect("an address");
+        let http = reqwest::Client::builder().proxy(nowhere).build().expect("a client");
+        let token = Token {
+            client_id: "app".to_owned(),
+            access_token: "old".to_owned(),
+            refresh_token: Some("new".to_owned()),
+            user_id: "1".to_owned(),
+            login: "viewer".to_owned(),
+            scopes: Vec::new(),
+        };
+        let (sender, mut events) = mpsc::unbounded();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let login = stay_signed_in(http, token, Arc::default(), sender);
+        let ended = runtime.block_on(async { tokio::time::timeout(Duration::from_millis(500), login).await });
+        assert!(matches!(events.try_recv(), Ok(Event::SignedIn(_))));
+        assert!(events.try_recv().is_err() && ended.is_err(), "it waits for the connection");
     }
 }

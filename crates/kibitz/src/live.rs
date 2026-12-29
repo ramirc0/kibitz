@@ -412,7 +412,7 @@ fn trouble_in(status: &AdStatus, is_large: bool) -> Option<Trouble> {
 }
 
 /// Whether a request got no answer at all.
-fn is_unreachable(error: &anyhow::Error) -> bool {
+pub fn is_unreachable(error: &anyhow::Error) -> bool {
     error.downcast_ref::<reqwest::Error>().is_some_and(|error| error.status().is_none())
 }
 
