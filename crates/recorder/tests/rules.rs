@@ -131,6 +131,22 @@ fn a_file_that_is_gone_takes_no_room() {
 }
 
 #[test]
+fn a_damaged_index_hides_only_what_it_lost() {
+    let folder = folder("damaged");
+    let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
+    let mut recording = library.record("channel", 2048.0);
+    fill(&mut recording, 3);
+    let index = recording.folder().join("index.tsv");
+    drop(recording);
+    let mut bytes = fs::read(&index).expect("an index");
+    let first_line = bytes.iter().position(|byte| *byte == b'\n').expect("a line");
+    bytes[..first_line].fill(0xff);
+    fs::write(&index, bytes).expect("a file");
+    assert_eq!(library.saved().expect("a list")[0].seconds, 4.0);
+    fs::remove_dir_all(folder).expect("cleaned up");
+}
+
+#[test]
 fn recordings_can_vanish_while_somebody_counts_them() {
     let folder = folder("vanishing");
     let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");

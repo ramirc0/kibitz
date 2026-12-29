@@ -453,7 +453,7 @@ impl Library {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn pieces<K: From<i64>>(&self, recording: &Path) -> io::Result<Vec<Piece<K>>> {
-        let index = if_there(fs::read_to_string(recording.join(INDEX)))?.unwrap_or_default();
+        let index = if_there(fs::read(recording.join(INDEX)))?.unwrap_or_default();
         let parts: BTreeSet<PathBuf> = parts_of(recording)?.into_iter().collect();
         let read = |line: &str| {
             let mut fields = line.split('\t');
@@ -462,7 +462,8 @@ impl Library {
             let (offset, size) = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
             parts.contains(&path).then(|| Piece { key: K::from(key), seconds, offset, size, path })
         };
-        Ok(index.lines().filter_map(read).collect())
+        // After a power cut, a line can hold anything.
+        Ok(String::from_utf8_lossy(&index).lines().filter_map(read).collect())
     }
 
     /// How much room there is, as the system last counted it. On Btrfs, that can be 30 seconds ago.
