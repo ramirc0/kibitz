@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, NaiveDate};
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, InteractiveElement, IntoElement, ObjectFit, ParentElement,
     Pixels, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, relative,
@@ -163,6 +163,16 @@ fn when(saved: &Saved) -> String {
     let started = DateTime::<Local>::from(saved.started);
     let is_today = started.date_naive() == Local::now().date_naive();
     started.format(if is_today { "Today, %H:%M" } else { "%A %-d %B, %H:%M" }).to_string()
+}
+
+/// A day in as few words as say which one it is.
+fn day_since(day: NaiveDate, today: NaiveDate) -> String {
+    let form = match (today - day).num_days() {
+        0 => return "today".to_owned(),
+        1..7 => "%A",
+        _ => "%-d %B",
+    };
+    day.format(form).to_string()
 }
 
 /// A day and time as people write it.
@@ -569,7 +579,8 @@ impl App {
             let clip = |place: usize| {
                 let saved = &shown[place].0;
                 let channel = self.display_name(channel_of(saved));
-                let facts = format!("{:.0} s, {}, {}", saved.seconds, size(saved.size), when(saved));
+                let day = day_since(DateTime::<Local>::from(saved.started).date_naive(), Local::now().date_naive());
+                let facts = format!("{:.0} s, {}, {day}", saved.seconds, size(saved.size));
                 let clip = div()
                     .id(("clip", place))
                     .w(theme.scaled(CLIP_WIDTH))
@@ -760,6 +771,7 @@ fn keys_for(saved: &Saved) -> Vec<(Icon, &'static str, &'static str)> {
 mod tests {
     use std::time::SystemTime;
 
+    use chrono::Days;
     use gpui::TestAppContext;
     use recorder::Rules;
 
@@ -839,6 +851,13 @@ mod tests {
         assert!(above.x == last.x && above.y < last.y, "{above:?} is above {last:?}");
         let beside = picked_after("Right");
         assert!(beside.x > above.x && beside.y == above.y, "{beside:?} is beside {above:?}");
+    }
+
+    #[test]
+    fn a_day_of_the_last_week_has_a_name() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 29).expect("a day");
+        let names = [0, 1, 6, 7].map(|days| day_since(today - Days::new(days), today));
+        assert_eq!(names, ["today", "Monday", "Wednesday", "22 December"]);
     }
 
     fn saved(size: u64) -> Saved {
