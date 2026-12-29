@@ -1,4 +1,4 @@
-//! The icon in the tray of a Linux desktop. It shows that the app still runs while no window says so.
+//! The icon in the tray of a Linux desktop. It is there for as long as the app runs.
 //!
 //! A Mac needs none, because the app stays in the Dock.
 
@@ -18,18 +18,11 @@ pub enum Wish {
 pub struct Shown {
     /// The channels that are recorded: how Twitch calls them, and how they write their names.
     pub recorded: Vec<(String, String)>,
-    /// Whether the app has a window.
-    pub has_window: bool,
     /// Whether channels are recorded as soon as they are live.
     pub waits: bool,
 }
 
 impl Shown {
-    /// Whether there is anything that the viewer could overlook.
-    fn matters(&self) -> bool {
-        !self.has_window || !self.recorded.is_empty()
-    }
-
     /// What goes on, in a few words.
     pub fn in_words(&self) -> String {
         match self.recorded.as_slice() {
@@ -63,23 +56,19 @@ mod linux {
 
     /// The icon in the tray.
     pub struct Tray {
-        told: Shown,
+        told: Option<Shown>,
         shown: Sender<Shown>,
     }
 
     impl Tray {
-        /// Prepares the icon. It shows once there is something to tell.
+        /// Prepares the icon. It shows once it is told something.
         pub fn open(wishes: UnboundedSender<Wish>) -> Self {
             let (shown, changes) = channel::<Shown>();
             // The desktop may take a while to answer.
             thread::spawn(move || {
                 let mut icon: Option<Handle<Item>> = None;
                 for shown in changes {
-                    if !shown.matters() {
-                        if let Some(icon) = icon.take() {
-                            icon.shutdown().wait();
-                        }
-                    } else if let Some(icon) = &icon {
+                    if let Some(icon) = &icon {
                         icon.update(|item| item.shown = shown);
                     } else {
                         // After a login, the app can be faster than the panel.
@@ -88,13 +77,13 @@ mod linux {
                     }
                 }
             });
-            Self { told: Shown { has_window: true, ..Shown::default() }, shown }
+            Self { told: None, shown }
         }
 
         /// Shows this from now on.
         pub fn tell(&mut self, shown: Shown) {
-            if self.told != shown {
-                self.told = shown.clone();
+            if self.told.as_ref() != Some(&shown) {
+                self.told = Some(shown.clone());
                 let _ = self.shown.send(shown);
             }
         }
@@ -218,14 +207,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_icon_shows_what_could_be_overlooked() {
+    fn the_icon_says_what_goes_on() {
         let recorded = vec![("nightferry".to_owned(), "NightFerry".to_owned())];
-        let hidden = Shown::default();
-        let open = Shown { has_window: true, ..Shown::default() };
-        assert!(hidden.matters() && !open.matters());
-        assert!(Shown { recorded: recorded.clone(), ..open }.matters());
-        assert_eq!(hidden.in_words(), "");
+        assert_eq!(Shown::default().in_words(), "");
         assert_eq!(Shown { waits: true, ..Shown::default() }.in_words(), "Waiting to record");
-        assert_eq!(Shown { recorded, waits: true, has_window: false }.in_words(), "Recording NightFerry");
+        assert_eq!(Shown { recorded, waits: true }.in_words(), "Recording NightFerry");
     }
 }

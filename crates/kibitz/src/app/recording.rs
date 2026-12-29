@@ -259,7 +259,7 @@ impl App {
     pub(super) fn shown_in_tray(&self) -> Shown {
         let recorded = self.desk.running.keys().map(|name| (name.clone(), self.display_name(name).to_string()));
         let waits = !self.setup.settings.words(&ALWAYS).is_empty();
-        Shown { recorded: recorded.collect(), has_window: self.has_window, waits }
+        Shown { recorded: recorded.collect(), waits }
     }
 
     /// Lets the icon in the tray show what goes on now.
