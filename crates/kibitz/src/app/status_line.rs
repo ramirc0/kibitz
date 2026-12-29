@@ -83,7 +83,10 @@ impl App {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.alert)
             .child(self.typed.join(" "));
-        line = line.child(div().flex_1()).child(typed).children(self.recording_facts(theme));
+        // Recordings for which there is no room go to a second line, which does not show.
+        let recordings = div().min_w_0().h(line_height(theme)).flex().flex_wrap().justify_end().overflow_hidden();
+        let recordings = recordings.gap_x(theme.scaled(18.0)).children(self.recording_facts(theme));
+        line = line.child(div().flex_1()).child(typed).child(recordings);
         let free = self.desk.room.filter(|_| !is_narrow);
         line = line.children(free.map(|free| part(format!("{:.0} GB free", free.free as f64 / 1e9))));
         let pages = [(Icon::Recordings, Command::Recordings), (Icon::Settings, Command::Settings)];
@@ -179,9 +182,27 @@ fn part(text: impl Into<SharedString>) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use std::time::Duration;
+
+    use gpui::{TestAppContext, px, size};
 
     use crate::app::trial::Trial;
+
+    #[gpui::test]
+    fn many_recordings_leave_the_icons_in_sight(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.app(|app, _, cx| {
+            for number in 1..=8 {
+                assert!(app.record(&format!("channel_{number}"), cx).expect("a recording"));
+            }
+        });
+        for width in [1920.0, 1000.0, 500.0] {
+            trial.cx.simulate_resize(size(px(width), px(700.0)));
+            trial.pass(Duration::from_millis(20));
+            let settings = trial.cx.debug_bounds("settings").expect("an icon");
+            assert!(settings.right() <= px(width), "{settings:?} in {width}");
+        }
+    }
 
     #[gpui::test]
     fn a_mistake_in_a_file_hides_no_note(cx: &mut TestAppContext) {

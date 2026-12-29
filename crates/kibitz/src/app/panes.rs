@@ -332,9 +332,11 @@ impl App {
         does: Command,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let named = does.clone();
         part.relative()
             .child(clickable(&self.areas.clickable, Target::Command(does.clone())))
             .id(id)
+            .debug_selector(move || named.name())
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |app, _, window, cx| app.do_now(does.clone(), window, cx)))
