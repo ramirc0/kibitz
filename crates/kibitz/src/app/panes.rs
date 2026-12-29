@@ -404,7 +404,16 @@ impl Render for App {
         let frame = frame.child(watch_mouse(cx.listener(Self::move_mouse), cx.listener(Self::release_mouse)));
         if self.tabs.is_empty() && !self.shows_page() {
             let first = self.first_page(&theme, cx);
-            return frame.child(first).children(self.boxes(&theme, cx)).children(self.labels(&theme, cx));
+            let has_news = self.note.is_some() || !self.setup.mistakes.is_empty();
+            let news = has_news.then(|| {
+                let area = div().absolute().left_0().bottom_0().w_full().h(theme.status_height);
+                self.status(area, self.size.width.into(), &theme, cx)
+            });
+            return frame
+                .child(first)
+                .children(news)
+                .children(self.boxes(&theme, cx))
+                .children(self.labels(&theme, cx));
         }
         let places = self.places(&theme);
         let window_size = size(f32::from(self.size.width), f32::from(self.size.height));
