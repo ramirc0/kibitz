@@ -137,7 +137,7 @@ impl Session {
         let variant = self.variant(quality);
         let mut blocker = AdBlocker::new(true, &self.channel, self.parameters.clone(), self.device.clone(), Vec::new());
         blocker.set_target_variant(variant);
-        Feed {
+        let result = Feed {
             session: self,
             blocker,
             variant,
@@ -151,7 +151,11 @@ impl Session {
             refusals: 0,
             ended,
         }
-        .run()
+        .run();
+        if !ended.load(Ordering::Relaxed) {
+            shelf.note_trouble(Some(Trouble::Over));
+        }
+        result
     }
 }
 
@@ -233,10 +237,7 @@ impl Feed<'_> {
         while !self.ended.load(Ordering::Relaxed) {
             let started = Instant::now();
             match self.catch_up() {
-                Ok(true) => {
-                    self.shelf.note_trouble(Some(Trouble::Over));
-                    return Ok(());
-                }
+                Ok(true) => return Ok(()),
                 Ok(false) => {
                     (self.refusals, lost) = (0, None);
                     self.shelf.note_trouble(self.ad_trouble());

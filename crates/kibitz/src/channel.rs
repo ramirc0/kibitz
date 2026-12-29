@@ -376,6 +376,12 @@ impl Screen {
         self.live().is_none_or(|live| live - self.moment() < NEARLY_LIVE)
     }
 
+    /// Whether nothing follows the picture that shows.
+    pub fn is_at_end(&self) -> bool {
+        let full = self.full.as_ref().and_then(|full| full.shelf.newest());
+        self.stream.warm.newest().max(full) <= Some(self.moment())
+    }
+
     /// The oldest and the newest moment that it can show.
     pub fn range(&self) -> Option<(Moment, Moment)> {
         Some((self.stream.warm.oldest()?, self.live()?))
@@ -588,6 +594,17 @@ mod tests {
         trial.watch(Duration::from_millis(100));
         assert!(trial.screen.is_sharp() && trial.screen.clock.stands_still(Instant::now()));
         assert!((trial.screen.moment() - Moment(6_000_000)).abs() < 0.01, "nothing is left out");
+    }
+
+    #[test]
+    fn a_stream_that_is_over_still_plays_to_its_last_picture() {
+        let trial = Trial::start(0..20, 0..18, 17.0);
+        let clock = &trial.screen.clock;
+        assert!(trial.screen.is_live() && !trial.screen.is_at_end());
+        clock.shift(2.0);
+        assert!(!trial.screen.is_at_end(), "the small stream still has a second");
+        clock.shift(1.0);
+        assert!(trial.screen.is_at_end());
     }
 
     #[test]

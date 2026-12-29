@@ -119,7 +119,7 @@ impl Default for Floating {
 pub struct Notice {
     /// It in a few words.
     pub text: SharedString,
-    /// Whether the stream is over.
+    /// Whether nothing more can be seen before the next stream.
     pub is_over: bool,
 }
 
@@ -382,7 +382,8 @@ impl App {
         let ways = div().mt(theme.scaled(12.0)).ml(-theme.scaled(8.0)).children(ways.collect::<Vec<_>>());
         let ended =
             raised(theme).w(theme.scaled(400.0)).max_w(relative(0.94)).px(theme.scaled(28.0)).py(theme.scaled(24.0));
-        let ended = ended.child(heading(notice.text.clone(), 24.0, theme)).child(ways);
+        let waits = div().mt(theme.scaled(8.0)).text_color(theme.dim).child("Waiting for the next stream");
+        let ended = ended.child(heading(notice.text.clone(), 24.0, theme)).child(waits).child(ways);
         let shade = div().absolute().inset_0().bg(black().opacity(0.65)).flex().items_center().justify_center();
         shade.child(ended).into_any_element()
     }
@@ -408,7 +409,7 @@ impl App {
                 notice(format!("No connection for {}", duration(lost.as_secs_f64())), false)
             }
             // What is saved still plays.
-            Trouble::Over | Trouble::Lost(_) => notice(format!("{} ended the stream", tab.title()), screen.is_live()),
+            Trouble::Over | Trouble::Lost(_) => notice(format!("{} ended the stream", tab.title()), screen.is_at_end()),
             Trouble::SmallCopy => notice("Ad break, lower quality".to_owned(), false),
             Trouble::NoCopy => notice("Ad break".to_owned(), false),
         }
