@@ -82,7 +82,7 @@ mod linux {
 
         /// Shows this from now on.
         pub fn tell(&mut self, shown: Shown) {
-            if self.told.as_ref() != Some(&shown) {
+            if self.told.as_ref() != Some(&shown) && !cfg!(test) {
                 self.told = Some(shown.clone());
                 let _ = self.shown.send(shown);
             }

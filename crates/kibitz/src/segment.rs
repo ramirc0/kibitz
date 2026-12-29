@@ -510,8 +510,10 @@ mod tests {
 
     #[test]
     fn a_segment_can_begin_at_a_later_keyframe() {
-        let files: [&[u8]; 2] =
-            [include_bytes!("../tests/files/three-keyframes.ts"), include_bytes!("../tests/files/three-keyframes.mp4")];
+        let files: [&[u8]; 2] = [
+            include_bytes!("../tests/files/stage/ferry/three-keyframes.ts"),
+            include_bytes!("../tests/files/three-keyframes.mp4"),
+        ];
         for bytes in files {
             let read = || Segment::read(bytes.to_vec(), Moment(10_000_000), 6.0).expect("a segment");
             let whole = read();

@@ -38,6 +38,9 @@ fn content(program: &Path) -> String {
 ///
 /// Fails if the file for that cannot be written or deleted.
 pub fn start_with_computer(is_wanted: bool) -> io::Result<()> {
+    if cfg!(test) {
+        return Ok(());
+    }
     put(&file(), is_wanted.then(|| env::current_exe().map(|program| content(&program))).transpose()?)
 }
 

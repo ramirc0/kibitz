@@ -12,7 +12,7 @@ use gpui::{Hsla, Image, ImageFormat, Rgba, SharedString};
 use player::access::WEB_CLIENT_ID;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::runtime::Runtime;
+use tokio::runtime::{Builder, Runtime};
 use twitch::badges::{Badge, SevenTvEvents, TwitchBadgeMap};
 use twitch::chat::{ChatAuth, ChatClient, ChatEvent, ReplyTarget, RoomState};
 use twitch::emotes::{self, Emote, Provider};
@@ -247,7 +247,9 @@ pub struct Chat {
 impl Chat {
     /// Connects without an account. Channels show what was written before if there is an address for that.
     pub fn open(past_from: Option<SharedString>) -> Result<(Self, UnboundedReceiver<Event>)> {
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+        // In a test, nothing runs on it, so that nobody asks Twitch.
+        let mut runtime = if cfg!(test) { Builder::new_current_thread() } else { Builder::new_multi_thread() };
+        let runtime = runtime.worker_threads(2).enable_all().build()?;
         let (client, arriving) = ChatClient::start(runtime.handle(), None);
         let (sender, receiver) = mpsc::unbounded();
         let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;

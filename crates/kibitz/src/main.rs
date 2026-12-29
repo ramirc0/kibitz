@@ -69,7 +69,7 @@ use instance::{Answer, Call, Request, Socket};
 use log_file::Log;
 use memory::Memory;
 use room::Images;
-use setup::{Setup, config_folder, log_path, state_folder};
+use setup::{Setup, cache_folder, config_folder, log_path, state_folder};
 use shell::ShellCommand;
 
 /// A Twitch client that changes channels as fast as an editor changes buffers.
@@ -219,6 +219,7 @@ async fn run(
         theme: arguments.theme.clone(),
         is_muted: arguments.mute,
         memory: Memory::open(state_folder().join("remembered.kdl")),
+        cache: cache_folder(),
         calls: sender,
     };
     let app = cx.update(|cx| {

@@ -1,0 +1,128 @@
+//! The whole app in a test, with all its files in a folder of its own.
+//!
+//! What reaches the desktop, the network or the account does nothing in a test. The channel `ferry` is live.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+use std::{env, fs, process};
+
+use futures::channel::mpsc;
+use gpui::{Context, FontFallbacks, TestAppContext, VisualTestContext, Window, WindowHandle, px, size};
+
+use super::{App, Start};
+use crate::memory::Memory;
+use crate::room::Images;
+use crate::setup::Setup;
+use crate::{keystroke, stage};
+
+/// An app in a window. Its folder goes with it.
+pub struct Trial {
+    /// The folder with its files. Recordings go to `recordings` in it.
+    pub folder: PathBuf,
+    /// The window.
+    pub cx: VisualTestContext,
+    window: WindowHandle<App>,
+}
+
+impl Trial {
+    /// Starts the app with lines for its settings, and with these channels.
+    pub fn start(settings: &str, channels: &[&str], cx: &mut TestAppContext) -> Self {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let folder = env::temp_dir().join(format!("trial-{}-{number}", process::id()));
+        let recordings = folder.join("recordings");
+        fs::create_dir_all(&recordings).expect("a folder");
+        let settings = format!("recording.folder {recordings:?}\n{settings}");
+        fs::write(folder.join("settings.kdl"), settings).expect("a file");
+        stage::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/stage")).expect("a stage");
+
+        let setup = Setup::open(&folder, FontFallbacks::from_fonts(Vec::new())).expect("a setup");
+        assert!(setup.mistakes.is_empty(), "{:?}", setup.mistakes);
+        let start = Start {
+            channels: channels.iter().map(|name| (*name).to_owned()).collect(),
+            layout: None,
+            theme: None,
+            is_muted: false,
+            memory: Memory::open(folder.join("remembered.kdl")),
+            cache: folder.join("cache"),
+            calls: mpsc::unbounded().0,
+        };
+        // The app has threads of its own, which wake its tasks.
+        cx.executor().allow_parking();
+        cx.update(gpui_component::init);
+        cx.set_global(Images::default());
+        let window = cx.open_window(size(px(1280.0), px(800.0)), |window, cx| {
+            let mut app = App::open(setup, start, cx).expect("the app can start");
+            app.attach(window, cx);
+            app
+        });
+        let app = window.root(cx).expect("a window");
+        let mut trial = Self { folder, cx: VisualTestContext::from_window(window.into(), cx), window };
+        trial.cx.update(|window, _| App::follow_the_display(app, window));
+        trial.cx.run_until_parked();
+        trial
+    }
+
+    /// Asks or changes the app.
+    pub fn app<R>(&mut self, change: impl FnOnce(&mut App, &mut Window, &mut Context<App>) -> R) -> R {
+        let result = self.window.update(&mut self.cx, change).expect("a window");
+        self.cx.run_until_parked();
+        result
+    }
+
+    /// Presses keys one after the other, such as `g R` or `Ctrl-d`.
+    pub fn press(&mut self, keys: &str) {
+        for key in keys.split(' ') {
+            self.cx.dispatch_keystroke(self.window.into(), keystroke(key));
+            self.cx.run_until_parked();
+        }
+    }
+
+    /// Lets the tasks of the app wait for this long, and then refreshes the display.
+    pub fn pass(&mut self, time: Duration) {
+        self.cx.executor().advance_clock(time);
+        self.cx.update(|window, cx| window.simulate_next_frame(cx));
+        self.cx.run_until_parked();
+    }
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        // A segment that arrives in between keeps the folder from going at once.
+        let _ = fs::remove_dir_all(&self.folder).or_else(|_| fs::remove_dir_all(&self.folder));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys::Command;
+
+    #[gpui::test]
+    fn everything_can_be_drawn(cx: &mut TestAppContext) {
+        for channels in [&[][..], &["ferry", "offline"]] {
+            let mut trial = Trial::start("", channels, cx);
+            for command in [
+                Command::Help,
+                Command::Settings,
+                Command::Mentions,
+                Command::Recordings,
+                Command::SignIn,
+                Command::ByName,
+                Command::PickChannel,
+                Command::Search,
+                Command::Labels,
+                Command::Chatter,
+                Command::Stats,
+                Command::SecondPicture,
+                Command::ChannelList,
+                Command::Chat,
+            ] {
+                trial.app(|app, window, cx| app.do_now(command, window, cx));
+                trial.pass(Duration::from_millis(50));
+                trial.press("Escape");
+            }
+        }
+    }
+}

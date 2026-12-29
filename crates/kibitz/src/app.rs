@@ -20,10 +20,13 @@ mod recording;
 mod shell;
 mod sign_in;
 mod status_line;
+#[cfg(test)]
+mod trial;
 mod writing;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -59,7 +62,7 @@ use crate::settings::{
     self, ALWAYS, AUTOSTART, DELAY, FLOOR, KEEP_RUNNING, LAYOUT, LIMIT, LOW_LATENCY, NIGHT_THEME, NONE, PALETTE,
     QUALITY, REMEMBER_TABS, REWIND, SHARED_LIMIT, SHARPEN_AFTER, Setting, THEME, VOLUME, WARM, WHEN_FULL,
 };
-use crate::setup::{Setup, cache_folder};
+use crate::setup::Setup;
 use crate::sound::Sound;
 use crate::source::Quality;
 use crate::theme::Theme;
@@ -99,6 +102,8 @@ pub struct Start {
     pub is_muted: bool,
     /// What it remembers from last time.
     pub memory: Memory,
+    /// The folder for files that can be deleted at any time.
+    pub cache: PathBuf,
     /// Takes what the viewer clicks on the desktop.
     pub calls: UnboundedSender<Call>,
 }
@@ -349,7 +354,7 @@ impl App {
         let (chat, events) = Chat::open(setup.settings.past_from())?;
         Self::follow_chat(events, cx);
         let rules = rules(&setup.settings);
-        let past = PastFolder::open(&cache_folder(), rules.floor, setup.settings.amount(&REWIND) * 60.0)?;
+        let past = PastFolder::open(&start.cache, rules.floor, setup.settings.amount(&REWIND) * 60.0)?;
         let past = Arc::new(past);
         let volume = setup.settings.amount(&VOLUME) as f32 / 100.0;
         let sound = Sound::open(if start.is_muted { 0.0 } else { volume });

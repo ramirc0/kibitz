@@ -20,6 +20,9 @@ impl Awake {
 
     /// Runs the tool of the system. macOS wants `flags`, and Linux wants to know `what` must not happen.
     fn ask(flags: &[&str], what: &str, why: &str) -> Option<Self> {
+        if cfg!(test) {
+            return None;
+        }
         let mut command = if cfg!(target_os = "macos") {
             let mut command = Command::new("caffeinate");
             command.args(flags).args(["-w", &std::process::id().to_string()]);

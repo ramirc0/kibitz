@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ffmpeg_next::format::sample;
 use ffmpeg_next::software::resampling;
@@ -180,6 +180,7 @@ pub struct Sound {
 impl Sound {
     /// Opens the speakers.
     pub fn open(volume: f32) -> Result<Self> {
+        ensure!(!cfg!(test), "a test is silent");
         let device = cpal::default_host().default_output_device().context("no speakers")?;
         let config = cpal::StreamConfig { channels: 2, ..device.default_output_config()?.config() };
         let rate = config.sample_rate.0;

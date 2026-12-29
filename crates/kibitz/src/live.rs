@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn a_segment_from_the_archive_goes_on_where_the_stream_broke_off() {
-        let bytes = include_bytes!("../tests/files/three-keyframes.ts");
+        let bytes = include_bytes!("../tests/files/stage/ferry/three-keyframes.ts");
         let second = |second: i64| Moment(second * 1_000_000);
         let read = |start| Segment::read(bytes.to_vec(), second(start), 6.0).expect("a segment");
         let placed = |start, shift| {
