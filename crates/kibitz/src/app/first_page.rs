@@ -1,6 +1,8 @@
 //! What shows while no channel is open: a line for a name, signing in, and the choice of keys.
 
-use gpui::{Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, relative};
+use gpui::{
+    Context, Div, InteractiveElement, ParentElement, Stateful, StatefulInteractiveElement, Styled, div, relative,
+};
 
 use super::elements::{face, field, heading, key, name, switch, typed_text, viewers};
 use super::{App, Mode};
@@ -88,22 +90,20 @@ impl App {
                 .px(theme.scaled(14.0))
                 .py(theme.scaled(6.0))
                 .rounded(theme.radius);
-            let entry = entry.bg(theme.key).child(icon(sign, theme.scaled(16.0))).child(text);
-            self.button(id, entry, does, cx).hover(|entry| entry.bg(theme.edge))
+            self.button(id, entry.child(icon(sign, theme.scaled(16.0))).child(text), does, cx)
         };
-        let is_signed_in = self.account.is_some();
-        let sign_in = (!is_signed_in).then(|| {
-            entry("first-sign-in", Icon::SignIn, "Sign in", Command::SignIn, cx)
-                .bg(theme.current)
-                .text_color(theme.on_current)
+        let quiet = |entry: Stateful<Div>| entry.bg(theme.key).hover(|entry| entry.bg(theme.edge));
+        let sign_in = self.account.is_none().then(|| {
+            let sign_in = entry("first-sign-in", Icon::SignIn, "Sign in", Command::SignIn, cx);
+            sign_in.bg(theme.current).text_color(theme.on_current).hover(|entry| entry.opacity(0.85))
         });
         let entries = div()
             .flex()
             .gap(theme.scaled(8.0))
             .mt(theme.scaled(10.0))
-            .children(sign_in.map(|sign_in| sign_in.hover(|entry| entry.opacity(0.85))))
-            .child(entry("first-settings", Icon::Settings, "Settings", Command::Settings, cx))
-            .child(entry("first-recordings", Icon::Recordings, "Recordings", Command::Recordings, cx));
+            .children(sign_in)
+            .child(quiet(entry("first-settings", Icon::Settings, "Settings", Command::Settings, cx)))
+            .child(quiet(entry("first-recordings", Icon::Recordings, "Recordings", Command::Recordings, cx)));
         let page = div()
             .w(theme.scaled(640.0))
             .max_w(relative(0.94))
