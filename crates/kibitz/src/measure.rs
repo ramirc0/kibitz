@@ -1,4 +1,4 @@
-//! Measurements for the questions that the prototype answers.
+//! How punctual the pictures of a run were, and how fast it changed channels.
 
 use std::time::Instant;
 
