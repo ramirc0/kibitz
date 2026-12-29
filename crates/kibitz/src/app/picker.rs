@@ -1,8 +1,10 @@
 //! Boxes with a list: channels to go to, commands, the keys that can follow, and all keys.
 
+use std::ops::Range;
+
 use gpui::{
-    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Size, Stateful,
-    StatefulInteractiveElement, Styled, black, div, px, relative,
+    Context, Div, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    Size, Stateful, StatefulInteractiveElement, Styled, StyledText, black, div, px, relative,
 };
 
 use super::App;
@@ -87,6 +89,12 @@ impl App {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let typed = self.input().read(cx).value().trim().to_lowercase();
+        let with_typed = |name: SharedString| {
+            let style = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..theme.alert.into() };
+            let letters = typed_letters(&name, &typed);
+            StyledText::new(name).with_highlights(letters.into_iter().map(|place| (place, style)))
+        };
         let index = self.tabs.iter().position(|tab| tab.name == *channel);
         let login = index.map_or(channel, |index| self.tabs[index].channel_name());
         let info = self.info_of(channel);
@@ -96,10 +104,10 @@ impl App {
             Some(_) => "Offline".into(),
             None => SharedString::default(),
         };
-        let title: SharedString = match (info, index) {
-            (Some(info), _) => info.name.clone(),
-            (None, Some(index)) => self.tabs[index].title(),
-            (None, None) => format!("Open twitch.tv/{channel}").into(),
+        let title = match (info, index) {
+            (Some(info), _) => with_typed(info.name.clone()),
+            (None, Some(index)) => with_typed(self.tabs[index].title()),
+            (None, None) => StyledText::new(format!("Open twitch.tv/{channel}")),
         };
         let viewers = info.filter(|_| is_live).map(|info| viewers(info.viewers, theme));
         let sign = if info.is_none() && index.is_none() {
@@ -115,9 +123,9 @@ impl App {
         } else {
             face(self.info_of(login), login, theme.scaled(24.0), theme, cx).into_any_element()
         };
-        let number = index.map(|index| {
-            div().flex_none().min_w(theme.scaled(10.0)).text_color(theme.faint).child((index + 1).to_string())
-        });
+        let digits = self.tabs.len().to_string().len();
+        let number = div().flex_none().w(theme.scaled(2.0 + 8.0 * digits as f32)).text_color(theme.faint);
+        let number = number.children(index.map(|index| (index + 1).to_string()));
         let chosen = channel.clone();
         let row = div()
             .id(("picker", place))
@@ -129,7 +137,7 @@ impl App {
             .cursor_pointer()
             .hover(|row| row.bg(theme.picked))
             .child(sign)
-            .children(number)
+            .child(number)
             .child(name(title, theme).flex_none())
             .children(index.map(|index| self.marks(index, theme)).unwrap_or_default())
             .child(div().flex_1().min_w_0().truncate().text_right().text_color(theme.dim).child(what))
@@ -325,5 +333,36 @@ impl App {
         let close = cx.listener(|app, _: &gpui::MouseDownEvent, _, cx| app.close_page(cx));
         let help = help.on_mouse_down_out(close);
         over_window().flex().items_center().justify_center().child(help)
+    }
+}
+
+/// The places in a name where the typed letters are, either all together or one after the other.
+fn typed_letters(name: &str, typed: &str) -> Vec<Range<usize>> {
+    let name = name.to_ascii_lowercase();
+    if typed.is_empty() {
+        return Vec::new();
+    }
+    if name.contains(typed) {
+        return name.match_indices(typed).map(|(start, typed)| start..start + typed.len()).collect();
+    }
+    let mut letters = name.char_indices();
+    let places = typed.chars().filter_map(|typed| letters.find(|(_, letter)| *letter == typed));
+    places.map(|(start, letter)| start..start + letter.len_utf8()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_letters_stand_out_in_a_name() {
+        let letters = |name: &str, typed: &str| -> Vec<String> {
+            typed_letters(name, typed).into_iter().map(|place| name[place].to_owned()).collect()
+        };
+        assert_eq!(letters("BobRoss", "ross"), ["Ross"]);
+        assert_eq!(letters("sasatikk", "s"), ["s", "s"]);
+        assert_eq!(letters("MarineMammalRescue", "mmr"), ["M", "M", "R"]);
+        assert!(letters("sasatikk", "").is_empty());
+        assert!(letters("葛葉", "kuzuha").is_empty());
     }
 }

@@ -262,8 +262,8 @@ pub fn recording_dot(state: State, theme: &Theme) -> Div {
 }
 
 /// A name in its font.
-pub fn name(text: impl Into<SharedString>, theme: &Theme) -> Div {
-    div().font(theme.name_font.clone()).text_size(theme.size + theme.name_growth).child(text.into())
+pub fn name(text: impl IntoElement, theme: &Theme) -> Div {
+    div().font(theme.name_font.clone()).text_size(theme.size + theme.name_growth).child(text)
 }
 
 /// The picture of a channel, or its first letter while there is none.
