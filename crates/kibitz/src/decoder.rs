@@ -1,4 +1,4 @@
-//! Decoding on the graphics chip, or on the CPU where that is faster.
+//! Decoding on the graphics chip, or on the CPU where that is faster or the only way.
 
 use std::ptr::{null, null_mut};
 use std::slice;
@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail};
 use ffmpeg_next::error::ENOSYS;
-use ffmpeg_next::{Error, Packet, codec, ffi, format, frame};
+use ffmpeg_next::{Error, Packet, codec, color, ffi, format, frame};
 
 #[cfg(target_os = "linux")]
 const KIND: ffi::AVHWDeviceType = ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI;
@@ -33,7 +33,7 @@ static DEVICE: LazyLock<Device> = LazyLock::new(|| {
     // SAFETY: a null name opens the first device. On failure the pointer stays null.
     let result = unsafe { ffi::av_hwdevice_ctx_create(&mut device, KIND, null(), null_mut(), 0) };
     if result < 0 {
-        log::error!("the graphics chip cannot decode: {}", Error::from(result));
+        log::warn!("no chip decodes, so the CPU does: {}", Error::from(result));
     }
     Device(device)
 });
@@ -63,9 +63,10 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    /// Opens a decoder for a stream with these parameters.
+    /// Opens a decoder for a stream with these parameters. It runs on the CPU if no chip can decode.
     pub fn new(parameters: &codec::Parameters) -> Result<Self> {
-        if suits_the_cpu(parameters) { Self::on_the_cpu(parameters) } else { Self::on_the_chip(parameters) }
+        let on_the_cpu = DEVICE.0.is_null() || suits_the_cpu(parameters);
+        if on_the_cpu { Self::on_the_cpu(parameters) } else { Self::on_the_chip(parameters) }
     }
 
     /// Opens a decoder that runs on the graphics chip, for a stream with these parameters.
@@ -128,16 +129,22 @@ impl Decoder {
     pub fn next_frame(&mut self) -> Result<Option<frame::Video>> {
         let mut decoded = frame::Video::empty();
         match self.decoder.receive_frame(&mut decoded) {
-            Ok(()) => Ok(Some(decoded)),
+            Ok(()) => {
+                // Twitch's channels use BT.709, and some do not say so.
+                if decoded.color_space() == color::Space::Unspecified {
+                    decoded.set_color_space(color::Space::BT709);
+                }
+                Ok(Some(decoded))
+            }
             Err(Error::Other { errno: ffi::EAGAIN } | Error::Eof) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
 
-    /// Moves a frame to the graphics chip, unless it is there already.
+    /// Moves a frame to the graphics chip, unless it is there already or no chip can take it.
     pub fn move_to_the_chip(&mut self, decoded: frame::Video) -> Result<frame::Video> {
-        // SAFETY: the frame is valid.
-        if unsafe { (*decoded.as_ptr()).format } == FORMAT as i32 {
+        let can_move = matches!(decoded.format(), format::Pixel::YUV420P | format::Pixel::YUVJ420P);
+        if DEVICE.0.is_null() || !can_move {
             return Ok(decoded);
         }
         let size = (decoded.width(), decoded.height());
@@ -145,7 +152,7 @@ impl Decoder {
             self.memory = Some(Memory::new(size)?);
         }
         let memory = self.memory.as_ref().context("no memory on the graphics chip")?;
-        let source = interleaved(&decoded)?;
+        let source = interleaved(&decoded);
         let mut moved = frame::Video::empty();
         // SAFETY: all frames are valid, and the context of the memory is ready.
         unsafe {
@@ -188,10 +195,7 @@ struct Memory {
 
 impl Memory {
     fn new(size: (u32, u32)) -> Result<Self> {
-        if DEVICE.0.is_null() {
-            bail!("no graphics chip");
-        }
-        // SAFETY: the device is valid. A new context may be filled in until it is ready.
+        // SAFETY: there is a device, or no frame would move. A new context may be filled in until it is ready.
         unsafe {
             let memory = Self { size, frames: ffi::av_hwframe_ctx_alloc(DEVICE.0) };
             if memory.frames.is_null() {
@@ -215,10 +219,7 @@ impl Drop for Memory {
 }
 
 /// Puts the two planes of color into one, as graphics chips want them.
-fn interleaved(decoded: &frame::Video) -> Result<frame::Video> {
-    if !matches!(decoded.format(), format::Pixel::YUV420P | format::Pixel::YUVJ420P) {
-        bail!("pictures in {:?} are not supported", decoded.format());
-    }
+fn interleaved(decoded: &frame::Video) -> frame::Video {
     let (width, height) = (decoded.width() as usize, decoded.height() as usize);
     let mut picture = frame::Video::new(format::Pixel::NV12, decoded.width(), decoded.height());
     let stride = picture.stride(0);
@@ -236,7 +237,7 @@ fn interleaved(decoded: &frame::Video) -> Result<frame::Video> {
             pair.copy_from_slice(&[*blue, *red]);
         }
     }
-    Ok(picture)
+    picture
 }
 
 /// Chooses the format that leaves pictures on the graphics chip. A chip that cannot decode them is not on offer, and the

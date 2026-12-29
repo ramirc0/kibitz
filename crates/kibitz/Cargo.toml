@@ -21,6 +21,7 @@ gpui = "0.3.0"
 gpui-component = "1.1.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "runtime_shaders"] }
 futures = "0.3"
+image = { version = "0.25", default-features = false, features = ["bmp"] }
 kdl = "6.7"
 keyring = "4.2"
 log = "0.4"

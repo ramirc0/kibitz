@@ -1,15 +1,17 @@
-//! Decoded pictures in the memory of the graphics chip, and how GPUI draws them.
+//! Decoded pictures, and how GPUI draws them.
 
 use std::sync::Arc;
 
-use anyhow::Result;
-use ffmpeg_next::frame;
+use anyhow::{Context, Result, bail};
+use ffmpeg_next::format::Pixel;
+use ffmpeg_next::{Error, ffi, frame};
 use gpui::{Bounds, Pixels, Window, point, size};
+use image::RgbaImage;
 
 use crate::moment::Moment;
 use crate::segment::Facts;
 
-/// A decoded picture that never leaves the memory of the graphics chip.
+/// A decoded picture. It never leaves the memory of the graphics chip, if it is there.
 #[derive(Clone)]
 pub struct Picture {
     /// The moment it belongs to.
@@ -36,8 +38,36 @@ impl Picture {
             bounds.origin.x + (bounds.size.width - width) / 2.0,
             bounds.origin.y + (bounds.size.height - height) / 2.0,
         );
-        window.paint_surface(Bounds::new(origin, size(width, height)), surface::for_gpui(self.surface));
+        self.surface.paint(Bounds::new(origin, size(width, height)), window);
     }
+}
+
+/// A frame from the memory of the CPU as an image of this size, with four bytes for each pixel in the order of `format`.
+///
+/// # Errors
+///
+/// Fails if FFmpeg cannot convert the frame.
+pub fn image_of(decoded: &frame::Video, (width, height): (u32, u32), format: Pixel) -> Result<RgbaImage> {
+    let mut converted = frame::Video::empty();
+    converted.set_format(format);
+    converted.set_width(width);
+    converted.set_height(height);
+    // SAFETY: both frames are valid, and nobody else has the context.
+    let result = unsafe {
+        let mut context = ffi::sws_alloc_context();
+        if context.is_null() {
+            bail!("no memory for an image");
+        }
+        let result = ffi::sws_scale_frame(context, converted.as_mut_ptr(), decoded.as_ptr());
+        ffi::sws_free_context(&mut context);
+        result
+    };
+    if result < 0 {
+        return Err(Error::from(result).into());
+    }
+    let rows = converted.data(0).chunks(converted.stride(0)).take(height as usize);
+    let pixels: Vec<&[u8]> = rows.map(|row| &row[..width as usize * 4]).collect();
+    RgbaImage::from_raw(width, height, pixels.concat()).context("no whole image")
 }
 
 #[cfg(target_os = "linux")]
@@ -46,21 +76,48 @@ mod surface {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use anyhow::Result;
-    use ffmpeg_next::{Error, color, ffi, format, frame};
-    use gpui::{DmabufNv12, DmabufNv12Plane};
+    use ffmpeg_next::format::Pixel;
+    use ffmpeg_next::{Error, color, ffi, frame};
+    use gpui::{Bounds, Corners, DmabufNv12, DmabufNv12Plane, Pixels, RenderImage, Window};
+    use image::Frame;
 
-    pub type Surface = DmabufNv12;
+    use super::image_of;
 
-    pub fn for_gpui(surface: Surface) -> DmabufNv12 {
-        surface
+    #[derive(Clone)]
+    pub enum Surface {
+        OnTheChip(DmabufNv12),
+        /// Without a chip that decodes or takes pictures.
+        Image(Arc<RenderImage>),
+    }
+
+    impl Surface {
+        pub fn paint(self, bounds: Bounds<Pixels>, window: &mut Window) {
+            match self {
+                Self::OnTheChip(memory) => window.paint_surface(bounds, memory),
+                Self::Image(image) => {
+                    if let Err(error) = window.paint_image(bounds, bounds, Corners::default(), image, 0, false) {
+                        log::error!("cannot draw a picture: {error:#}");
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn from_frame(decoded: frame::Video) -> Result<Surface> {
+        if decoded.format() == Pixel::VAAPI {
+            return shared(&decoded).map(Surface::OnTheChip);
+        }
+        let image = image_of(&decoded, (decoded.width(), decoded.height()), Pixel::BGRA)?;
+        Ok(Surface::Image(Arc::new(RenderImage::new([Frame::new(image)]))))
     }
 
     /// GPUI keeps memory that it imported under an ID, so each export gets a new one.
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
-    pub fn from_frame(decoded: frame::Video) -> Result<Surface> {
+    /// The memory of a frame on the graphics chip.
+    fn shared(decoded: &frame::Video) -> Result<DmabufNv12> {
         let mut mapped = frame::Video::empty();
-        mapped.set_format(format::Pixel::DRM_PRIME);
+        mapped.set_format(Pixel::DRM_PRIME);
         // SAFETY: both frames are valid. Read access makes FFmpeg wait until the picture is finished.
         let result =
             unsafe { ffi::av_hwframe_map(mapped.as_mut_ptr(), decoded.as_ptr(), ffi::AV_HWFRAME_MAP_READ as i32) };
@@ -89,7 +146,6 @@ mod surface {
             size,
             visible: (0, 0, decoded.width(), decoded.height()),
             planes,
-            // Twitch's channels use BT.709, and some do not say so.
             bt709: !matches!(decoded.color_space(), color::Space::BT470BG | color::Space::SMPTE170M),
             owner: Arc::new(mapped),
         })
@@ -103,6 +159,7 @@ mod surface {
 
     use anyhow::{Context, Result, bail};
     use ffmpeg_next::{color, frame};
+    use gpui::{Bounds, Pixels, Window};
     use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
     use objc2_core_video::{
         CVAttachmentMode, CVPixelBuffer, CVPixelBufferPool, kCVImageBufferColorPrimaries_ITU_R_709_2,
@@ -118,14 +175,16 @@ mod surface {
 
     /// A pixel buffer that is finished.
     #[derive(Clone)]
-    pub struct Surface(CFRetained<CVPixelBuffer>);
+    pub struct Surface(pub CFRetained<CVPixelBuffer>);
 
     // SAFETY: Core Foundation counts references atomically, and nobody writes to a finished buffer.
     unsafe impl Send for Surface {}
     unsafe impl Sync for Surface {}
 
-    pub fn for_gpui(surface: Surface) -> CFRetained<CVPixelBuffer> {
-        surface.0
+    impl Surface {
+        pub fn paint(self, bounds: Bounds<Pixels>, window: &mut Window) {
+            window.paint_surface(bounds, self.0);
+        }
     }
 
     thread_local! {
@@ -139,7 +198,6 @@ mod surface {
         let buffer = NonNull::new(buffer.cast::<CVPixelBuffer>()).context("no pixel buffer")?;
         // SAFETY: the pointer is valid while `decoded` lives.
         let buffer = unsafe { buffer.as_ref() };
-        // Twitch's channels use BT.709, and some do not say so.
         // SAFETY: the names of the matrices are constants, and the attachment has the type that its key asks for.
         unsafe {
             let matrix = match decoded.color_space() {
@@ -240,6 +298,30 @@ mod surface {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::decoder::Decoder;
+    use crate::segment::Segment;
+
+    #[test]
+    fn a_computer_without_a_video_chip_shows_pictures() {
+        let bytes = include_bytes!("../tests/files/red.ts").to_vec();
+        let segment = Segment::read(bytes, Moment(0), 6.0).expect("a segment");
+        let (video, facts) = (&segment.video, Arc::new(segment.facts()));
+        let mut decoder = Decoder::on_the_cpu(&video.parameters).expect("a decoder");
+        let decoded = video.packets.iter().find_map(|packet| {
+            decoder.feed(packet).expect("a packet");
+            decoder.next_frame().expect("a frame")
+        });
+        let picture = Picture::new(decoded.expect("a frame"), Moment(0), facts).expect("a picture");
+        let surface::Surface::Image(image) = picture.surface else { panic!("a frame on the chip") };
+        // The clip shows #c02020.
+        let pixel = &image.as_bytes(0).expect("an image")[..4];
+        assert!(pixel.iter().zip([32, 32, 192, 255]).all(|(is, should)| is.abs_diff(should) <= 3), "{pixel:?}");
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use objc2_core_video::{
@@ -279,7 +361,7 @@ mod tests {
                 while let Some(decoded) = decoder.next_frame().expect("a frame") {
                     let moved = decoder.move_to_the_chip(decoded).expect("a frame on the chip");
                     let picture = Picture::new(moved, Moment(0), facts.clone()).expect("a picture");
-                    let buffer = surface::for_gpui(picture.surface);
+                    let buffer = picture.surface.0;
                     let format = CVPixelBufferGetPixelFormatType(&buffer);
                     assert_eq!(format, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
                     let pixel = first_pixel(&buffer);
