@@ -125,10 +125,10 @@ impl Setup {
         let fallbacks = &self.fallbacks;
         reread(&self.folder.join("layouts"), &mut self.layouts, Layout::read, &mut mistakes);
         reread(&self.folder.join("themes"), &mut self.themes, |text| Theme::read(text, fallbacks), &mut mistakes);
-        reread_one(&self.folder, "fullscreen.kdl", &mut self.fullscreen, Layout::read, &mut mistakes);
-        reread_one(&self.folder, KEYS, &mut self.own_keys, Keys::read, &mut mistakes);
-        reread_one(&self.folder, SETTINGS, &mut self.settings, Settings::read, &mut mistakes);
-        reread_one(&self.folder, FILTERS, &mut self.filters, Filters::read, &mut mistakes);
+        reread_one(&self.folder, "fullscreen.kdl", FULLSCREEN, &mut self.fullscreen, Layout::read, &mut mistakes);
+        reread_one(&self.folder, KEYS, "", &mut self.own_keys, Keys::read, &mut mistakes);
+        reread_one(&self.folder, SETTINGS, "", &mut self.settings, Settings::read, &mut mistakes);
+        reread_one(&self.folder, FILTERS, USUAL, &mut self.filters, Filters::read, &mut mistakes);
         self.mistakes = mistakes;
         self.follow_settings();
     }
@@ -242,18 +242,22 @@ impl Setup {
     }
 }
 
-/// Reads a single file, if there is one. With a mistake in it, `value` stays as it is.
+/// Reads a single file. Without one, `usual` counts. With a mistake in it, `value` stays as it is.
 fn reread_one<T>(
     folder: &Path,
     name: &str,
+    usual: &str,
     value: &mut T,
     read: impl Fn(&str) -> Result<T, Mistake>,
     mistakes: &mut Vec<SharedString>,
 ) {
-    match fs::read_to_string(folder.join(name)).map(|text| read(&text)) {
+    let text = match fs::read_to_string(folder.join(name)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(usual.to_owned()),
+        text => text,
+    };
+    match text.map(|text| read(&text)) {
         Ok(Ok(one)) => *value = one,
         Ok(Err(mistake)) => mistakes.push(format!("{name}, {mistake}").into()),
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => mistakes.push(format!("{name}: {error}").into()),
     }
 }
@@ -310,6 +314,25 @@ mod tests {
         setup.reload();
         assert_eq!(setup.layouts, before);
         assert_eq!(setup.mistakes, ["rail.kdl, line 2: there is no pane tabz"]);
+        fs::remove_dir_all(folder).expect("cleaned up");
+    }
+
+    #[test]
+    fn a_deleted_file_changes_nothing_any_more() {
+        let folder = std::env::temp_dir().join(format!("deleted-{}", std::process::id()));
+        let mut setup = setup_in(&folder);
+        let usual = setup.clone();
+        settings::replace(&folder.join(KEYS), "k nothing").expect("a file");
+        settings::replace(&folder.join(SETTINGS), "video.delay 9").expect("a file");
+        settings::replace(&folder.join("fullscreen.kdl"), "panes {\n  tabs\n}").expect("a file");
+        setup.reload();
+        assert_eq!(setup.keys.key_for(&crate::keys::Command::MessageUp), None);
+        for file in [KEYS, SETTINGS, "fullscreen.kdl"] {
+            fs::remove_file(folder.join(file)).expect("a file");
+        }
+        setup.reload();
+        assert_eq!(setup.keys.key_for(&crate::keys::Command::MessageUp).as_deref(), Some("k"));
+        assert_eq!((setup.settings, setup.fullscreen), (usual.settings, usual.fullscreen));
         fs::remove_dir_all(folder).expect("cleaned up");
     }
 
