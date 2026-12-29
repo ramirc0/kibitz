@@ -384,6 +384,17 @@ impl Shelf {
         (before, after.into_iter().chain(pieces.get(there).map(|piece| piece.key)).min())
     }
 
+    /// Whether the segments in memory before and after `moment` follow each other by the clock of the stream itself.
+    pub fn goes_on_after(&self, moment: Moment) -> bool {
+        let segments = self.segments();
+        let next = segments.partition_point(|segment| segment.end() <= moment);
+        next > 0
+            && segments.get(next).is_some_and(|after| {
+                let before = &segments[next - 1];
+                ((after.start - after.origin) - (before.end() - before.origin)).abs() < NOTICEABLE
+            })
+    }
+
     /// The end of the newest segment in memory.
     pub fn newest(&self) -> Option<Moment> {
         self.segments().back().map(|segment| segment.end())

@@ -351,7 +351,9 @@ impl Screen {
         let moment = self.moment();
         if self.wants_live && self.is_live() {
             // The dates jump after most ad breaks. What follows may be decoded already, so only the clock moves.
-            if let Some((_, next)) = self.gap_at(moment).filter(|(_, next)| Some(*next) <= self.live()) {
+            if let Some((_, next)) = self.gap_at(moment)
+                && (Some(next) <= self.live() || self.playback.shelf.goes_on_after(moment))
+            {
                 self.clock.shift(next - moment);
             }
             return;
@@ -686,6 +688,20 @@ mod tests {
         let longest = trial.watch(Duration::from_millis(1_500));
         assert!(longest < 0.6, "the picture stood still for {longest:.2} s");
         assert!(trial.screen.is_live() && trial.screen.wants_live);
+    }
+
+    #[test]
+    fn dates_that_jump_do_not_stop_a_picture_without_missing_video() {
+        let mut trial = Trial::start(0..20, 0..20, 19.6);
+        for shelf in [&trial.warm, &trial.full] {
+            // By the clock of the stream itself, it follows right after the last one.
+            for segment in video(22..23) {
+                shelf.put(Segment { origin: segment.origin + -2.0, ..segment });
+            }
+        }
+        assert!(trial.screen.live() < Some(Moment(22_000_000)), "it is not as far behind as it should be");
+        let longest = trial.watch(Duration::from_millis(1_500));
+        assert!(longest < 0.6, "the picture stood still for {longest:.2} s");
     }
 
     #[test]
