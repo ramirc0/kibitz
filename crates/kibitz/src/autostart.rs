@@ -14,8 +14,9 @@ fn file() -> PathBuf {
 }
 
 fn content(program: &Path) -> String {
-    let program = program.display();
+    let program = program.display().to_string();
     if cfg!(target_os = "macos") {
+        let program = program.replace('&', "&amp;").replace('<', "&lt;");
         return format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
