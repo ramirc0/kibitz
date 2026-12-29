@@ -1,6 +1,6 @@
 //! The folder with all recordings, and the rule that decides who gets room in it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -453,13 +453,14 @@ impl Library {
     /// ```
     pub fn pieces<K: From<i64>>(&self, recording: &Path) -> io::Result<Vec<Piece<K>>> {
         let index = if_there(fs::read(recording.join(INDEX)))?.unwrap_or_default();
-        let parts: BTreeSet<PathBuf> = parts_of(recording)?.into_iter().collect();
+        let named = |part: PathBuf| Some((part.file_name()?.to_str()?.to_owned(), part));
+        let parts: HashMap<String, PathBuf> = parts_of(recording)?.into_iter().filter_map(named).collect();
         let read = |line: &str| {
             let mut fields = line.split('\t');
             let (key, seconds) = (fields.next()?.parse::<i64>().ok()?, fields.next()?.parse().ok()?);
-            let path = recording.join(fields.next()?);
+            let path = parts.get(fields.next()?)?.clone();
             let (offset, size) = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
-            parts.contains(&path).then(|| Piece { key: K::from(key), seconds, offset, size, path })
+            Some(Piece { key: K::from(key), seconds, offset, size, path })
         };
         // After a power cut, a line can hold anything.
         Ok(String::from_utf8_lossy(&index).lines().filter_map(read).collect())
