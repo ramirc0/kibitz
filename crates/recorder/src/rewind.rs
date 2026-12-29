@@ -6,7 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::disk;
+use crate::disk::{self, if_there};
 
 /// How long a look at the disk counts. What is written in between is subtracted.
 const LOOK_INTERVAL: Duration = Duration::from_secs(10);
@@ -53,8 +53,8 @@ pub struct Rewind<K> {
     kept: f64,
     pieces: VecDeque<Piece<K>>,
     written: u64,
-    /// When the disk was looked at, and the bytes above the floor that are left since then.
-    room: Option<(Instant, u64)>,
+    /// When the disk was looked at, and the bytes above the floor that are left since then. Below it, some are missing.
+    room: Option<(Instant, i128)>,
 }
 
 impl<K> Rewind<K> {
@@ -100,7 +100,7 @@ impl<K> Rewind<K> {
         {
             length -= dropped.seconds;
         }
-        while self.room()? < size {
+        while self.room()? < i128::from(size) {
             if self.drop_oldest()?.is_none() {
                 return Ok(false);
             }
@@ -108,12 +108,12 @@ impl<K> Rewind<K> {
         let path = self.folder.join(format!("{:08}", self.written));
         self.written += 1;
         if let Err(error) = fs::write(&path, piece) {
-            fs::remove_file(&path)?;
+            if_there(fs::remove_file(&path))?;
             let is_full = matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded);
             return if is_full { Ok(false) } else { Err(error) };
         }
         if let Some((_, room)) = &mut self.room {
-            *room = room.saturating_sub(size);
+            *room -= i128::from(size);
         }
         self.pieces.push_back(Piece { key, seconds, offset: 0, size, path });
         Ok(true)
@@ -130,19 +130,19 @@ impl<K> Rewind<K> {
 
     fn drop_oldest(&mut self) -> io::Result<Option<Piece<K>>> {
         let Some(oldest) = self.pieces.pop_front() else { return Ok(None) };
-        fs::remove_file(&oldest.path)?;
+        if_there(fs::remove_file(&oldest.path))?;
         if let Some((_, room)) = &mut self.room {
-            *room += oldest.size;
+            *room += i128::from(oldest.size);
         }
         Ok(Some(oldest))
     }
 
-    /// Bytes that can be written before the disk reaches its floor.
-    fn room(&mut self) -> io::Result<u64> {
+    /// Bytes that can be written before the disk reaches its floor, or that are missing below it.
+    fn room(&mut self) -> io::Result<i128> {
         match self.room {
             Some((looked, room)) if looked.elapsed() < LOOK_INTERVAL => Ok(room),
             _ => {
-                let room = disk::free_space_lately(&self.folder)?.saturating_sub(self.floor);
+                let room = i128::from(disk::free_space_lately(&self.folder)?) - i128::from(self.floor);
                 self.room = Some((Instant::now(), room));
                 Ok(room)
             }
@@ -173,6 +173,32 @@ mod tests {
         assert_eq!(fs::read_dir(&folder).expect("a folder").count(), 0);
         drop(rewind);
         assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_disk_that_somebody_fills_gets_its_room_back() {
+        let folder = folder("filled");
+        let mut rewind = Rewind::open(&folder, 0, 60.0).expect("a folder");
+        for start in 0..4 {
+            assert!(rewind.put(start, &[0; 1000], 2.0).expect("a disk"));
+        }
+        (rewind.floor, rewind.room) = (u64::MAX, None);
+        assert!(!rewind.put(4, &[0; 1000], 2.0).expect("a disk"));
+        assert_eq!(fs::read_dir(&folder).expect("a folder").count(), 0);
+    }
+
+    #[test]
+    fn it_goes_on_when_somebody_deletes_its_files() {
+        let folder = folder("deleted");
+        let mut rewind = Rewind::open(&folder, 0, 4.0).expect("a folder");
+        for start in 0..2 {
+            assert!(rewind.put(start, &[0; 1000], 2.0).expect("a disk"));
+        }
+        for file in fs::read_dir(&folder).expect("a folder") {
+            fs::remove_file(file.expect("a file").path()).expect("deleted");
+        }
+        assert!(rewind.put(2, &[0; 1000], 2.0).expect("a disk"));
+        assert_eq!(rewind.pieces().next_back().expect("a piece").key, 2);
     }
 
     #[test]
