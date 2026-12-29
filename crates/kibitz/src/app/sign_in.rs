@@ -3,15 +3,16 @@
 use std::time::Instant;
 
 use gpui::{
-    Context, Div, FontWeight, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, relative,
+    ClipboardItem, Context, Div, FontWeight, InteractiveElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, relative,
 };
 use twitch::chat::ChatAuth;
 use twitch::helix::Token;
 
-use super::elements::{heading, over_window, raised};
+use super::elements::{action, heading, over_window, raised};
 use super::{App, Page};
 use crate::account::Code;
+use crate::icons::Icon;
 use crate::info::duration;
 use crate::settings::CLIENT;
 use crate::theme::Theme;
@@ -23,7 +24,12 @@ pub enum SignIn {
     /// The code is on its way.
     Asking,
     /// Twitch waits for the viewer.
-    Waiting(Code),
+    Waiting {
+        /// What the viewer types there.
+        code: Code,
+        /// Whether the clipboard has it.
+        is_copied: bool,
+    },
     /// It did not work.
     Failed(SharedString),
 }
@@ -88,9 +94,15 @@ impl App {
 
     /// Reads a key while the page for signing in is open.
     pub(super) fn press_on_sign_in(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Page::SignIn(state)) = &self.page else { return };
+        let Some(Page::SignIn(state)) = &mut self.page else { return };
         match (key, state) {
-            ("Enter", SignIn::Waiting(code)) => cx.open_url(&code.address),
+            ("Enter", SignIn::Waiting { code, .. }) => cx.open_url(&code.address),
+            // On a Mac, Cmd-c arrives as "c".
+            ("y" | "c" | "Ctrl-c", SignIn::Waiting { code, is_copied }) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(code.letters.to_string()));
+                *is_copied = true;
+                cx.notify();
+            }
             ("Enter", SignIn::Failed(_)) => self.start_to_sign_in(window, cx),
             _ => {}
         }
@@ -98,7 +110,7 @@ impl App {
 
     pub(super) fn hear_code(&mut self, code: Code, cx: &mut Context<Self>) {
         if let Some(Page::SignIn(state)) = &mut self.page {
-            *state = SignIn::Waiting(code);
+            *state = SignIn::Waiting { code, is_copied: false };
             cx.notify();
         }
     }
@@ -166,11 +178,16 @@ impl App {
         let page = match state {
             SignIn::NoClient => page.child(div().text_color(theme.dim).child("This build has no client ID.")),
             SignIn::Asking => page.child(code("····  ····".into()).text_color(theme.faint)),
-            SignIn::Waiting(shown) => {
+            SignIn::Waiting { code: shown, is_copied } => {
                 let left = shown.until.saturating_duration_since(Instant::now()).as_secs_f64();
                 let left = div().text_color(theme.dim).child(duration(left));
-                let row = div().flex().items_center().gap(theme.scaled(16.0)).child(button("Open Twitch")).child(left);
-                page.child(code(shown.letters.clone())).child(row)
+                let copy = cx.listener(|app, _, window, cx| app.press_on_sign_in("y", window, cx));
+                let (sign, does) = if *is_copied { (Icon::Save, "Copied") } else { (Icon::Copy, "Copy") };
+                let letters = code(shown.letters.clone()).id("sign-in-code").cursor_pointer().on_click(copy);
+                let copy = cx.listener(|app, _, window, cx| app.press_on_sign_in("y", window, cx));
+                let copy = action(sign, "y", does, theme).text_color(theme.dim).on_click(copy);
+                let row = div().flex().items_center().gap(theme.scaled(16.0));
+                page.child(letters).child(row.child(button("Open Twitch")).child(copy).child(left))
             }
             SignIn::Failed(problem) => page
                 .child(div().text_color(theme.alert).child(problem.clone()))
