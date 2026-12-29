@@ -17,6 +17,9 @@ use crate::segment::{Segment, Shelf};
 /// Pictures decoded ahead of time.
 const AHEAD: usize = 5;
 
+/// Seconds after the end of a segment up to which its pictures count. Its length is rounded.
+const ROUNDING: f64 = 1.0;
+
 /// How many pictures were due, and how many of them came late or were left out.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Punctuality {
@@ -71,11 +74,7 @@ impl Playback {
         let queue = Arc::new(Queue::default());
         let playback =
             Self { clock: clock.clone(), queue: queue.clone(), current: None, punctuality: Punctuality::default() };
-        thread::spawn(move || {
-            if let Err(error) = decode(&shelf, &clock, &queue) {
-                log::error!("decoding stopped: {error:#}");
-            }
-        });
+        thread::spawn(move || decode(&shelf, &clock, &queue));
         playback
     }
 
@@ -129,7 +128,7 @@ impl Drop for Playback {
     }
 }
 
-/// The segment to decode after everything before `next`, and the moment from which its pictures count.
+/// The segment to decode after everything before `next`, and whether it follows without a jump.
 ///
 /// Without a `next`, it is the one that is due. `has_waited` tells from one call to the next that it was not there.
 fn segment_after(
@@ -138,7 +137,7 @@ fn segment_after(
     clock: &Clock,
     is_showing: bool,
     has_waited: &mut bool,
-) -> Option<(Arc<Segment>, Option<Moment>)> {
+) -> Option<(Arc<Segment>, bool)> {
     let from = next.unwrap_or_else(|| clock.due(Instant::now()));
     let segment = shelf.at(from, Duration::ZERO).or_else(|| {
         *has_waited = true;
@@ -146,7 +145,7 @@ fn segment_after(
     })?;
     let came_late = std::mem::take(has_waited);
     if next.is_none() || !is_showing {
-        return Some((segment, next));
+        return Some((segment, next.is_some()));
     }
     let now = Instant::now();
     let due = clock.due(now);
@@ -157,9 +156,9 @@ fn segment_after(
         }
     } else if due > from {
         // The window was busy or hidden and took no pictures. Time went on, and so did the sound.
-        return Some((shelf.at(due, Duration::ZERO).unwrap_or(segment), None));
+        return Some((shelf.at(due, Duration::ZERO).unwrap_or(segment), false));
     }
-    Some((segment, next))
+    Some((segment, true))
 }
 
 /// The packets that it takes to show the picture at `moment` and those after it, which begin with a keyframe.
@@ -169,53 +168,77 @@ fn needed_from(packets: &[Packet], moment: Moment) -> &[Packet] {
 }
 
 /// Decodes the segments one after the other until the playback is dropped.
-fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) -> Result<()> {
-    let mut decoder = None;
+fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) {
+    let mut decoding = Decoding { clock, queue, decoder: None, newest: Moment(i64::MIN) };
     let mut next: Option<Moment> = None;
-    let mut newest = Moment(i64::MIN);
-    let mut has_waited = false;
+    let (mut has_waited, mut problem) = (false, String::new());
     while !queue.stopped() {
-        let Some((segment, from)) =
-            segment_after(next, shelf, clock, queue.showing.load(Ordering::Relaxed), &mut has_waited)
-        else {
-            continue;
-        };
-        let decoder = match &mut decoder {
+        let is_showing = queue.showing.load(Ordering::Relaxed);
+        let Some((segment, follows)) = segment_after(next, shelf, clock, is_showing, &mut has_waited) else { continue };
+        let now = decoding.play(&segment, follows).map_or_else(|error| format!("{error:#}"), |()| String::new());
+        // What keeps one segment from being decoded can be the same for all of them.
+        if now != problem && !now.is_empty() {
+            log::error!("{} cannot be decoded: {now}", shelf.name);
+        }
+        problem = now;
+        next = Some(segment.end());
+    }
+}
+
+/// Turns the segments of a stream into pictures.
+struct Decoding<'a> {
+    clock: &'a Clock,
+    queue: &'a Queue,
+    /// There is none at the start and after an error. Every segment begins with a keyframe, so a new one can start there.
+    decoder: Option<Decoder>,
+    /// The moment of the newest picture.
+    newest: Moment,
+}
+
+impl Decoding<'_> {
+    /// Decodes a segment. If it does not follow the last one, it begins shortly before the picture that is due.
+    fn play(&mut self, segment: &Segment, follows: bool) -> Result<()> {
+        let video = &segment.video;
+        if let Some(mut last) = self.decoder.take_if(|decoder| !decoder.suits(&video.parameters)) {
+            last.finish()?;
+            self.show(&mut last, segment)?;
+        }
+        let mut decoder = match self.decoder.take() {
             Some(decoder) => decoder,
-            None => decoder.insert(Decoder::new(&segment.video.parameters)?),
+            None => Decoder::new(&video.parameters)?,
         };
-        let interval = segment.duration / segment.video.packets.len() as f64;
-        let packets = &segment.video.packets;
-        let packets = if from.is_none() { needed_from(packets, clock.due(Instant::now())) } else { packets };
+        let packets = &video.packets;
+        let packets = if follows { packets } else { needed_from(packets, self.clock.due(Instant::now())) };
         for packet in packets {
             // Nothing of it can show any more.
-            if clock.due(Instant::now()) > segment.end() {
+            if self.queue.stopped() || self.clock.due(Instant::now()) > segment.end() {
                 break;
             }
             decoder.feed(packet)?;
-            while let Some(frame) = decoder.next_frame()? {
-                let Some(moment) = frame.pts().map(Moment) else {
-                    continue;
-                };
-                // After an ad break, a segment can begin before the end of the last one.
-                if moment <= newest {
-                    continue;
-                }
-                newest = moment;
-                // The picture before the one that is due still shows until then.
-                if moment + interval < clock.due(Instant::now()) {
-                    queue.left_out.fetch_add(1, Ordering::Relaxed);
-                    continue;
-                }
-                queue.push(Picture::new(decoder.move_to_the_chip(frame)?, moment)?);
-                if queue.stopped() {
-                    return Ok(());
-                }
-            }
+            self.show(&mut decoder, segment)?;
         }
-        next = Some(segment.end());
+        self.decoder = Some(decoder);
+        Ok(())
     }
-    Ok(())
+
+    /// Queues the pictures that are ready. The first ones may still be from the segment before.
+    fn show(&mut self, decoder: &mut Decoder, segment: &Segment) -> Result<()> {
+        let interval = segment.duration / segment.video.packets.len() as f64;
+        while let Some(frame) = decoder.next_frame()? {
+            // After an ad break, a segment can begin before the end of the last one. A picture with a date far ahead
+            // would hold up all others.
+            let is_next = |moment: &Moment| *moment > self.newest && *moment < segment.end() + ROUNDING;
+            let Some(moment) = frame.pts().map(Moment).filter(is_next) else { continue };
+            self.newest = moment;
+            // The picture before the one that is due still shows until then.
+            if moment + interval < self.clock.due(Instant::now()) {
+                self.queue.left_out.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            self.queue.push(Picture::new(decoder.move_to_the_chip(frame)?, moment)?);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -273,6 +296,14 @@ mod tests {
     }
 
     #[test]
+    fn the_picture_goes_on_in_another_format() {
+        // Both files have H.264, but packed in different ways. An ad break can change the format like that.
+        let mut segments = video("stage/ferry/three-keyframes.ts", 0);
+        segments.extend(video("three-keyframes.mp4", 4));
+        assert_eq!(first_pictures(38, segments), (0..38).map(|index| index * 2).collect::<Vec<i64>>());
+    }
+
+    #[test]
     fn the_cpu_decodes_what_the_chip_refuses() {
         // Their pictures are too small for the chip. Some chips know no AV1 at all.
         for file in ["stage/ferry/three-keyframes.ts", "tiny-av1.mp4"] {
@@ -282,6 +313,17 @@ mod tests {
                 "{file}"
             );
         }
+    }
+
+    #[test]
+    fn the_picture_goes_on_after_damaged_video() {
+        let mut segments = video("stage/ferry/three-keyframes.ts", 0);
+        segments[0].video.packets.iter_mut().for_each(|packet| {
+            let mut damaged = Packet::copy(&[7; 64]);
+            damaged.set_pts(packet.pts());
+            *packet = damaged;
+        });
+        assert_eq!(first_pictures(8, segments), (10..18).map(|index| index * 2).collect::<Vec<i64>>());
     }
 
     #[test]
@@ -328,8 +370,8 @@ mod tests {
             }
         });
         let next = Some(Moment(2 * SECOND));
-        let (segment, from) = segment_after(next, &shelf, &clock, true, &mut false).expect("a segment");
-        assert_eq!((segment.start, from), (Moment(2 * SECOND), next));
+        let (segment, follows) = segment_after(next, &shelf, &clock, true, &mut false).expect("a segment");
+        assert_eq!((segment.start, follows), (Moment(2 * SECOND), true));
         assert!(clock.stands_still(Instant::now()));
         assert_eq!(clock.due(Instant::now()), Moment(2 * SECOND));
     }

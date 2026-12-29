@@ -1,6 +1,7 @@
 //! Decoding on the graphics chip, or on the CPU where that is faster.
 
 use std::ptr::{null, null_mut};
+use std::slice;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail};
@@ -102,6 +103,11 @@ impl Decoder {
         Ok(Self { decoder: context.decoder().video()?, parameters: parameters.clone(), memory: None })
     }
 
+    /// Whether it can go on with a stream that has these parameters.
+    pub fn suits(&self, parameters: &codec::Parameters) -> bool {
+        self.parameters.id() == parameters.id() && head(&self.parameters) == head(parameters)
+    }
+
     /// Hands over the next packet.
     pub fn feed(&mut self, packet: &Packet) -> Result<()> {
         let mut fed = self.decoder.send_packet(packet);
@@ -113,12 +119,17 @@ impl Decoder {
         Ok(fed?)
     }
 
+    /// Says that no more packets follow, so that the frames that wait for them come out.
+    pub fn finish(&mut self) -> Result<()> {
+        Ok(self.decoder.send_eof()?)
+    }
+
     /// The next frame, if the packets so far were enough for one.
     pub fn next_frame(&mut self) -> Result<Option<frame::Video>> {
         let mut decoded = frame::Video::empty();
         match self.decoder.receive_frame(&mut decoded) {
             Ok(()) => Ok(Some(decoded)),
-            Err(Error::Other { errno: ffi::EAGAIN }) => Ok(None),
+            Err(Error::Other { errno: ffi::EAGAIN } | Error::Eof) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
@@ -148,6 +159,20 @@ impl Decoder {
 
 fn check(result: i32) -> Result<()> {
     if result < 0 { Err(Error::from(result).into()) } else { Ok(()) }
+}
+
+/// What MP4 keeps apart from the packets, and a decoder needs first. MPEG-TS has it in the packets, behind start codes.
+fn head(parameters: &codec::Parameters) -> &[u8] {
+    // SAFETY: the parameters are valid, and FFmpeg says how long the data is.
+    let head = unsafe {
+        let parameters = &*parameters.as_ptr();
+        if parameters.extradata.is_null() {
+            &[]
+        } else {
+            slice::from_raw_parts(parameters.extradata, parameters.extradata_size as usize)
+        }
+    };
+    if head.first() == Some(&0) { &[] } else { head }
 }
 
 /// Memory of the graphics chip for pictures of one size.
