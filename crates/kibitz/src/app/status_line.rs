@@ -18,6 +18,14 @@ fn line_height(theme: &Theme) -> Pixels {
     theme.status_height - theme.scaled(4.0)
 }
 
+/// Holds parts of the line. Those without room go to a second line, which does not show.
+fn parts_that_fit(theme: &Theme) -> Div {
+    let gap = theme.scaled(18.0);
+    let parts = div().h(line_height(theme)).ml(-gap).flex().flex_wrap().items_center().gap_x(gap).overflow_hidden();
+    // The first part always stays on the first line, so it is an empty one.
+    parts.child(div().h_full())
+}
+
 impl App {
     /// What the keys do now, in a word.
     fn mode_name(&self) -> &'static str {
@@ -64,10 +72,10 @@ impl App {
                 (Mode::Normal, None) => mode.child(name).into_any_element(),
                 _ => self.button("mode", mode.child(name), Command::Normal, cx).into_any_element(),
             });
-        line = match self.mode {
-            Mode::Searching => line.children(self.search_facts(theme, cx)),
-            _ if self.is_searching(cx) => line.children(self.search_facts(theme, cx)),
-            _ => line.children(self.playing_facts(is_narrow, theme)),
+        let facts = match self.mode {
+            Mode::Searching => self.search_facts(theme, cx),
+            _ if self.is_searching(cx) => self.search_facts(theme, cx),
+            _ => self.playing_facts(is_narrow, theme),
         };
         // A note goes after a moment, and a mistake stays until its file is right.
         let note = self.note.as_ref().map(|(note, _)| (note, theme.text));
@@ -76,17 +84,20 @@ impl App {
             let news = div().min_w_0().truncate().text_color(color).child(text.clone());
             news.debug_selector(|| text.to_string())
         });
-        line = line.children(news);
         let typed = div()
             .flex_none()
             .font(theme.code_font.clone())
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.alert)
             .child(self.typed.join(" "));
-        // Recordings for which there is no room go to a second line, which does not show.
-        let recordings = div().min_w_0().h(line_height(theme)).flex().flex_wrap().justify_end().overflow_hidden();
-        let recordings = recordings.gap_x(theme.scaled(18.0)).children(self.recording_facts(theme));
-        line = line.child(div().flex_1()).child(typed).child(recordings);
+        let recordings = parts_that_fit(theme).min_w_0().justify_end().children(self.recording_facts(theme));
+        // The first fact keeps its room for the longest, then the recordings.
+        let mut facts = facts.into_iter();
+        let first = facts.next().map(|first| first.flex_shrink(1.0).min_w_0().overflow_hidden());
+        let more = parts_that_fit(theme).flex_none().max_w_full().children(facts);
+        let row = || div().flex_1().min_w_0().flex().gap(theme.scaled(18.0));
+        let more = row().child(more).children(news);
+        line = line.children(first).child(row().child(more).child(typed).child(recordings));
         let free = self.desk.room.filter(|_| !is_narrow);
         line = line.children(free.map(|free| part(format!("{:.0} GB free", free.free as f64 / 1e9))));
         let pages = [(Icon::Recordings, Command::Recordings), (Icon::Settings, Command::Settings)];
@@ -187,6 +198,19 @@ mod tests {
     use gpui::{TestAppContext, px, size};
 
     use crate::app::trial::Trial;
+    use crate::keys::Command;
+
+    #[gpui::test]
+    fn the_names_of_two_pictures_leave_the_icons_in_sight(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry", "a_channel_with_a_very_long_name"], cx);
+        trial.app(|app, window, cx| app.do_now(Command::SecondPicture, window, cx));
+        for width in [1200.0, 800.0, 600.0, 400.0, 300.0] {
+            trial.cx.simulate_resize(size(px(width), px(700.0)));
+            trial.pass(Duration::from_millis(20));
+            let settings = trial.cx.debug_bounds("settings").expect("an icon");
+            assert!(settings.right() <= px(width), "{settings:?} in {width}");
+        }
+    }
 
     #[gpui::test]
     fn many_recordings_leave_the_icons_in_sight(cx: &mut TestAppContext) {
