@@ -240,7 +240,6 @@ impl Setting {
         }
     }
 
-    /// Reads a choice from the values in a file.
     /// The number that somebody typed for this option, with or without its unit.
     ///
     /// # Errors

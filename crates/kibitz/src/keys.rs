@@ -105,7 +105,6 @@ pub enum Command {
     Stats,
     /// Shows or hides the list of keys.
     Help,
-    /// Changes to the next theme.
     /// Goes to the channel at this place, counted from one.
     Channel(usize),
     /// Shows the messages that mention the viewer.
