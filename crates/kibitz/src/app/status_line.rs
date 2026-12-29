@@ -69,11 +69,14 @@ impl App {
             _ if self.is_searching(cx) => line.children(self.search_facts(theme, cx)),
             _ => line.children(self.playing_facts(is_narrow, theme)),
         };
-        if let Some(mistake) = self.setup.mistakes.first() {
-            line = line.child(div().min_w_0().truncate().text_color(theme.alert).child(mistake.clone()));
-        } else if let Some((note, _)) = &self.note {
-            line = line.child(div().min_w_0().truncate().text_color(theme.text).child(note.clone()));
-        }
+        // A note goes after a moment, and a mistake stays until its file is right.
+        let note = self.note.as_ref().map(|(note, _)| (note, theme.text));
+        let mistake = self.setup.mistakes.first().map(|mistake| (mistake, theme.alert));
+        let news = note.or(mistake).map(|(text, color)| {
+            let news = div().min_w_0().truncate().text_color(color).child(text.clone());
+            news.debug_selector(|| text.to_string())
+        });
+        line = line.children(news);
         let typed = div()
             .flex_none()
             .font(theme.code_font.clone())
@@ -172,4 +175,26 @@ impl App {
 
 fn part(text: impl Into<SharedString>) -> Div {
     div().flex_none().child(text.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use crate::app::trial::Trial;
+
+    #[gpui::test]
+    fn a_mistake_in_a_file_hides_no_note(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.app(|app, _, cx| {
+            app.setup.mistakes.push("settings.kdl, line 3: no such setting".into());
+            app.say("Saved", cx);
+        });
+        assert!(trial.cx.debug_bounds("Saved").is_some());
+        trial.app(|app, _, cx| {
+            app.note = None;
+            cx.notify();
+        });
+        assert!(trial.cx.debug_bounds("settings.kdl, line 3: no such setting").is_some());
+    }
 }
