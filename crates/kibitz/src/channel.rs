@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fs, process, thread};
 
@@ -46,7 +46,8 @@ const GRACE: f64 = 1.0;
 
 /// The folder in which open channels keep their past.
 pub struct PastFolder {
-    folder: PathBuf,
+    /// There is none once it is deleted.
+    folder: Mutex<Option<PathBuf>>,
     /// How much of each stream stays, and how much of the disk stays free.
     pub limits: Arc<RewindLimits>,
     count: AtomicU32,
@@ -64,21 +65,30 @@ impl PastFolder {
                 log::warn!("{} stays: {error}", left.path().display());
             }
         }
-        Self { folder: parent.join(own.to_string()), limits: Arc::new(limits), count: AtomicU32::new(0) }
+        let folder = Mutex::new(Some(parent.join(own.to_string())));
+        Self { folder, limits: Arc::new(limits), count: AtomicU32::new(0) }
+    }
+
+    fn folder(&self) -> MutexGuard<'_, Option<PathBuf>> {
+        self.folder.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Deletes it with all that it has. Streams that still load keep nothing more.
     ///
     /// The threads of the streams own it too, and at the end of the app they do not get to drop it.
     pub fn delete(&self) {
-        // A segment that arrives in between keeps the folder from going at once.
-        let _ = fs::remove_dir_all(&self.folder).or_else(|_| fs::remove_dir_all(&self.folder));
+        if let Some(folder) = self.folder().take() {
+            // A segment that arrives in between keeps the folder from going at once.
+            let _ = fs::remove_dir_all(&folder).or_else(|_| fs::remove_dir_all(&folder));
+        }
     }
 
     fn rewind(&self) -> Option<Rewind<Moment>> {
-        let folder = self.folder.join(self.count.fetch_add(1, Ordering::Relaxed).to_string());
-        fs::create_dir_all(&self.folder)
-            .and_then(|()| Rewind::open(&folder, self.limits.clone()))
+        let folder = self.folder();
+        let folder = folder.as_ref()?;
+        let own = folder.join(self.count.fetch_add(1, Ordering::Relaxed).to_string());
+        fs::create_dir_all(folder)
+            .and_then(|()| Rewind::open(&own, self.limits.clone()))
             .inspect_err(|error| log::warn!("going back is short: {error}"))
             .ok()
     }
@@ -711,8 +721,9 @@ mod tests {
         assert!(stream.put(Moment(0), b"video", 2.0).expect("a disk"));
         let _still_loading = past.clone();
         past.delete();
-        assert_eq!(fs::read_dir(cache.join("rewind")).expect("a folder").count(), 0);
         assert!(stream.put(Moment(1), b"video", 2.0).is_err());
+        assert!(past.rewind().is_none(), "a stream that opens now");
+        assert_eq!(fs::read_dir(cache.join("rewind")).expect("a folder").count(), 0);
         fs::remove_dir_all(cache).expect("cleaned up");
     }
 
