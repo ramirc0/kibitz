@@ -220,20 +220,11 @@ mod tests {
     use ffmpeg_next::packet::Flags;
 
     use super::*;
-    use crate::segment::Track;
 
     const SECOND: i64 = 1_000_000;
 
     fn segment(start: i64) -> Segment {
-        let video = Track { parameters: ffmpeg_next::codec::Parameters::new(), packets: Vec::new() };
-        Segment {
-            start: Moment(start * SECOND),
-            duration: 2.0,
-            video,
-            audio: None,
-            bytes: Vec::new(),
-            origin: Moment(0),
-        }
+        Segment::empty(Moment(start * SECOND), 2.0)
     }
 
     fn shelf(starts: impl Iterator<Item = i64>) -> Shelf {

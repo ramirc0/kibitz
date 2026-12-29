@@ -1,12 +1,11 @@
 //! Recording a channel for as long as it is live, watched or not.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
 use recorder::{Library, Outcome, Recording};
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +14,7 @@ use crate::chat::Line;
 use crate::info::Info;
 use crate::moment::Moment;
 use crate::saved::{ABOUT, CHAT, about_line, chat_line};
-use crate::segment::Shelf;
+use crate::segment::{Segment, Shelf, Trouble};
 use crate::source::{Quality, Source};
 
 /// Seconds of a stream that wait in memory while the disk is busy.
@@ -41,7 +40,7 @@ pub enum State {
     Waiting,
     /// It runs.
     Running,
-    /// The stream is away. It ends if the stream does not come back soon.
+    /// The stream or the connection is away. It ends if the stream does not come back soon.
     Offline,
     /// It waits for room.
     NoRoom,
@@ -75,10 +74,17 @@ pub struct Progress {
     pub state: State,
     /// Bytes per second.
     pub rate: f64,
-    /// Bytes so far.
+    /// Bytes that are saved so far.
     pub bytes: f64,
-    /// Seconds so far.
+    /// Seconds that are saved so far.
     pub seconds: f64,
+}
+
+impl Progress {
+    /// Before the first segment.
+    fn new() -> Self {
+        Self { state: State::Waiting, rate: RATE, bytes: 0.0, seconds: 0.0 }
+    }
 }
 
 /// Something that belongs beside the video.
@@ -100,28 +106,23 @@ impl Recorder {
     pub fn start(name: &str, library: &Arc<Library>) -> Self {
         let end = EndOnDrop::default();
         let shelf = Arc::new(Shelf::new(KEPT, None, format!("{name}, recorded,")));
-        let progress = Progress { state: State::Waiting, rate: RATE, bytes: 0.0, seconds: 0.0 };
-        let progress = Arc::new(Mutex::new(progress));
+        let progress = Arc::new(Mutex::new(Progress::new()));
         let (notes, arriving) = mpsc::channel();
         // The stream can end by itself. The writer then saves what is left.
         let has_ended = Arc::new(AtomicBool::new(false));
         thread::spawn({
             let (name, shelf, ended, has_ended) = (name.to_owned(), shelf.clone(), end.0.clone(), has_ended.clone());
-            let progress = progress.clone();
             move || {
-                follow(&name, &shelf, &ended, &progress);
+                follow(&name, &shelf, &ended);
                 has_ended.store(true, Ordering::Relaxed);
             }
         });
         let writer = thread::spawn({
             let recording = library.record(name, RATE);
-            let (name, progress, ended) = (name.to_owned(), progress.clone(), end.0.clone());
+            let (progress, ended) = (progress.clone(), end.0.clone());
             move || {
-                let writer = Writer { recording, progress: progress.clone(), notes: arriving, chat: Vec::new() };
-                if let Err(error) = writer.write(&shelf, [&has_ended, &ended]) {
-                    log::error!("the recording of {name} failed: {error:#}");
-                }
-                progress.lock().unwrap_or_else(PoisonError::into_inner).state = State::Ended;
+                Writer::new(recording, progress.clone(), arriving).write(&shelf, [&has_ended, &ended]);
+                lock(&progress).state = State::Ended;
             }
         });
         Self { progress, notes, end, writer }
@@ -144,7 +145,7 @@ impl Recorder {
 
     /// What it has done so far.
     pub fn progress(&self) -> Progress {
-        self.progress.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        lock(&self.progress).clone()
     }
 
     /// Saves what the channel says about its stream.
@@ -158,12 +159,17 @@ impl Recorder {
     }
 }
 
+fn lock(progress: &Mutex<Progress>) -> MutexGuard<'_, Progress> {
+    progress.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Puts a stream on `shelf`, and looks for it again when it breaks off.
-fn follow(name: &str, shelf: &Shelf, ended: &AtomicBool, progress: &Mutex<Progress>) {
+fn follow(name: &str, shelf: &Shelf, ended: &AtomicBool) {
     let mut lost = Instant::now();
     while !ended.load(Ordering::Relaxed) && lost.elapsed() < PATIENCE {
         match Source::open(name) {
             Ok(source) => {
+                shelf.note_trouble(None);
                 let from = shelf.newest();
                 if let Err(error) = source.follow(Quality::Recorded, shelf, from, ended) {
                     log::warn!("the recording of {name} lost its stream: {error:#}");
@@ -173,11 +179,7 @@ fn follow(name: &str, shelf: &Shelf, ended: &AtomicBool, progress: &Mutex<Progre
             Err(error) => log::info!("the recording of {name} waits for its stream: {error:#}"),
         }
         if !ended.load(Ordering::Relaxed) {
-            let mut progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
-            if progress.state == State::Running {
-                progress.state = State::Offline;
-            }
-            drop(progress);
+            shelf.note_trouble(Some(Trouble::Lost(lost)));
             thread::sleep(RETRY);
         }
     }
@@ -188,85 +190,223 @@ struct Writer {
     recording: Recording,
     progress: Arc<Mutex<Progress>>,
     notes: Receiver<Note>,
+    /// What the channel said about its stream, as far as it is not written yet.
+    about: Vec<u8>,
     /// Messages that are not written yet.
     chat: Vec<u8>,
 }
 
 impl Writer {
+    fn new(recording: Recording, progress: Arc<Mutex<Progress>>, notes: Receiver<Note>) -> Self {
+        Self { recording, progress, notes, about: Vec::new(), chat: Vec::new() }
+    }
+
     /// Writes until one of `ends` says that nothing follows.
-    fn write(mut self, shelf: &Shelf, ends: [&AtomicBool; 2]) -> Result<()> {
-        let (mut bytes, mut seconds) = (0.0, 0.0);
+    fn write(mut self, shelf: &Shelf, ends: [&AtomicBool; 2]) {
         let mut next = Moment(0);
         let mut notes_written: Option<Instant> = None;
         loop {
             let is_last = ends.iter().any(|end| end.load(Ordering::Relaxed));
             let segment = shelf.at(next, if is_last { Duration::ZERO } else { Duration::from_millis(500) });
             if let Some(segment) = &segment {
-                let outcome = self.recording.write(&segment.bytes, segment.start.0, segment.duration)?;
+                self.save(segment);
                 next = segment.end();
-                bytes += segment.bytes.len() as f64;
-                seconds += segment.duration;
-                self.report(outcome, bytes, seconds);
+            } else if matches!(shelf.trouble(), Some(Trouble::Lost(_))) {
+                let mut progress = lock(&self.progress);
+                if progress.state == State::Running {
+                    progress.state = State::Offline;
+                }
             }
-            // The folder appears with the first segment.
-            if seconds > 0.0 && (is_last || notes_written.is_none_or(|time| time.elapsed() >= CHAT_INTERVAL)) {
-                self.write_notes()?;
+            let is_time = notes_written.is_none_or(|time| time.elapsed() >= CHAT_INTERVAL);
+            if is_last || is_time || !self.about.is_empty() {
+                self.write_notes();
                 notes_written = Some(Instant::now());
             }
             if is_last && segment.is_none() {
-                return Ok(());
+                return;
             }
         }
     }
 
-    fn report(&self, outcome: Outcome, bytes: f64, seconds: f64) {
-        let state = match outcome {
-            Outcome::Saved => State::Running,
-            Outcome::NoRoom => State::NoRoom,
-            Outcome::Refused => State::Refused,
-            Outcome::DiskMissing => State::DiskMissing,
-        };
-        let progress = Progress { state, rate: bytes / seconds.max(1.0), bytes, seconds };
-        *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = progress;
-    }
-
-    fn write_notes(&mut self) -> Result<()> {
-        loop {
-            match self.notes.try_recv() {
-                Ok(Note::About(info)) => {
-                    self.recording.write_note(ABOUT, about_line(&info).as_bytes())?;
+    fn save(&mut self, segment: &Segment) {
+        let outcome = self.recording.write(&segment.bytes, segment.start.0, segment.duration);
+        let mut progress = lock(&self.progress);
+        let before = progress.state;
+        progress.state = match outcome {
+            Ok(Outcome::Saved) => State::Running,
+            Ok(Outcome::NoRoom) => State::NoRoom,
+            Ok(Outcome::Refused) => State::Refused,
+            Ok(Outcome::DiskMissing) => State::DiskMissing,
+            Err(error) => {
+                if before != State::Refused {
+                    log::warn!("the disk refuses to write: {error}");
                 }
-                Ok(Note::Chat(line)) => self.chat.extend(chat_line(&line).as_bytes()),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+                State::Refused
             }
-        }
-        if !self.chat.is_empty() {
-            self.recording.write_note(CHAT, &self.chat)?;
+        };
+        if progress.state == State::Running {
+            progress.bytes += segment.bytes.len() as f64;
+            progress.seconds += segment.duration;
+            progress.rate = progress.bytes / progress.seconds.max(1.0);
+        } else {
+            // Nobody misses the chat where the video is missing.
             self.chat.clear();
         }
-        Ok(())
+    }
+
+    fn write_notes(&mut self) {
+        for note in self.notes.try_iter() {
+            match note {
+                Note::About(info) => self.about.extend(about_line(&info).as_bytes()),
+                Note::Chat(line) => self.chat.extend(chat_line(&line).as_bytes()),
+            }
+        }
+        for (name, text) in [(ABOUT, &mut self.about), (CHAT, &mut self.chat)] {
+            if text.is_empty() {
+                continue;
+            }
+            match self.recording.write_note(name, text) {
+                Ok(true) => text.clear(),
+                // There is no room now, or nothing of the video yet.
+                Ok(false) => {}
+                Err(error) => {
+                    log::warn!("{name} of a recording has a gap: {error}");
+                    text.clear();
+                }
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use recorder::{Rules, WhenFull};
+
     use super::*;
+    use crate::saved::read_about;
+
+    const ROOMY: Rules =
+        Rules { limit: 1 << 30, floor: 0, when_full: WhenFull::Stop, part: 20.0, least: 2.0, step: 4096, notes: 4096 };
+
+    /// A recording that gets its segments from a test.
+    struct Trial {
+        library: Arc<Library>,
+        /// The folder of the recording.
+        folder: PathBuf,
+        shelf: Shelf,
+        notes: Sender<Note>,
+        progress: Arc<Mutex<Progress>>,
+    }
+
+    impl Trial {
+        fn run(name: &str, rules: Rules, test: impl FnOnce(&Self)) {
+            let folder = std::env::temp_dir().join(format!("record-{name}-{}", std::process::id()));
+            fs::create_dir(&folder).expect("a new folder");
+            let library = Library::open(&folder, rules).expect("a folder");
+            let (notes, arriving) = mpsc::channel();
+            let progress = Arc::new(Mutex::new(Progress::new()));
+            let recording = library.record("channel", 1000.0);
+            let shelf = Shelf::new(KEPT, None, String::new());
+            let trial =
+                Self { library, folder: recording.folder().to_owned(), shelf, notes, progress: progress.clone() };
+            let ended = Arc::new(AtomicBool::new(false));
+            thread::scope(|scope| {
+                // Also when the test fails.
+                let _end = EndOnDrop(ended.clone());
+                scope.spawn(|| Writer::new(recording, progress, arriving).write(&trial.shelf, [&ended; 2]));
+                test(&trial);
+            });
+            fs::remove_dir_all(folder).expect("cleaned up");
+        }
+
+        fn segment_at(&self, second: i64) {
+            let empty = Segment::empty(Moment(second * 1_000_000), 2.0);
+            self.shelf.put(Segment { bytes: vec![1; 2000], ..empty });
+        }
+
+        /// Waits until the recording is in this state.
+        fn reaches(&self, state: State) -> Progress {
+            let start = Instant::now();
+            while lock(&self.progress).state != state && start.elapsed() < Duration::from_secs(3) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let progress = lock(&self.progress).clone();
+            assert_eq!(progress.state, state);
+            progress
+        }
+    }
 
     #[test]
-    fn a_stream_that_is_away_is_not_called_recording() {
-        let progress = Progress { state: State::Running, rate: RATE, bytes: 1.0, seconds: 1.0 };
-        let progress = Arc::new(Mutex::new(progress));
-        let ended = Arc::new(AtomicBool::new(false));
+    fn an_error_of_the_disk_does_not_end_a_recording() {
+        Trial::run("error", ROOMY, |trial| {
+            // Its index cannot be made, because something else has the name.
+            let in_the_way = trial.folder.join("index.tsv");
+            fs::create_dir_all(&in_the_way).expect("a folder");
+            trial.segment_at(0);
+            trial.reaches(State::Refused);
+            fs::remove_dir(&in_the_way).expect("no longer there");
+            trial.segment_at(2);
+            trial.reaches(State::Running);
+        });
+    }
+
+    #[test]
+    fn only_what_is_saved_counts() {
+        Trial::run("counted", Rules { limit: 0, ..ROOMY }, |trial| {
+            trial.segment_at(0);
+            let progress = trial.reaches(State::NoRoom);
+            assert_eq!((progress.bytes, progress.seconds, progress.rate), (0.0, 0.0, RATE));
+            trial.library.follow(ROOMY);
+            trial.segment_at(2);
+            let progress = trial.reaches(State::Running);
+            assert_eq!((progress.bytes, progress.seconds, progress.rate), (2000.0, 2.0, 1000.0));
+        });
+    }
+
+    #[test]
+    fn a_title_waits_until_there_is_room() {
+        Trial::run("title", Rules { limit: 0, ..ROOMY }, |trial| {
+            let info = Info { title: "A long night".into(), ..Info::default() };
+            trial.notes.send(Note::About(info)).expect("a recording");
+            trial.segment_at(0);
+            trial.reaches(State::NoRoom);
+            // By now, it was tried once.
+            thread::sleep(Duration::from_millis(700));
+            trial.library.follow(ROOMY);
+            trial.segment_at(2);
+            trial.reaches(State::Running);
+            thread::sleep(Duration::from_millis(700));
+            assert_eq!(read_about(&trial.folder).title, "A long night");
+        });
+    }
+
+    #[test]
+    fn nothing_is_recorded_without_a_connection() {
+        Trial::run("lost", ROOMY, |trial| {
+            trial.segment_at(0);
+            trial.reaches(State::Running);
+            trial.shelf.note_trouble(Some(Trouble::Lost(Instant::now())));
+            trial.reaches(State::Offline);
+            trial.shelf.note_trouble(None);
+            trial.segment_at(2);
+            trial.reaches(State::Running);
+        });
+    }
+
+    #[test]
+    fn a_stream_that_breaks_off_is_away() {
+        let (shelf, end) = (Arc::new(Shelf::new(KEPT, None, String::new())), EndOnDrop::default());
         thread::spawn({
-            let (progress, ended) = (progress.clone(), ended.clone());
-            move || follow("missing:missing", &Shelf::new(KEPT, None, String::new()), &ended, &progress)
+            let (shelf, ended) = (shelf.clone(), end.0.clone());
+            move || follow("missing:missing", &shelf, &ended)
         });
         let start = Instant::now();
-        let state = || progress.lock().expect("no panic").state;
-        while state() == State::Running && start.elapsed() < Duration::from_secs(2) {
+        while shelf.trouble().is_none() && start.elapsed() < Duration::from_secs(2) {
             thread::sleep(Duration::from_millis(10));
         }
-        ended.store(true, Ordering::Relaxed);
-        assert_eq!(state(), State::Offline);
+        assert!(matches!(shelf.trouble(), Some(Trouble::Lost(_))));
     }
 }

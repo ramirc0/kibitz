@@ -7,7 +7,7 @@ use player::access::WEB_CLIENT_ID;
 use serde_json::{Value, json};
 
 /// What a channel says about its stream.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Info {
     /// The name as the channel writes it.
     pub name: SharedString,

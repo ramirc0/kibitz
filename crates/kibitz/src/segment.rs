@@ -120,6 +120,13 @@ impl Segment {
     pub fn end(&self) -> Moment {
         self.start + self.duration
     }
+
+    /// A segment without anything in it, for tests.
+    #[cfg(test)]
+    pub fn empty(start: Moment, duration: f64) -> Self {
+        let video = Track { parameters: codec::Parameters::new(), packets: Vec::new() };
+        Self { start, duration, video, audio: None, bytes: Vec::new(), origin: Moment(0) }
+    }
 }
 
 /// The bytes of a segment from the part on that holds the packet at `position`.
@@ -522,9 +529,7 @@ mod tests {
     #[test]
     fn what_is_live_ends_with_the_last_segment() {
         let shelf = Shelf::new(60.0, None, String::new());
-        let video = Track { parameters: codec::Parameters::new(), packets: Vec::new() };
-        let origin = Moment(0);
-        shelf.put(Segment { start: Moment(0), duration: 2.0, video, audio: None, bytes: Vec::new(), origin });
+        shelf.put(Segment::empty(Moment(0), 2.0));
         shelf.begin();
         assert!(shelf.live(4.0) < Some(Moment(1_900_000)));
         *shelf.arrived.lock().expect("a time") = Instant::now().checked_sub(Duration::from_secs(9)).expect("a time");
@@ -538,10 +543,7 @@ mod tests {
         let mut end = 0.0;
         let mut behind_after = |durations: &[f64]| {
             for duration in durations {
-                let video = Track { parameters: codec::Parameters::new(), packets: Vec::new() };
-                let start = Moment(0) + end;
-                let duration = *duration;
-                shelf.put(Segment { start, duration, video, audio: None, bytes: Vec::new(), origin: Moment(0) });
+                shelf.put(Segment::empty(Moment(0) + end, *duration));
                 end += duration;
             }
             (Moment(0) + end - shelf.live(4.0).expect("a moment")).round()
