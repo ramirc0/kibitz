@@ -101,7 +101,40 @@ impl Drop for Trial {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::Mode;
     use crate::keys::Command;
+
+    #[gpui::test]
+    fn boxes_stay_inside_small_windows(cx: &mut TestAppContext) {
+        let names: Vec<String> = (1..=30).map(|number| format!("channel_{number}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut trial = Trial::start("", &names, cx);
+        trial.app(|app, _, _| app.shows_chat = false);
+        let mut cut = Vec::new();
+        for (width, height) in [(640.0, 480.0), (400.0, 800.0), (1280.0, 320.0)] {
+            trial.cx.simulate_resize(size(px(width), px(height)));
+            trial.pass(Duration::from_millis(20));
+            for keys in ["Space Space", ":", "Space ?", "Space m", "Space s", "g"] {
+                trial.press(keys);
+                trial.app(|app, _, cx| {
+                    app.typed_at -= Duration::from_secs(5);
+                    cx.notify();
+                });
+                trial.pass(Duration::from_millis(20));
+                let area = trial.cx.debug_bounds("box").unwrap_or_else(|| panic!("a box after {keys}"));
+                let is_inside = area.left() >= px(0.0)
+                    && area.top() >= px(0.0)
+                    && area.right() <= px(width)
+                    && area.bottom() <= px(height);
+                if !is_inside {
+                    cut.push(format!("{keys} in {width} x {height}: {area:?}"));
+                }
+                trial.press("Escape");
+                assert!(trial.app(|app, _, _| app.page.is_none() && app.mode == Mode::Normal), "{keys} is still open");
+            }
+        }
+        assert!(cut.is_empty(), "{cut:#?}");
+    }
 
     #[gpui::test]
     fn everything_can_be_drawn(cx: &mut TestAppContext) {

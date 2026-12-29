@@ -3,7 +3,7 @@
 use gpui::{
     AnyElement, Bounds, Context, Div, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, black, bounds,
-    canvas, div, point, px, size,
+    canvas, div, point, px, relative, size,
 };
 
 use super::elements::{field, heading, over_window, raised, tip, tips, typed_text, watch_mouse};
@@ -382,15 +382,22 @@ impl App {
             tips([tip("Enter", "OK", theme), tip("Escape", "Cancel", theme)].map(Div::into_any_element), theme);
         let question = raised(theme)
             .w(theme.scaled(560.0))
+            .max_w(relative(0.94))
             .child(field(theme).m(theme.scaled(16.0)).child(self.text(theme, cx)))
             .child(footer);
-        over_window().pt(theme.scaled(160.0)).flex().justify_center().items_start().child(question)
+        over_window()
+            .pt(theme.scaled(160.0).min(self.size.height * 0.2))
+            .flex()
+            .justify_center()
+            .items_start()
+            .child(question)
     }
 
     /// The messages that mention the viewer, where no chat shows.
     fn mentions_box(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let pane = self.mentions_pane(div().size_full().relative(), theme, cx);
-        let mentions = raised(theme).w(theme.scaled(620.0)).h(theme.scaled(560.0)).overflow_hidden().child(pane);
+        let mentions = raised(theme).w(theme.scaled(620.0)).max_w(relative(0.94));
+        let mentions = mentions.h(theme.scaled(560.0)).max_h(relative(0.94)).overflow_hidden().child(pane);
         let mentions = mentions.on_mouse_down_out(cx.listener(|app, _, _, cx| app.close_page(cx)));
         over_window().flex().items_center().justify_center().child(mentions)
     }

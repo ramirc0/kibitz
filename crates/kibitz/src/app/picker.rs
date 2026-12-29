@@ -1,7 +1,7 @@
 //! Boxes with a list: channels to go to, commands, the keys that can follow, and all keys.
 
 use gpui::{
-    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Size, Stateful,
     StatefulInteractiveElement, Styled, black, div, px, relative,
 };
 
@@ -19,13 +19,18 @@ use crate::scheme::Scheme;
 use crate::settings::{self, PALETTE};
 use crate::theme::Theme;
 
-/// How many rows a list to choose from has.
+/// How many rows a list to choose from has at most.
 const MOST: usize = 10;
 
-/// The width below which the picker has no preview.
-const NARROW: f32 = 800.0;
+/// The size of a window below which the picker has no preview.
+const ROOMY: Size<f32> = Size { width: 800.0, height: 480.0 };
 
 impl App {
+    /// How many rows fit into the window when everything else takes `rest` of its height.
+    fn rows_that_fit(&self, row: Pixels, rest: Pixels) -> usize {
+        ((self.size.height - rest) / row).max(1.0) as usize
+    }
+
     pub(super) fn picker(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let found = self.matching_channels(cx);
         let picked = self.picked.min(found.len().saturating_sub(1));
@@ -48,17 +53,19 @@ impl App {
             .child(div().text_color(theme.dim).child(icon(Icon::Search, theme.scaled(18.0))))
             .child(typed_text(self.input(), theme.size + theme.scaled(5.0), theme.scaled(26.0)))
             .child(count);
-        let first = picked.saturating_sub(MOST - 1);
+        let is_small = self.size.width < theme.scaled(ROOMY.width) || self.size.height < theme.scaled(ROOMY.height);
+        let (above, row) = (self.size.height * if is_small { 0.04 } else { 0.13 }, theme.scaled(36.0));
+        let most = self.rows_that_fit(row, above + theme.scaled(150.0)).min(MOST);
+        let first = (picked + 1).saturating_sub(most);
         let rows: Vec<_> = found
             .iter()
             .enumerate()
             .skip(first)
-            .take(MOST)
-            .map(|(place, channel)| self.picker_row(place, channel, place == picked, theme, cx))
+            .take(most)
+            .map(|(place, channel)| self.picker_row(place, channel, place == picked, theme, cx).h(row))
             .collect();
-        let list = div().flex_1().min_w_0().p(theme.scaled(6.0)).min_h(theme.scaled(240.0)).children(rows);
-        let is_narrow = self.size.width < theme.scaled(NARROW);
-        let preview = found.get(picked).filter(|_| !is_narrow).map(|channel| self.preview(channel, theme, cx));
+        let list = div().flex_1().min_w_0().p(theme.scaled(6.0)).min_h(row * most.min(6) as f32).children(rows);
+        let preview = found.get(picked).filter(|_| !is_small).map(|channel| self.preview(channel, theme, cx));
         let keys = [("Enter", "Go"), ("Ctrl-s", "Beside"), ("Ctrl-t", "In the background"), ("Ctrl-x", "Close")];
         let footer = tips(keys.map(|(name, does)| tip(name, does, theme).into_any_element()), theme);
         let picker = raised(theme)
@@ -69,12 +76,7 @@ impl App {
             .child(footer);
         let picker =
             picker.on_mouse_down_out(cx.listener(|app, _, window, cx| app.enter(super::Mode::Normal, window, cx)));
-        over_window()
-            .pt(self.size.height * if is_narrow { 0.04 } else { 0.13 })
-            .flex()
-            .justify_center()
-            .items_start()
-            .child(picker)
+        over_window().pt(above).flex().justify_center().items_start().child(picker)
     }
 
     fn picker_row(
@@ -122,7 +124,6 @@ impl App {
             .flex()
             .items_center()
             .gap(theme.scaled(10.0))
-            .h(theme.scaled(36.0))
             .px(theme.scaled(12.0))
             .rounded(theme.radius)
             .cursor_pointer()
@@ -185,12 +186,13 @@ impl App {
     pub(super) fn command_box(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let offers = self.offers(&self.input().read(cx).value());
         let picked = self.picked.min(offers.len().saturating_sub(1));
-        let first = picked.saturating_sub(MOST - 1);
-        let line =
-            || div().flex().items_center().h(theme.scaled(24.0)).px(theme.scaled(6.0)).font(theme.code_font.clone());
+        let (below, row) = (theme.status_height + theme.scaled(8.0), theme.scaled(24.0));
+        let most = self.rows_that_fit(row, below + theme.scaled(46.0)).min(MOST);
+        let first = (picked + 1).saturating_sub(most);
+        let line = || div().flex().items_center().h(row).px(theme.scaled(6.0)).font(theme.code_font.clone());
         let sign = || div().flex_none().child(":");
         let rows =
-            offers.into_iter().enumerate().skip(first).take(MOST).map(|(place, Offer { label, line: whole })| {
+            offers.into_iter().enumerate().skip(first).take(most).map(|(place, Offer { label, line: whole })| {
                 // Values have the name of their option before them.
                 let is_name = whole.trim_end() == label.as_ref();
                 let setting = settings::all().find(|setting| is_name && label.as_ref() == setting.path);
@@ -230,7 +232,7 @@ impl App {
         let command = raised(theme).w(theme.scaled(520.0)).max_w(self.size.width - theme.scaled(16.0)).child(rows);
         let command = command.child(div().border_t_1().border_color(theme.edge).child(typed));
         let command = command.on_mouse_down_out(cx.listener(|app, _, window, cx| app.leave_text(window, cx)));
-        div().absolute().left(theme.scaled(8.0)).bottom(theme.status_height + theme.scaled(8.0)).child(command)
+        div().absolute().left(theme.scaled(8.0)).bottom(below).child(command)
     }
 
     /// The keys that can follow the ones that were typed.
@@ -240,26 +242,29 @@ impl App {
             return None;
         }
         let longest = keys.iter().map(|(typed, _)| typed.chars().count()).max().unwrap_or(1);
-        let rows = keys.into_iter().map(|(typed, command)| {
-            let does = command.does();
-            let typed = div().w(px(8.0 * longest as f32 + 12.0)).flex_none().flex().child(key(typed, theme));
-            div().flex().items_center().gap(theme.scaled(14.0)).child(typed).child(does)
-        });
+        let row = |(typed, command): &(String, Command)| {
+            let typed = div().w(theme.scaled(8.0 * longest as f32 + 12.0)).flex_none().flex().child(key(typed, theme));
+            let row = div().flex().items_center().gap(theme.scaled(14.0)).h(theme.scaled(24.0));
+            row.child(typed).child(command.does())
+        };
+        let below = theme.status_height + theme.scaled(14.0);
+        let most = self.rows_that_fit(theme.scaled(24.0), below + theme.scaled(76.0));
+        let columns = keys.chunks(most).map(|keys| div().children(keys.iter().map(row)));
         let title = div()
             .mb(theme.scaled(6.0))
             .font(theme.code_font.clone())
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.alert)
             .child(self.typed.join(" "));
-        let rows = div().flex().flex_col().gap(px(3.0)).children(rows.collect::<Vec<_>>());
+        let columns = div().flex().gap(theme.scaled(28.0)).children(columns);
         let menu = raised(theme)
             .pt(theme.scaled(14.0))
             .pb(theme.scaled(16.0))
             .pl(theme.scaled(18.0))
             .pr(theme.scaled(22.0))
             .child(title)
-            .child(rows);
-        Some(menu.absolute().right(theme.scaled(14.0)).bottom(theme.status_height + theme.scaled(14.0)))
+            .child(columns);
+        Some(menu.absolute().right(theme.scaled(14.0)).bottom(below))
     }
 
     /// All keys, in groups.

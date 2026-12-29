@@ -1053,12 +1053,14 @@ impl App {
             app.update(cx, |app, cx| {
                 app.refresh.tick(now);
                 app.is_active = window.is_window_active();
-                app.size = window.viewport_size();
-                app.is_fullscreen = window.is_fullscreen();
+                let shape = (window.viewport_size(), window.is_fullscreen());
+                let is_new_shape = shape != (app.size, app.is_fullscreen);
+                (app.size, app.is_fullscreen) = shape;
                 app.previewed = if app.mode == Mode::Picking { app.picked_channel(cx) } else { None };
                 app.open_screens(now);
                 app.name_window(window);
-                let is_over = app.note.take_if(|(_, end)| *end < now).is_some()
+                let is_outdated = is_new_shape
+                    | app.note.take_if(|(_, end)| *end < now).is_some()
                     | app.shown_alert.take_if(|(_, end)| *end < now).is_some()
                     | app.recorded_lately.take_if(|(_, end)| *end < now).is_some()
                     | app.brief_until.take_if(|end| *end < now).is_some()
@@ -1066,7 +1068,7 @@ impl App {
                     | app.is_menu_due(now)
                     | app.forget_typed(now);
                 let is_due = |tab: &Tab| tab.screen.as_ref().is_some_and(|screen| screen.is_due(now));
-                if is_over || app.tabs.iter().any(is_due) {
+                if is_outdated || app.tabs.iter().any(is_due) {
                     cx.notify();
                 }
             });

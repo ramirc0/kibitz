@@ -96,6 +96,7 @@ pub fn raised(theme: &Theme) -> Div {
         .rounded(theme.radius)
         .shadow(vec![shadow])
         .occlude()
+        .debug_selector(|| "box".to_owned())
 }
 
 /// A surface that stands out from the pane around it.
