@@ -172,6 +172,7 @@ fn needed_from(packets: &[Packet], moment: Moment) -> &[Packet] {
 fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) -> Result<()> {
     let mut decoder = None;
     let mut next: Option<Moment> = None;
+    let mut newest = Moment(i64::MIN);
     let mut has_waited = false;
     while !queue.stopped() {
         let Some((segment, from)) =
@@ -196,9 +197,11 @@ fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) -> Result<()> {
                 let Some(moment) = frame.pts().map(Moment) else {
                     continue;
                 };
-                if from.is_some_and(|from| moment < from) {
+                // After an ad break, a segment can begin before the end of the last one.
+                if moment <= newest {
                     continue;
                 }
+                newest = moment;
                 // The picture before the one that is due still shows until then.
                 if moment + interval < clock.due(Instant::now()) {
                     queue.left_out.fetch_add(1, Ordering::Relaxed);
@@ -260,6 +263,13 @@ mod tests {
     /// A clock on which `moment`, in milliseconds, is due now.
     fn clock(moment: i64) -> Clock {
         Clock::new(Instant::now(), Moment(moment * SECOND / 1_000))
+    }
+
+    #[test]
+    fn no_picture_is_missing_between_two_segments() {
+        // The decoder keeps two pictures back until it knows what follows.
+        let segments = video("stage/ferry/three-keyframes.ts", 0);
+        assert_eq!(first_pictures(18, segments), (0..18).map(|index| index * 2).collect::<Vec<i64>>());
     }
 
     #[test]
