@@ -198,8 +198,12 @@ impl App {
     }
 }
 
-/// What Twitch says in an answer that it sends for programs, or the whole text.
+/// The part that a viewer needs: what Twitch says, or why there is no connection. Otherwise the whole text.
 fn in_short(problem: &str) -> String {
+    if problem.contains("error sending request") {
+        let reason = problem.rsplit(": ").next().unwrap_or_default();
+        return format!("No connection: {}", reason.split(" (os error").next().unwrap_or_default());
+    }
     let answer = problem.find('{').and_then(|start| serde_json::from_str::<serde_json::Value>(&problem[start..]).ok());
     let message = answer.as_ref().and_then(|answer| answer["message"].as_str());
     message.map_or_else(|| problem.to_owned(), |message| format!("Twitch: {message}"))
@@ -214,5 +218,8 @@ mod tests {
         let problem = r#"device authorization failed: {"status":400,"message":"invalid client"}"#;
         assert_eq!(in_short(problem), "Twitch: invalid client");
         assert_eq!(in_short("no connection"), "no connection");
+        let problem = "error sending request for url (https://id.twitch.tv/oauth2/device): client error (Connect): \
+                       tcp connect error: Network is unreachable (os error 101)";
+        assert_eq!(in_short(problem), "No connection: Network is unreachable");
     }
 }
