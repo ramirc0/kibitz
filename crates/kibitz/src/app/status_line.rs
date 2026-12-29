@@ -136,8 +136,8 @@ impl App {
             facts.extend(screen.place().map(part));
             return facts;
         }
-        if !is_narrow {
-            facts.push(part(screen.quality()));
+        if let Some(picture) = tab.picture.as_ref().filter(|_| !is_narrow) {
+            facts.push(part(picture.facts.quality.clone()));
         }
         let behind = if screen.is_live() {
             format!("{:.0} s behind", screen.behind())

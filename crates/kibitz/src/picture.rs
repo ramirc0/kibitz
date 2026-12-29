@@ -1,16 +1,21 @@
 //! Decoded pictures in the memory of the graphics chip, and how GPUI draws them.
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use ffmpeg_next::frame;
 use gpui::{Bounds, Pixels, Window, point, size};
 
 use crate::moment::Moment;
+use crate::segment::Facts;
 
 /// A decoded picture that never leaves the memory of the graphics chip.
 #[derive(Clone)]
 pub struct Picture {
     /// The moment it belongs to.
     pub moment: Moment,
+    /// In which form its stream was sent.
+    pub facts: Arc<Facts>,
     /// Width divided by height.
     aspect: f32,
     surface: surface::Surface,
@@ -18,9 +23,9 @@ pub struct Picture {
 
 impl Picture {
     /// Takes over a frame from the decoder and waits until the graphics chip has finished it.
-    pub fn new(decoded: frame::Video, moment: Moment) -> Result<Self> {
+    pub fn new(decoded: frame::Video, moment: Moment, facts: Arc<Facts>) -> Result<Self> {
         let aspect = decoded.width() as f32 / decoded.height() as f32;
-        Ok(Self { moment, aspect, surface: surface::from_frame(decoded)? })
+        Ok(Self { moment, facts, aspect, surface: surface::from_frame(decoded)? })
     }
 
     /// Draws the picture as large as it fits into `bounds`, in the middle.
@@ -262,7 +267,8 @@ mod tests {
     #[test]
     fn gpui_can_draw_what_the_decoders_deliver() {
         let bytes = include_bytes!("../tests/files/red.ts").to_vec();
-        let video = Segment::read(bytes, Moment(0), 6.0).expect("a segment").video;
+        let segment = Segment::read(bytes, Moment(0), 6.0).expect("a segment");
+        let (video, facts) = (&segment.video, Arc::new(segment.facts()));
         // The clip shows #c02020. These are its values in BT.601 with the full range.
         let red = [80, 101, 208];
         for open in [Decoder::on_the_chip, Decoder::on_the_cpu] {
@@ -272,7 +278,7 @@ mod tests {
                 decoder.feed(packet).expect("a packet");
                 while let Some(decoded) = decoder.next_frame().expect("a frame") {
                     let moved = decoder.move_to_the_chip(decoded).expect("a frame on the chip");
-                    let picture = Picture::new(moved, Moment(0)).expect("a picture");
+                    let picture = Picture::new(moved, Moment(0), facts.clone()).expect("a picture");
                     let buffer = surface::for_gpui(picture.surface);
                     let format = CVPixelBufferGetPixelFormatType(&buffer);
                     assert_eq!(format, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);

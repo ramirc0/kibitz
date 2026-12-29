@@ -12,7 +12,7 @@ use ffmpeg_next::Packet;
 use crate::decoder::Decoder;
 use crate::moment::{Clock, Moment};
 use crate::picture::Picture;
-use crate::segment::{Segment, Shelf};
+use crate::segment::{Facts, Segment, Shelf};
 
 /// Pictures decoded ahead of time.
 const AHEAD: usize = 5;
@@ -199,9 +199,10 @@ impl Decoding<'_> {
     /// Decodes a segment. If it does not follow the last one, it begins shortly before the picture that is due.
     fn play(&mut self, segment: &Segment, follows: bool) -> Result<()> {
         let video = &segment.video;
+        let facts = Arc::new(segment.facts());
         if let Some(mut last) = self.decoder.take_if(|decoder| !decoder.suits(&video.parameters)) {
             last.finish()?;
-            self.show(&mut last, segment)?;
+            self.show(&mut last, segment, &facts)?;
         }
         let mut decoder = match self.decoder.take() {
             Some(decoder) => decoder,
@@ -215,14 +216,14 @@ impl Decoding<'_> {
                 break;
             }
             decoder.feed(packet)?;
-            self.show(&mut decoder, segment)?;
+            self.show(&mut decoder, segment, &facts)?;
         }
         self.decoder = Some(decoder);
         Ok(())
     }
 
     /// Queues the pictures that are ready. The first ones may still be from the segment before.
-    fn show(&mut self, decoder: &mut Decoder, segment: &Segment) -> Result<()> {
+    fn show(&mut self, decoder: &mut Decoder, segment: &Segment, facts: &Arc<Facts>) -> Result<()> {
         let interval = segment.duration / segment.video.packets.len() as f64;
         while let Some(frame) = decoder.next_frame()? {
             // After an ad break, a segment can begin before the end of the last one. A picture with a date far ahead
@@ -235,7 +236,7 @@ impl Decoding<'_> {
                 self.queue.left_out.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            self.queue.push(Picture::new(decoder.move_to_the_chip(frame)?, moment)?);
+            self.queue.push(Picture::new(decoder.move_to_the_chip(frame)?, moment, facts.clone())?);
         }
         Ok(())
     }
@@ -243,6 +244,7 @@ impl Decoding<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
     use std::path::Path;
 
     use ffmpeg_next::packet::Flags;
@@ -293,6 +295,20 @@ mod tests {
         // The decoder keeps two pictures back until it knows what follows.
         let segments = video("stage/ferry/three-keyframes.ts", 0);
         assert_eq!(first_pictures(18, segments), (0..18).map(|index| index * 2).collect::<Vec<i64>>());
+    }
+
+    #[test]
+    fn a_picture_knows_in_which_form_it_was_sent() {
+        let shelf = Arc::new(Shelf::new(1_000.0, None, "test".to_owned()));
+        video("stage/ferry/three-keyframes.ts", 0).into_iter().for_each(|segment| shelf.put(segment));
+        let mut playback = Playback::start(shelf, Arc::new(clock(0)));
+        let picture = iter::repeat_with(|| playback.picture(Instant::now(), 0.02)).take(5_000).find_map(|picture| {
+            thread::sleep(Duration::from_millis(1));
+            picture
+        });
+        let facts = picture.expect("a picture").facts;
+        assert_eq!((facts.quality.as_str(), facts.format.as_str()), ("48p", "H264, 64 x 48"));
+        assert_eq!(facts.frame_rate, "5 fps");
     }
 
     #[test]

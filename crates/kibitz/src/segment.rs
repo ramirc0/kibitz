@@ -33,16 +33,24 @@ impl Track {
         unsafe { ((*self.parameters.as_ptr()).width, (*self.parameters.as_ptr()).height) }
     }
 
-    /// The height of the pictures in pixels.
-    pub fn lines(&self) -> i32 {
-        self.size().1
-    }
-
     /// The codec and the size of the pictures.
     pub fn description(&self) -> String {
         let (width, height) = self.size();
         format!("{:?}, {width} x {height}", self.parameters.id())
     }
+}
+
+/// In which form a stream is sent, in words for the viewer.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Facts {
+    /// The lines and pictures per second, such as 1080p60.
+    pub quality: String,
+    /// The codec and the size of the pictures.
+    pub format: String,
+    /// The pictures per second.
+    pub frame_rate: String,
+    /// The bits per second.
+    pub bitrate: String,
 }
 
 /// A piece of a stream, usually two seconds, that starts with a keyframe.
@@ -80,6 +88,19 @@ impl Segment {
             bytes,
             origin: start + -first,
         })
+    }
+
+    /// In which form the stream is sent here.
+    pub fn facts(&self) -> Facts {
+        let (_, lines) = self.video.size();
+        let rate = self.video.packets.len() as f64 / self.duration;
+        let bits = self.bytes.len() as f64 * 8.0 / self.duration;
+        Facts {
+            quality: if rate > 45.0 { format!("{lines}p{rate:.0}") } else { format!("{lines}p") },
+            format: self.video.description(),
+            frame_rate: format!("{rate:.0} fps"),
+            bitrate: format!("{:.1} Mbps", bits / 1e6),
+        }
     }
 
     /// The same segment from the last keyframe on that is needed to show `moment`.

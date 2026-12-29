@@ -274,15 +274,20 @@ impl App {
     /// The numbers behind the picture.
     fn stats(&self, theme: &Theme) -> Div {
         let mut lines = Vec::new();
-        if let Some(screen) = self.tabs.get(self.watched()).and_then(|tab| tab.screen.as_ref()) {
-            let punctuality = screen.punctuality();
-            lines.extend(screen.facts());
-            lines.push(("Dropped frames".to_owned(), format!("{} of {}", punctuality.late, punctuality.due)));
-            lines.push(("Latency".to_owned(), format!("{:.1} s", screen.behind())));
+        let tab = self.tabs.get(self.watched());
+        if let Some(facts) = tab.and_then(|tab| tab.picture.as_ref()).map(|picture| &picture.facts) {
+            lines.push(("Format", facts.format.clone()));
+            lines.push(("Frame rate", facts.frame_rate.clone()));
+            lines.push(("Bitrate", facts.bitrate.clone()));
         }
-        lines.push(("Display".to_owned(), format!("{:.1} Hz", 1.0 / self.refresh.seconds)));
+        if let Some(screen) = tab.and_then(|tab| tab.screen.as_ref()) {
+            let punctuality = screen.punctuality();
+            lines.push(("Dropped frames", format!("{} of {}", punctuality.late, punctuality.due)));
+            lines.push(("Latency", format!("{:.1} s", screen.behind())));
+        }
+        lines.push(("Display", format!("{:.1} Hz", 1.0 / self.refresh.seconds)));
         if let Some(change) = self.measurements.changes.last().and_then(|change| change.picture) {
-            lines.push(("Last switch".to_owned(), format!("{change:.0} ms")));
+            lines.push(("Last switch", format!("{change:.0} ms")));
         }
         let rows = lines.into_iter().map(|(name, value)| {
             div()
@@ -454,8 +459,8 @@ impl App {
             .children(is_live.then(|| dot(theme)))
             .child(place);
         let place = self.button("live", place, Command::Live, cx).hover(|place| place.text_color(theme.over_dim));
-        let quality =
-            screen.filter(|_| !is_narrow).map(|screen| div().text_color(theme.over_dim).child(screen.quality()));
+        let facts = tab.picture.as_ref().filter(|_| !is_narrow).map(|picture| &picture.facts);
+        let quality = facts.map(|facts| div().text_color(theme.over_dim).child(facts.quality.clone()));
         let loud = if self.is_muted { 0.0 } else { self.volume };
         let volume = (!is_narrow).then(|| {
             slider(loud, theme.over_text, theme.over_dim.opacity(0.4), &self.areas.volume, theme)

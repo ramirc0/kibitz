@@ -606,7 +606,7 @@ mod tests {
                     }
                     for segment in segments {
                         let Arrived::Here(segment) = segment else { continue };
-                        assert_eq!(Some(segment.video.lines() as u32), lines);
+                        assert_eq!(Some(segment.video.size().1 as u32), lines);
                     }
                 });
             }

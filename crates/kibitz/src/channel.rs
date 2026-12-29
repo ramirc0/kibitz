@@ -439,28 +439,6 @@ impl Screen {
         full.unwrap_or(&self.stream.warm).stretch(from, to)
     }
 
-    /// The format, size and bitrate of what shows, with a name for each.
-    pub fn facts(&self) -> Vec<(String, String)> {
-        let shelf = self.full.as_ref().filter(|_| self.is_sharp).map_or(&self.stream.warm, |full| &full.shelf);
-        let Some(segment) = shelf.at(self.moment(), Duration::ZERO) else { return Vec::new() };
-        let bits = segment.bytes.len() as f64 * 8.0;
-        let rate = segment.video.packets.len() as f64 / segment.duration;
-        vec![
-            ("Format".to_owned(), segment.video.description()),
-            ("Frame rate".to_owned(), format!("{rate:.0} fps")),
-            ("Bitrate".to_owned(), format!("{:.1} Mbps", bits / segment.duration / 1e6)),
-        ]
-    }
-
-    /// The lines and pictures per second of what shows, such as 1080p60.
-    pub fn quality(&self) -> String {
-        let shelf = self.full.as_ref().filter(|_| self.is_sharp).map_or(&self.stream.warm, |full| &full.shelf);
-        let Some(segment) = shelf.at(self.moment(), Duration::ZERO) else { return String::new() };
-        let rate = segment.video.packets.len() as f64 / segment.duration;
-        let lines = segment.video.lines();
-        if rate > 45.0 { format!("{lines}p{rate:.0}") } else { format!("{lines}p") }
-    }
-
     /// Whether the picture has the best quality.
     pub fn is_sharp(&self) -> bool {
         self.is_sharp
