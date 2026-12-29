@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use clap::CommandFactory;
 use gpui::Rgba;
+use regex::Regex;
 
 use super::command_line::matching_commands;
 use crate::filter::Filters;
@@ -60,6 +61,10 @@ fn escaped(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+fn unescaped(text: &str) -> String {
+    text.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
 fn code(text: &str) -> String {
     format!("<code>{}</code>", escaped(text))
 }
@@ -73,13 +78,19 @@ fn prose(text: &str) -> String {
         .collect()
 }
 
-fn table(head: &[&str], rows: impl IntoIterator<Item = Vec<String>>) -> String {
+/// The attribute that lets a link lead to an entry, or nothing if it has no name of its own.
+fn anchor(name: &str) -> String {
+    if name.is_empty() { String::new() } else { format!(" id=\"{}\"", escaped(&name.replace(' ', "-"))) }
+}
+
+/// A table with these heads. Each row has the name that links lead to, which can be empty, and its cells.
+fn table(head: &[&str], rows: impl IntoIterator<Item = (String, Vec<String>)>) -> String {
     let mut text = String::from("<div class=\"table\"><table>\n<tr>");
     head.iter().for_each(|cell| text.push_str(&format!("<th>{cell}</th>")));
     text.push_str("</tr>\n");
-    for row in rows {
-        let cells: String = row.iter().map(|cell| format!("<td>{cell}</td>")).collect();
-        let _ = writeln!(text, "<tr>{cells}</tr>");
+    for (name, cells) in rows {
+        let cells: String = cells.iter().map(|cell| format!("<td>{cell}</td>")).collect();
+        let _ = writeln!(text, "<tr{}>{cells}</tr>", anchor(&name));
     }
     text + "</table></div>\n"
 }
@@ -136,12 +147,13 @@ fn settings_tables() -> String {
                 let note = NOTES.iter().find(|(path, _)| *path == setting.path);
                 let note = note.map_or(String::new(), |(_, note)| format!("<small>{note}</small>"));
                 let advanced = if setting.is_advanced { " <span class=\"tag\">advanced</span>" } else { "" };
-                vec![
+                let cells = vec![
                     format!("{}{advanced}{note}", escaped(setting.name)),
                     code(setting.path),
                     escaped(&values),
                     escaped(&usual),
-                ]
+                ];
+                (setting.path.to_owned(), cells)
             });
             text += &table(&["Setting", "In the file", "Values", "Default"], rows);
         }
@@ -160,7 +172,7 @@ fn command_tables() -> String {
         let typed = |keys: &Keys| {
             keys.keys_for(command).map(|keys| format!("<kbd>{}</kbd>", escaped(&keys))).collect::<Vec<_>>().join(" ")
         };
-        vec![escaped(&command.does()), typed(&vim), typed(&twitch), code(&command.name())]
+        (command.name(), vec![escaped(&command.does()), typed(&vim), typed(&twitch), code(&command.name())])
     };
     let head = ["", "Vim", "Twitch", "Command"];
     let mut text = String::new();
@@ -184,13 +196,13 @@ fn words() -> String {
             .iter()
             .find(|(line, _)| line.split(' ').next() == Some(word.as_ref()))
             .unwrap_or_else(|| panic!("WORDS says nothing about {word}"));
-        vec![code(&format!(":{line}")), (*does).to_owned()]
+        (String::new(), vec![code(&format!(":{line}")), (*does).to_owned()])
     });
     let more = [
         (":SETTING VALUE", "Change a setting, such as <code>:chat.width 400</code>"),
         (":layout NAME", "Use a layout"),
     ];
-    table(&["Line", ""], rows.chain(more.map(|(line, does)| vec![code(line), does.to_owned()])))
+    table(&["Line", ""], rows.chain(more.map(|(line, does)| (String::new(), vec![code(line), does.to_owned()]))))
 }
 
 fn shell_tables() -> String {
@@ -205,7 +217,8 @@ fn shell_tables() -> String {
                     Some(long) => format!("--{long}"),
                     None => value,
                 };
-                vec![code(&name), prose(&argument.get_help().map(ToString::to_string).unwrap_or_default())]
+                let does = prose(&argument.get_help().map(ToString::to_string).unwrap_or_default());
+                (String::new(), vec![code(&name), does])
             })
             .collect();
         if rows.is_empty() { String::new() } else { table(&["", ""], rows) }
@@ -278,7 +291,7 @@ fn schemes() -> String {
                 format!("<i style=\"background:#{r:02x}{g:02x}{b:02x}\"></i>")
             })
             .concat();
-        format!("<li>{swatches}<code>{name}</code></li>\n")
+        format!("<li{}>{swatches}<code>{name}</code></li>\n", anchor(name))
     });
     format!("<ul class=\"schemes\">\n{}</ul>\n", rows.collect::<String>())
 }
@@ -310,7 +323,8 @@ fn page(file: &str, title: &str) -> String {
     let mut text = format!(
         "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width\">\n<title>{title} · Kibitz</title>\n\
-         <link rel=\"stylesheet\" href=\"style.css\">\n<nav>{menu}</nav>\n<main>\n<h1>{title}</h1>\n{body}</main>\n</html>\n"
+         <link rel=\"stylesheet\" href=\"style.css\">\n\
+         <script src=\"entries.js\" defer></script>\n<script src=\"search.js\" defer></script>\n<nav>{menu}</nav>\n<main>\n<h1>{title}</h1>\n{body}</main>\n</html>\n"
     );
     for (name, make) in made {
         let place = format!("{{{{{name}}}}}");
@@ -319,6 +333,54 @@ fn page(file: &str, title: &str) -> String {
         }
     }
     text
+}
+
+/// The text between tags, as people read it.
+fn plain(html: &str) -> String {
+    let text = Regex::new("<[^>]+>").expect("a pattern").replace_all(html, " ");
+    unescaped(&text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Something that the search can find.
+#[derive(serde::Serialize)]
+struct Entry {
+    /// The page and the place in it.
+    link: String,
+    /// The title of the page and of the section.
+    place: String,
+    text: String,
+}
+
+/// All that the search can find in a page: its sections, paragraphs, examples and rows.
+fn entries(file: &str, title: &str) -> Vec<Entry> {
+    let html = page(file, title);
+    let pattern = Regex::new("<(h2|p|tr|li|pre)( [^>]*)?>").expect("a pattern");
+    let (mut section, mut place) = (String::new(), title.to_owned());
+    let mut entries = Vec::new();
+    for found in pattern.captures_iter(&html) {
+        let (tag, start) = (&found[1], found.get(0).expect("a tag").end());
+        let end = html[start..].find(&format!("</{tag}>")).expect("an end");
+        let inner = &html[start..start + end];
+        let text = plain(inner);
+        let own = found.get(2).and_then(|tag| attributes(tag.as_str(), "id").first().map(|id| (*id).to_owned()));
+        if tag == "h2" {
+            section = own.clone().expect("a section has a name");
+            place = format!("{title} › {text}");
+        }
+        if !text.is_empty() && !inner.starts_with("<th>") {
+            let link = format!("{file}.html#{}", own.as_ref().unwrap_or(&section));
+            let text = if tag == "h2" { String::new() } else { text };
+            entries.push(Entry { link, place: place.clone(), text });
+        }
+    }
+    entries
+}
+
+/// The file with everything that the search can find. A page that is opened from the disk cannot load other formats.
+fn entries_file() -> (PathBuf, String) {
+    let lines = MENU.iter().flat_map(|(file, title)| entries(file, title));
+    let lines = lines.map(|entry| serde_json::to_string(&entry).expect("JSON") + ",\n");
+    (folder("../../docs/entries.js"), format!("const ENTRIES = [\n{}];\n", lines.collect::<String>()))
 }
 
 fn pages() -> impl Iterator<Item = (PathBuf, String)> {
@@ -335,7 +397,7 @@ fn attributes<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
 #[test]
 fn the_docs_are_up_to_date() {
     let is_update = std::env::var_os("UPDATE_DOCS").is_some();
-    for (path, text) in pages() {
+    for (path, text) in pages().chain([entries_file()]) {
         if is_update {
             fs::write(&path, text).expect("a page");
         } else {
@@ -350,7 +412,7 @@ fn every_link_and_picture_in_the_docs_exists() {
     for (path, text) in pages() {
         let page = path.display();
         assert!(!text.contains("{{") && !text.contains('—'), "{page}");
-        assert_eq!(attributes(&text, "src").len(), attributes(&text, "alt").len(), "{page}");
+        assert_eq!(text.matches("<img ").count(), attributes(&text, "alt").len(), "{page}");
         let links = attributes(&text, "src").into_iter().chain(attributes(&text, "href"));
         for link in links.filter(|link| !link.starts_with("https://")) {
             let (file, anchor) = link.split_once('#').unwrap_or((link, ""));
@@ -365,13 +427,30 @@ fn every_link_and_picture_in_the_docs_exists() {
 }
 
 #[test]
+fn the_search_finds_settings_commands_and_text_at_their_place() {
+    let all: Vec<Entry> = MENU.iter().flat_map(|(file, title)| entries(file, title)).collect();
+    let links = |word: &str| -> Vec<&str> {
+        all.iter().filter(|entry| entry.text.contains(word)).map(|entry| entry.link.as_str()).collect()
+    };
+    assert!(links("video.low-latency").contains(&"settings.html#video.low-latency"));
+    assert!(links("Low latency").contains(&"keys.html#low-latency"));
+    assert!(links("Ad breaks").contains(&"guide.html#recording"));
+    assert!(all.iter().all(|entry| !entry.text.contains("</") && !entry.text.contains("&amp;")));
+    for (path, text) in pages() {
+        let names = attributes(&text, "id");
+        let different: BTreeSet<&&str> = names.iter().collect();
+        assert_eq!(names.len(), different.len(), "{} has a name twice", path.display());
+    }
+}
+
+#[test]
 fn every_example_in_the_docs_can_be_read() {
     let mut count = 0;
     for (path, text) in pages() {
         for example in text.split("<pre data-reads=\"").skip(1) {
             let (kind, rest) = example.split_once("\">").expect("a kind");
             let file = rest.split("</pre>").next().unwrap_or_default();
-            let file = file.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+            let file = unescaped(file);
             let mistake = match kind {
                 "settings" => Settings::read(&file).err(),
                 "filters" => Filters::read(&file).err(),

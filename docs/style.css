@@ -13,6 +13,20 @@ nav { position: sticky; top: 0; height: 100vh; padding: 40px 12px; border-right:
 nav a { color: var(--dim); text-decoration: none; padding: 6px 12px; border-radius: 6px; }
 nav a:hover { color: var(--text); }
 nav a[aria-current] { color: var(--text); background: var(--raised); }
+search { position: relative; margin-bottom: 14px; }
+search input { width: 100%; font: inherit; font-size: 15px; color: var(--text); background: var(--raised); border: 1px solid var(--edge); border-radius: 6px; padding: 6px 34px 6px 12px; }
+search input::-webkit-search-cancel-button { display: none; }
+search > kbd { position: absolute; right: 8px; top: 7px; }
+search input:focus ~ kbd { visibility: hidden; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+search div { position: absolute; z-index: 1; top: 42px; left: 0; width: min(560px, calc(100vw - 24px)); max-height: min(70vh, 640px); overflow-y: auto; background: var(--back); border: 1px solid var(--edge); border-radius: 8px; padding: 6px; box-shadow: 0 14px 44px rgb(0 0 0 / 0.3); }
+search div:empty { display: none; }
+nav search a { display: block; color: var(--text); overflow-wrap: anywhere; }
+search a:focus, search a:hover { background: var(--raised); }
+search p { margin: 0; padding: 6px 12px; color: var(--dim); }
+mark { background: none; color: var(--accent); font-weight: 600; }
+:target { scroll-margin-top: 24px; }
+tr:target, li:target { background: var(--raised); box-shadow: -3px 0 var(--accent); }
 main { width: 100%; max-width: 920px; padding: 40px 40px 96px; }
 h1 { font-size: 32px; line-height: 1.2; margin: 0 0 20px; }
 h2 { font-size: 21px; margin: 44px 0 10px; }

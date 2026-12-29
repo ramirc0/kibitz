@@ -4,6 +4,8 @@
 <meta name="viewport" content="width=device-width">
 <title>Settings · Kibitz</title>
 <link rel="stylesheet" href="style.css">
+<script src="entries.js" defer></script>
+<script src="search.js" defer></script>
 <nav><a href="index.html">Start</a><a href="guide.html">Guide</a><a href="settings.html" aria-current="page">Settings</a><a href="keys.html">Keys and commands</a><a href="shell.html">Shell</a><a href="looks.html">Layouts and themes</a><a href="schemes.html">Color schemes</a></nav>
 <main>
 <h1>Settings</h1>
@@ -30,160 +32,160 @@ hide chatter "some_bot"</pre>
 <h2 id="keybindings">Keybindings</h2>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Preset</td><td><code>keys.preset</code></td><td>twitch, vim</td><td>vim</td></tr>
-<tr><td>Key hints</td><td><code>keys.hints</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Key hints delay <span class="tag">advanced</span></td><td><code>keys.hints-delay</code></td><td>0 to 2000 ms</td><td>400 ms</td></tr>
-<tr><td>Key timeout <span class="tag">advanced</span><small>How long a started sequence waits for its next key. With 0, it waits forever.</small></td><td><code>keys.timeout</code></td><td>0 to 10000 ms</td><td>0 ms</td></tr>
-<tr><td>Media keys</td><td><code>keys.media</code></td><td>on, off</td><td>on</td></tr>
+<tr id="keys.preset"><td>Preset</td><td><code>keys.preset</code></td><td>twitch, vim</td><td>vim</td></tr>
+<tr id="keys.hints"><td>Key hints</td><td><code>keys.hints</code></td><td>on, off</td><td>on</td></tr>
+<tr id="keys.hints-delay"><td>Key hints delay <span class="tag">advanced</span></td><td><code>keys.hints-delay</code></td><td>0 to 2000 ms</td><td>400 ms</td></tr>
+<tr id="keys.timeout"><td>Key timeout <span class="tag">advanced</span><small>How long a started sequence waits for its next key. With 0, it waits forever.</small></td><td><code>keys.timeout</code></td><td>0 to 10000 ms</td><td>0 ms</td></tr>
+<tr id="keys.media"><td>Media keys</td><td><code>keys.media</code></td><td>on, off</td><td>on</td></tr>
 </table></div>
 <h2 id="theme">Theme</h2>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Theme <span class="tag">advanced</span></td><td><code>theme.name</code></td><td>any theme</td><td>quiet</td></tr>
-<tr><td>Night theme <span class="tag">advanced</span></td><td><code>theme.night</code></td><td>any theme, the same</td><td>the same</td></tr>
-<tr><td>Font</td><td><code>theme.font</code></td><td>text</td><td>from theme</td></tr>
-<tr><td>Username font <span class="tag">advanced</span></td><td><code>theme.username-font</code></td><td>text</td><td>from theme</td></tr>
-<tr><td>Font size</td><td><code>theme.font-size</code></td><td>9 to 28 px</td><td>from theme</td></tr>
-<tr><td>Color scheme</td><td><code>theme.color-scheme</code></td><td>text</td><td>none</td></tr>
+<tr id="theme.name"><td>Theme <span class="tag">advanced</span></td><td><code>theme.name</code></td><td>any theme</td><td>quiet</td></tr>
+<tr id="theme.night"><td>Night theme <span class="tag">advanced</span></td><td><code>theme.night</code></td><td>any theme, the same</td><td>the same</td></tr>
+<tr id="theme.font"><td>Font</td><td><code>theme.font</code></td><td>text</td><td>from theme</td></tr>
+<tr id="theme.username-font"><td>Username font <span class="tag">advanced</span></td><td><code>theme.username-font</code></td><td>text</td><td>from theme</td></tr>
+<tr id="theme.font-size"><td>Font size</td><td><code>theme.font-size</code></td><td>9 to 28 px</td><td>from theme</td></tr>
+<tr id="theme.color-scheme"><td>Color scheme</td><td><code>theme.color-scheme</code></td><td>text</td><td>none</td></tr>
 </table></div>
 <h2 id="layout">Layout</h2>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Layout <span class="tag">advanced</span></td><td><code>layout.name</code></td><td>any layout</td><td>rail</td></tr>
+<tr id="layout.name"><td>Layout <span class="tag">advanced</span></td><td><code>layout.name</code></td><td>any layout</td><td>rail</td></tr>
 </table></div>
 <h3>Panes</h3>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Channel list width<small>Dragging the edge of the list changes it too.</small></td><td><code>channels.width</code></td><td>160 to 720 px</td><td>from theme</td></tr>
-<tr><td>Chat width</td><td><code>chat.width</code></td><td>240 to 720 px</td><td>from layout</td></tr>
-<tr><td>Overlay chat opacity</td><td><code>chat.opacity</code></td><td>0 to 100 %</td><td>from theme</td></tr>
-<tr><td>Chat side</td><td><code>chat.side</code></td><td>from layout, left, right</td><td>from layout</td></tr>
-<tr><td>Status line</td><td><code>layout.status-line</code></td><td>from layout, always, on key press, never</td><td>from layout</td></tr>
+<tr id="channels.width"><td>Channel list width<small>Dragging the edge of the list changes it too.</small></td><td><code>channels.width</code></td><td>160 to 720 px</td><td>from theme</td></tr>
+<tr id="chat.width"><td>Chat width</td><td><code>chat.width</code></td><td>240 to 720 px</td><td>from layout</td></tr>
+<tr id="chat.opacity"><td>Overlay chat opacity</td><td><code>chat.opacity</code></td><td>0 to 100 %</td><td>from theme</td></tr>
+<tr id="chat.side"><td>Chat side</td><td><code>chat.side</code></td><td>from layout, left, right</td><td>from layout</td></tr>
+<tr id="layout.status-line"><td>Status line</td><td><code>layout.status-line</code></td><td>from layout, always, on key press, never</td><td>from layout</td></tr>
 </table></div>
 <h3>Window</h3>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Restore tabs on startup</td><td><code>layout.restore-tabs</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Close to tray<small>Called “Keep running when closed” on a Mac.</small></td><td><code>window.keep-running</code></td><td>on, off</td><td>on</td></tr>
+<tr id="layout.restore-tabs"><td>Restore tabs on startup</td><td><code>layout.restore-tabs</code></td><td>on, off</td><td>on</td></tr>
+<tr id="window.keep-running"><td>Close to tray<small>Called “Keep running when closed” on a Mac.</small></td><td><code>window.keep-running</code></td><td>on, off</td><td>on</td></tr>
 </table></div>
 <h2 id="chat">Chat</h2>
 <h3>Text</h3>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Timestamps</td><td><code>chat.timestamps</code></td><td>from theme, off, 24 h, 12 h</td><td>from theme</td></tr>
-<tr><td>Username colors</td><td><code>chat.username-colors</code></td><td>readable, original, none</td><td>readable</td></tr>
-<tr><td>Emote size</td><td><code>chat.emote-size</code></td><td>14 to 72 px</td><td>from theme</td></tr>
-<tr><td>Alternating row colors</td><td><code>chat.alternating-rows</code></td><td>from theme, on, off</td><td>from theme</td></tr>
-<tr><td>Message spacing <span class="tag">advanced</span></td><td><code>chat.message-spacing</code></td><td>0 to 12 px</td><td>from theme</td></tr>
-<tr><td>Badge size <span class="tag">advanced</span></td><td><code>chat.badge-size</code></td><td>10 to 36 px</td><td>from theme</td></tr>
+<tr id="chat.timestamps"><td>Timestamps</td><td><code>chat.timestamps</code></td><td>from theme, off, 24 h, 12 h</td><td>from theme</td></tr>
+<tr id="chat.username-colors"><td>Username colors</td><td><code>chat.username-colors</code></td><td>readable, original, none</td><td>readable</td></tr>
+<tr id="chat.emote-size"><td>Emote size</td><td><code>chat.emote-size</code></td><td>14 to 72 px</td><td>from theme</td></tr>
+<tr id="chat.alternating-rows"><td>Alternating row colors</td><td><code>chat.alternating-rows</code></td><td>from theme, on, off</td><td>from theme</td></tr>
+<tr id="chat.message-spacing"><td>Message spacing <span class="tag">advanced</span></td><td><code>chat.message-spacing</code></td><td>0 to 12 px</td><td>from theme</td></tr>
+<tr id="chat.badge-size"><td>Badge size <span class="tag">advanced</span></td><td><code>chat.badge-size</code></td><td>10 to 36 px</td><td>from theme</td></tr>
 </table></div>
 <h3>Messages</h3>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Deleted messages</td><td><code>chat.deleted</code></td><td>strikethrough, hidden, shown</td><td>strikethrough</td></tr>
-<tr><td>Emotes</td><td><code>chat.emotes</code></td><td>any number of words</td><td>7TV, BTTV, FFZ</td></tr>
-<tr><td>Animated emotes</td><td><code>chat.animated-emotes</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Last read marker</td><td><code>chat.last-read</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Scrollback <span class="tag">advanced</span></td><td><code>chat.scrollback</code></td><td>500 to 20000</td><td>5000</td></tr>
+<tr id="chat.deleted"><td>Deleted messages</td><td><code>chat.deleted</code></td><td>strikethrough, hidden, shown</td><td>strikethrough</td></tr>
+<tr id="chat.emotes"><td>Emotes</td><td><code>chat.emotes</code></td><td>any number of words</td><td>7TV, BTTV, FFZ</td></tr>
+<tr id="chat.animated-emotes"><td>Animated emotes</td><td><code>chat.animated-emotes</code></td><td>on, off</td><td>on</td></tr>
+<tr id="chat.last-read"><td>Last read marker</td><td><code>chat.last-read</code></td><td>on, off</td><td>on</td></tr>
+<tr id="chat.scrollback"><td>Scrollback <span class="tag">advanced</span></td><td><code>chat.scrollback</code></td><td>500 to 20000</td><td>5000</td></tr>
 </table></div>
 <h3>History</h3>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Recent messages (robotty.de)<small>Asks a service that is not part of Twitch.</small></td><td><code>chat.history</code></td><td>on, off</td><td>off</td></tr>
-<tr><td>History server <span class="tag">advanced</span></td><td><code>chat.history-server</code></td><td>text</td><td>recent-messages.robotty.de</td></tr>
+<tr id="chat.history"><td>Recent messages (robotty.de)<small>Asks a service that is not part of Twitch.</small></td><td><code>chat.history</code></td><td>on, off</td><td>off</td></tr>
+<tr id="chat.history-server"><td>History server <span class="tag">advanced</span></td><td><code>chat.history-server</code></td><td>text</td><td>recent-messages.robotty.de</td></tr>
 </table></div>
 <h3>Merged chat</h3>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Message limit per channel</td><td><code>chat.merged-limit</code></td><td>1 to 20 /s</td><td>2 /s</td></tr>
+<tr id="chat.merged-limit"><td>Message limit per channel</td><td><code>chat.merged-limit</code></td><td>1 to 20 /s</td><td>2 /s</td></tr>
 </table></div>
 <h2 id="badges">Badges</h2>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Badges</td><td><code>badges.all</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.all"><td>Badges</td><td><code>badges.all</code></td><td>on, off</td><td>on</td></tr>
 </table></div>
 <h3>Twitch</h3>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Broadcaster</td><td><code>badges.broadcaster</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Moderator</td><td><code>badges.moderator</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>VIP</td><td><code>badges.vip</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Subscriber and founder</td><td><code>badges.subscriber</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Bits</td><td><code>badges.bits</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Gifted subscriptions</td><td><code>badges.gifts</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Predictions</td><td><code>badges.predictions</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Verified</td><td><code>badges.partner</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Prime and Turbo</td><td><code>badges.prime</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>No sound or video</td><td><code>badges.quiet</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Twitch staff</td><td><code>badges.staff</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Games and events</td><td><code>badges.events</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.broadcaster"><td>Broadcaster</td><td><code>badges.broadcaster</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.moderator"><td>Moderator</td><td><code>badges.moderator</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.vip"><td>VIP</td><td><code>badges.vip</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.subscriber"><td>Subscriber and founder</td><td><code>badges.subscriber</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.bits"><td>Bits</td><td><code>badges.bits</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.gifts"><td>Gifted subscriptions</td><td><code>badges.gifts</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.predictions"><td>Predictions</td><td><code>badges.predictions</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.partner"><td>Verified</td><td><code>badges.partner</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.prime"><td>Prime and Turbo</td><td><code>badges.prime</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.quiet"><td>No sound or video</td><td><code>badges.quiet</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.staff"><td>Twitch staff</td><td><code>badges.staff</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.events"><td>Games and events</td><td><code>badges.events</code></td><td>on, off</td><td>on</td></tr>
 </table></div>
 <h3>Third-party</h3>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>7TV</td><td><code>badges.7tv</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>BetterTTV</td><td><code>badges.bttv</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>FrankerFaceZ</td><td><code>badges.ffz</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Chatterino</td><td><code>badges.chatterino</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.7tv"><td>7TV</td><td><code>badges.7tv</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.bttv"><td>BetterTTV</td><td><code>badges.bttv</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.ffz"><td>FrankerFaceZ</td><td><code>badges.ffz</code></td><td>on, off</td><td>on</td></tr>
+<tr id="badges.chatterino"><td>Chatterino</td><td><code>badges.chatterino</code></td><td>on, off</td><td>on</td></tr>
 </table></div>
 <h2 id="video">Video</h2>
 <h3>Playback</h3>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Quality</td><td><code>video.quality</code></td><td>best, 1080p, 720p, 480p</td><td>best</td></tr>
-<tr><td>Preloaded channels<small>Each one loads at 360p, about 0.7 Mbps.</small></td><td><code>video.preload</code></td><td>0 to 8</td><td>5</td></tr>
-<tr><td>Full quality delay <span class="tag">advanced</span></td><td><code>video.quality-delay</code></td><td>0 to 2000 ms</td><td>300 ms</td></tr>
-<tr><td>Low latency<small>4 s behind. Most ad breaks then stop the picture.</small></td><td><code>video.low-latency</code></td><td>on, off</td><td>off</td></tr>
-<tr><td>Buffer <span class="tag">advanced</span></td><td><code>video.delay</code></td><td>4 to 30 s</td><td>12 s</td></tr>
-<tr><td>Rewind buffer</td><td><code>video.rewind</code></td><td>0 to 120 min</td><td>30 min</td></tr>
+<tr id="video.quality"><td>Quality</td><td><code>video.quality</code></td><td>best, 1080p, 720p, 480p</td><td>best</td></tr>
+<tr id="video.preload"><td>Preloaded channels<small>Each one loads at 360p, about 0.7 Mbps.</small></td><td><code>video.preload</code></td><td>0 to 8</td><td>5</td></tr>
+<tr id="video.quality-delay"><td>Full quality delay <span class="tag">advanced</span></td><td><code>video.quality-delay</code></td><td>0 to 2000 ms</td><td>300 ms</td></tr>
+<tr id="video.low-latency"><td>Low latency<small>4 s behind. Most ad breaks then stop the picture.</small></td><td><code>video.low-latency</code></td><td>on, off</td><td>off</td></tr>
+<tr id="video.delay"><td>Buffer <span class="tag">advanced</span></td><td><code>video.delay</code></td><td>4 to 30 s</td><td>12 s</td></tr>
+<tr id="video.rewind"><td>Rewind buffer</td><td><code>video.rewind</code></td><td>0 to 120 min</td><td>30 min</td></tr>
 </table></div>
 <h3>Audio</h3>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Startup volume</td><td><code>video.volume</code></td><td>0 to 100 %</td><td>50 %</td></tr>
-<tr><td>Normalize volume</td><td><code>video.normalize</code></td><td>off, light, strong</td><td>off</td></tr>
+<tr id="video.volume"><td>Startup volume</td><td><code>video.volume</code></td><td>0 to 100 %</td><td>50 %</td></tr>
+<tr id="video.normalize"><td>Normalize volume</td><td><code>video.normalize</code></td><td>off, light, strong</td><td>off</td></tr>
 </table></div>
 <h2 id="recording">Recording</h2>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Folder</td><td><code>recording.folder</code></td><td>text</td><td>~/Videos/recordings</td></tr>
-<tr><td>Storage limit</td><td><code>recording.limit</code></td><td>10 to 20000 GB</td><td>100 GB</td></tr>
-<tr><td>Minimum free space<small>Counts whoever fills the disk.</small></td><td><code>recording.min-free</code></td><td>5 to 2000 GB</td><td>20 GB</td></tr>
-<tr><td>When full</td><td><code>recording.when-full</code></td><td>stop, delete oldest</td><td>stop</td></tr>
-<tr><td>Low space warning</td><td><code>recording.warn</code></td><td>10 to 240 min</td><td>60 min</td></tr>
-<tr><td>Auto-record</td><td><code>recording.auto</code></td><td>any number of words</td><td></td></tr>
-<tr><td>Launch at login</td><td><code>recording.launch-at-login</code></td><td>on, off</td><td>off</td></tr>
-<tr><td>Prevent sleep <span class="tag">advanced</span></td><td><code>recording.prevent-sleep</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Record chat</td><td><code>recording.chat</code></td><td>on, off</td><td>on</td></tr>
+<tr id="recording.folder"><td>Folder</td><td><code>recording.folder</code></td><td>text</td><td>~/Videos/recordings</td></tr>
+<tr id="recording.limit"><td>Storage limit</td><td><code>recording.limit</code></td><td>10 to 20000 GB</td><td>100 GB</td></tr>
+<tr id="recording.min-free"><td>Minimum free space<small>Counts whoever fills the disk.</small></td><td><code>recording.min-free</code></td><td>5 to 2000 GB</td><td>20 GB</td></tr>
+<tr id="recording.when-full"><td>When full</td><td><code>recording.when-full</code></td><td>stop, delete oldest</td><td>stop</td></tr>
+<tr id="recording.warn"><td>Low space warning</td><td><code>recording.warn</code></td><td>10 to 240 min</td><td>60 min</td></tr>
+<tr id="recording.auto"><td>Auto-record</td><td><code>recording.auto</code></td><td>any number of words</td><td></td></tr>
+<tr id="recording.launch-at-login"><td>Launch at login</td><td><code>recording.launch-at-login</code></td><td>on, off</td><td>off</td></tr>
+<tr id="recording.prevent-sleep"><td>Prevent sleep <span class="tag">advanced</span></td><td><code>recording.prevent-sleep</code></td><td>on, off</td><td>on</td></tr>
+<tr id="recording.chat"><td>Record chat</td><td><code>recording.chat</code></td><td>on, off</td><td>on</td></tr>
 </table></div>
 <h3>Clips</h3>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Clip length</td><td><code>clips.length</code></td><td>10 to 120 s</td><td>30 s</td></tr>
-<tr><td>Export to one file</td><td><code>clips.mp4</code></td><td>on, off</td><td>on</td></tr>
+<tr id="clips.length"><td>Clip length</td><td><code>clips.length</code></td><td>10 to 120 s</td><td>30 s</td></tr>
+<tr id="clips.mp4"><td>Export to one file</td><td><code>clips.mp4</code></td><td>on, off</td><td>on</td></tr>
 </table></div>
 <h2 id="notifications">Notifications</h2>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Desktop notifications</td><td><code>notifications.desktop</code></td><td>on, off</td><td>on</td></tr>
-<tr><td>Only when unfocused</td><td><code>notifications.unfocused</code></td><td>on, off</td><td>on</td></tr>
+<tr id="notifications.desktop"><td>Desktop notifications</td><td><code>notifications.desktop</code></td><td>on, off</td><td>on</td></tr>
+<tr id="notifications.unfocused"><td>Only when unfocused</td><td><code>notifications.unfocused</code></td><td>on, off</td><td>on</td></tr>
 </table></div>
 <h3>Mentions</h3>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Mentions</td><td><code>notifications.mentions</code></td><td>all open channels, current channel, none</td><td>all open channels</td></tr>
-<tr><td>Sound</td><td><code>notifications.sound</code></td><td>none, chime, knock</td><td>none</td></tr>
+<tr id="notifications.mentions"><td>Mentions</td><td><code>notifications.mentions</code></td><td>all open channels, current channel, none</td><td>all open channels</td></tr>
+<tr id="notifications.sound"><td>Sound</td><td><code>notifications.sound</code></td><td>none, chime, knock</td><td>none</td></tr>
 </table></div>
 <h3>Channels</h3>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Goes live</td><td><code>notifications.live</code></td><td>any number of words</td><td></td></tr>
-<tr><td>Changes category</td><td><code>notifications.category</code></td><td>any number of words</td><td></td></tr>
+<tr id="notifications.live"><td>Goes live</td><td><code>notifications.live</code></td><td>any number of words</td><td></td></tr>
+<tr id="notifications.category"><td>Changes category</td><td><code>notifications.category</code></td><td>any number of words</td><td></td></tr>
 </table></div>
 <h2 id="account">Account</h2>
 <div class="table"><table>
 <tr><th>Setting</th><th>In the file</th><th>Values</th><th>Default</th></tr>
-<tr><td>Client ID <span class="tag">advanced</span></td><td><code>account.client-id</code></td><td>text</td><td></td></tr>
+<tr id="account.client-id"><td>Client ID <span class="tag">advanced</span></td><td><code>account.client-id</code></td><td>text</td><td></td></tr>
 </table></div>
 
 </main>
