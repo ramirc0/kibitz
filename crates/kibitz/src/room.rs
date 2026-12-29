@@ -584,10 +584,7 @@ impl Room {
                         None => div().child(name.clone()).into_any_element(),
                     };
                     match words.pop_if(|_| *is_stacked) {
-                        Some(below) => {
-                            let above = div().absolute().inset_0().flex().justify_center().child(emote);
-                            words.push(div().relative().child(below).child(above).into_any_element());
-                        }
+                        Some(below) => words.push(stacked(below, emote).into_any_element()),
                         None => words.push(emote),
                     }
                 }
@@ -633,6 +630,12 @@ impl Room {
         }
         words
     }
+}
+
+/// Two emotes, one on top of the other. Both take the width of the wider one.
+fn stacked(below: AnyElement, above: AnyElement) -> Div {
+    let place = |emote| div().col_start(1).row_start(1).flex().justify_center().items_center().child(emote);
+    div().grid().child(place(below)).child(place(above))
 }
 
 /// The length in bytes from which a word may be wider than chat.
@@ -931,6 +934,27 @@ mod tests {
         cx.run_until_parked();
         let row = window.read_with(cx, |room, _| room.cursor_area.get()).expect("an open window");
         assert!(row.size.height >= px(60.0), "{row:?}");
+    }
+
+    #[gpui::test]
+    fn a_wide_emote_on_a_narrow_one_covers_nothing_else(cx: &mut gpui::TestAppContext) {
+        struct Stack;
+        impl Render for Stack {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let emote = |width: f32, name: &'static str| {
+                    div().w(px(width)).h(px(20.0)).flex_none().debug_selector(|| name.to_owned()).into_any_element()
+                };
+                let name = div().w(px(50.0)).flex_none();
+                div().flex().child(name).child(stacked(emote(20.0, "below"), emote(60.0, "above")).flex_none())
+            }
+        }
+        let window = cx.add_window(|_, _| Stack);
+        cx.run_until_parked();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let mut place = |name| cx.debug_bounds(name).expect("an emote");
+        let (below, above) = (place("below"), place("above"));
+        assert_eq!((above.left(), above.size.width), (px(50.0), px(60.0)));
+        assert_eq!((below.center(), below.size.width), (above.center(), px(20.0)));
     }
 
     #[gpui::test]
