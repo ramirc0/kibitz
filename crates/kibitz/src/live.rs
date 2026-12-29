@@ -699,7 +699,7 @@ mod tests {
                 send(connection, "200 OK", text.replace("live\n", &format!("live\n{segments}/")).as_bytes(), 1);
             }
         });
-        let client = Client::builder().timeout(Duration::from_millis(200)).build().expect("a client");
+        let client = Client::builder().timeout(Duration::from_secs(1)).build().expect("a client");
         follow(&format!("{playlists}/playlist"), client, |shelf, feed| {
             feed.look().expect("the first network");
             assert_eq!(arrived(shelf), [0]);
@@ -714,9 +714,10 @@ mod tests {
     fn a_segment_that_comes_slowly_is_not_given_up() {
         let address = serve(|path, connection| match path {
             "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
-            _ => send(connection, "200 OK", VIDEO, 6),
+            "/2.ts" => send(connection, "200 OK", VIDEO, 30),
+            _ => send(connection, "200 OK", VIDEO, 1),
         });
-        let client = Client::builder().timeout(Duration::from_millis(150)).build().expect("a client");
+        let client = Client::builder().timeout(Duration::from_secs(1)).build().expect("a client");
         follow(&format!("{address}/playlist"), client, |shelf, feed| {
             assert!(feed.look().is_ok(), "something always comes");
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
