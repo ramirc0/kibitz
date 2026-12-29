@@ -22,7 +22,6 @@ gpui-component = "1.1.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "runtime_shaders"] }
 futures = "0.3"
 kdl = "6.7"
-notify-rust = "4.19"
 keyring = "4.2"
 log = "0.4"
 notify = "9"
@@ -44,8 +43,10 @@ libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.4", features = ["blocking"] }
+zbus = { version = "6.9", default-features = false, features = ["default-rt", "proxy"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+notify-rust = "4.19"
 objc2-core-foundation = "0.3.2"
 objc2-core-video = "0.3.2"
 objc2-video-toolbox = "0.3.2"

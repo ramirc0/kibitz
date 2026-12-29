@@ -3879,6 +3879,7 @@ dependencies = [
  "unicode-segmentation",
  "wayland-client",
  "wayland-protocols-misc",
+ "zbus 6.9.0",
 ]
 
 [[package]]
