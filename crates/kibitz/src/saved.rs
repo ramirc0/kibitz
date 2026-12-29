@@ -40,9 +40,15 @@ pub fn about_line(info: &Info) -> String {
     format!("{}\n", json!({ "title": info.title.as_ref(), "category": info.category.as_ref() }))
 }
 
+/// Reads a file that lies beside the video. After a crash, it can end in the middle of a letter.
+fn read(folder: &Path, file: &str) -> String {
+    let bytes = fs::read(folder.join("notes").join(file)).unwrap_or_default();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// Reads what the channel said about the recording in `folder`.
 pub fn read_about(folder: &Path) -> About {
-    let text = fs::read_to_string(folder.join("notes").join(ABOUT)).unwrap_or_default();
+    let text = read(folder, ABOUT);
     let mut about = About::default();
     for value in text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
         let field = |name: &str| SharedString::from(value[name].as_str().unwrap_or_default().to_owned());
@@ -58,7 +64,7 @@ pub fn read_about(folder: &Path) -> About {
 
 /// Reads the messages of the recording in `folder`, the oldest first.
 pub fn read_chat(folder: &Path) -> Vec<Line> {
-    let text = fs::read_to_string(folder.join("notes").join(CHAT)).unwrap_or_default();
+    let text = read(folder, CHAT);
     let mut lines: Vec<Line> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
     lines.sort_by_key(|line| line.sent);
     lines
@@ -66,10 +72,7 @@ pub fn read_chat(folder: &Path) -> Vec<Line> {
 
 /// Whether the messages or titles of the recording in `folder` contain `wanted`, which is in small letters.
 pub fn mentions(folder: &Path, wanted: &str) -> bool {
-    [ABOUT, CHAT].iter().any(|file| {
-        let text = fs::read_to_string(folder.join("notes").join(file)).unwrap_or_default();
-        text.to_lowercase().contains(wanted)
-    })
+    [ABOUT, CHAT].iter().any(|file| read(folder, file).to_lowercase().contains(wanted))
 }
 
 /// The chat of a recording that plays.
@@ -130,6 +133,20 @@ mod tests {
         let hex = |line: &Line| line.color.map(|color| u32::from(gpui::Rgba::from(color)));
         assert_eq!((hex(&read), &read.answers), (hex(&line), &line.answers));
         assert_eq!((read.id, read.pieces, read.sent), (line.id, line.pieces, line.sent));
+    }
+
+    #[test]
+    fn a_damaged_byte_costs_one_message() {
+        let folder = std::env::temp_dir().join(format!("saved-{}", std::process::id()));
+        fs::create_dir_all(folder.join("notes")).expect("a folder");
+        let line = chat_line(&Line { text: "hello".to_owned(), ..Line::made_up(1) });
+        // Power went away in the middle of an emoji.
+        let cut = &"\u{1f600}".as_bytes()[..2];
+        fs::write(folder.join("notes").join(CHAT), [line.as_bytes(), cut, b"\n", line.as_bytes()].concat())
+            .expect("a file");
+        let found = (read_chat(&folder).len(), mentions(&folder, "hello"));
+        fs::remove_dir_all(&folder).expect("a folder");
+        assert_eq!(found, (2, true));
     }
 
     #[test]
