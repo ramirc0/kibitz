@@ -6,12 +6,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use anyhow::Result;
 use recorder::{Library, Outcome, Recording};
 use serde::{Deserialize, Serialize};
 
 use crate::channel::EndOnDrop;
 use crate::chat::Line;
 use crate::info::Info;
+use crate::live::is_unreachable;
+use crate::log_file::Problem;
 use crate::moment::Moment;
 use crate::saved::{ABOUT, CHAT, about_line, chat_line};
 use crate::segment::{Segment, Shelf, Trouble};
@@ -163,23 +166,41 @@ fn lock(progress: &Mutex<Progress>) -> MutexGuard<'_, Progress> {
     progress.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Since when Twitch says that there is no stream. Without a connection, nobody knows.
+#[derive(Default)]
+struct Absence(Option<Instant>);
+
+impl Absence {
+    /// Notes what came of looking for the stream at `now`.
+    fn note<T>(&mut self, found: &Result<T>, now: Instant) {
+        match found {
+            Err(error) if !is_unreachable(error) => drop(self.0.get_or_insert(now)),
+            _ => self.0 = None,
+        }
+    }
+
+    fn is_over(&self, now: Instant) -> bool {
+        self.0.is_some_and(|since| now - since >= PATIENCE)
+    }
+}
+
 /// Puts a stream on `shelf`, and looks for it again when it breaks off.
 fn follow(name: &str, shelf: &Shelf, ended: &AtomicBool) {
-    let mut lost = Instant::now();
-    while !ended.load(Ordering::Relaxed) && lost.elapsed() < PATIENCE {
-        match Source::open(name) {
-            Ok(source) => {
-                shelf.note_trouble(None);
-                let from = shelf.newest();
-                if let Err(error) = source.follow(Quality::Recorded, shelf, from, ended) {
-                    log::warn!("the recording of {name} lost its stream: {error:#}");
-                }
-                lost = Instant::now();
+    let (mut absence, mut problem) = (Absence::default(), Problem::default());
+    while !ended.load(Ordering::Relaxed) && !absence.is_over(Instant::now()) {
+        let source = Source::open(name);
+        absence.note(&source, Instant::now());
+        if let Some(problem) = problem.if_new(&source) {
+            log::info!("the recording of {name} waits for its stream: {problem}");
+        }
+        if let Ok(source) = source {
+            shelf.note_trouble(None);
+            if let Err(error) = source.follow(Quality::Recorded, shelf, shelf.newest(), ended) {
+                log::warn!("the recording of {name} lost its stream: {error:#}");
             }
-            Err(error) => log::info!("the recording of {name} waits for its stream: {error:#}"),
         }
         if !ended.load(Ordering::Relaxed) {
-            shelf.note_trouble(Some(Trouble::Lost(lost)));
+            shelf.note_trouble(Some(Trouble::Lost(Instant::now())));
             thread::sleep(RETRY);
         }
     }
@@ -394,6 +415,24 @@ mod tests {
             trial.segment_at(2);
             trial.reaches(State::Running);
         });
+    }
+
+    #[test]
+    fn time_without_a_connection_does_not_end_a_recording() {
+        let (start, mut absence) = (Instant::now(), Absence::default());
+        let mut is_over_after = |answers: &[(u64, &Result<()>)]| {
+            absence.0 = None;
+            let answers = answers.iter().map(|(second, answer)| (start + Duration::from_secs(*second), answer));
+            answers.fold(false, |is_over, (now, answer)| {
+                absence.note(answer, now);
+                is_over || absence.is_over(now)
+            })
+        };
+        let offline = Err(anyhow::anyhow!("Twitch answered 404"));
+        let unreachable = Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+        assert!(is_over_after(&[(0, &offline), (90, &offline)]));
+        assert!(!is_over_after(&[(0, &offline), (30, &Ok(())), (90, &offline)]), "it came back");
+        assert!(!is_over_after(&[(0, &unreachable), (900, &unreachable), (905, &offline)]));
     }
 
     #[test]
