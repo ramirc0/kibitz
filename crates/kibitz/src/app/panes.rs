@@ -9,7 +9,7 @@ use gpui::{
 use super::elements::{field, heading, over_window, raised, tip, tips, typed_text, watch_mouse};
 use super::labels::{Target, clickable};
 use super::player::CONTROLS_HEIGHT;
-use super::{App, Mode, Page};
+use super::{App, ChatPane, Mode, Page};
 use crate::hint;
 use crate::icons::{Icon, icon};
 use crate::keys::Command;
@@ -47,6 +47,14 @@ const LIST: f32 = 800.0;
 
 /// The width of that list with faces only.
 const FACES: f32 = 52.0;
+
+/// Gives the keys to a chat once the viewer clicks on it, and before the click does anything else.
+fn taking_keys(area: Div, pane: ChatPane, cx: &mut Context<App>) -> Div {
+    area.capture_any_mouse_down(cx.listener(move |app, _, _, cx| {
+        app.focused = pane;
+        cx.notify();
+    }))
+}
 
 impl App {
     /// Whether the layout shows one chat for all channels.
@@ -238,8 +246,13 @@ impl App {
             Pane::Names => {
                 area.flex().flex_col().justify_end().items_start().child(self.names(theme, cx)).into_any_element()
             }
-            Pane::Chat(chatters) => self.chat(area, *chatters, is_over, theme, cx).into_any_element(),
-            Pane::Mentions => self.mentions_pane(area, theme, cx).into_any_element(),
+            Pane::Chat(chatters) => {
+                let pane = if *chatters == Chatters::Last { ChatPane::Last } else { ChatPane::Current };
+                self.chat(taking_keys(area, pane, cx), *chatters, is_over, theme, cx).into_any_element()
+            }
+            Pane::Mentions => {
+                self.mentions_pane(taking_keys(area, ChatPane::Mentions, cx), theme, cx).into_any_element()
+            }
             Pane::Status => self.status(area, size.width, theme, cx).into_any_element(),
         }
     }

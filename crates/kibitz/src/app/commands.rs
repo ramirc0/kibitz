@@ -498,7 +498,7 @@ impl App {
 
     /// The room that chat keys act on. Where all channels share a chat, that is the shared one.
     pub(super) fn room(&self) -> Option<&Entity<Room>> {
-        match self.focused {
+        match self.chat_with_keys() {
             _ if matches!(self.page, Some(Page::Mentions)) => Some(&self.mentions),
             ChatPane::Mentions => Some(&self.mentions),
             ChatPane::Last if self.other_tab().is_some() => self.other_tab().map(|tab| &tab.room),
@@ -507,8 +507,13 @@ impl App {
         }
     }
 
+    /// The chat that has the keys. The one that got them last can be gone, as with another layout.
+    pub(super) fn chat_with_keys(&self) -> ChatPane {
+        if self.chat_panes().contains(&self.focused) { self.focused } else { ChatPane::Current }
+    }
+
     /// The chats on screen, from left to right and top to bottom.
-    pub(super) fn chat_panes(&self) -> Vec<ChatPane> {
+    fn chat_panes(&self) -> Vec<ChatPane> {
         fn collect(places: &[crate::layout::Place], found: &mut Vec<ChatPane>) {
             for place in places {
                 match &place.pane {
@@ -527,7 +532,7 @@ impl App {
 
     fn focus_next_chat(&mut self, cx: &mut Context<Self>) {
         let panes = self.chat_panes();
-        let place = panes.iter().position(|pane| *pane == self.focused).map_or(0, |place| place + 1);
+        let place = panes.iter().position(|pane| *pane == self.chat_with_keys()).map_or(0, |place| place + 1);
         match panes.get(place).or(panes.first()) {
             Some(_) if panes.len() < 2 => self.refuse("Only one chat", cx),
             Some(pane) => self.focused = *pane,

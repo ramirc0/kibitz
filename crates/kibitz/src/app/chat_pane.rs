@@ -71,8 +71,8 @@ impl App {
             }
         };
         let is_focused = match chatters {
-            Chatters::Last => self.focused == ChatPane::Last,
-            _ => self.focused == ChatPane::Current,
+            Chatters::Last => self.chat_with_keys() == ChatPane::Last,
+            _ => self.chat_with_keys() == ChatPane::Current,
         };
         let newer = room.as_ref().map_or(0, |room| room.read(cx).newer());
         let messages = room.map(|room| self.messages(room, is_over, cx));
@@ -201,7 +201,7 @@ impl App {
     pub(super) fn mentions_pane(&self, area: Div, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let head =
             Head { title: "Mentions".into(), note: Some("All channels".into()), counts_viewers: false, is_away: false };
-        let is_focused = self.focused == ChatPane::Mentions || matches!(self.page, Some(Page::Mentions));
+        let is_focused = self.chat_with_keys() == ChatPane::Mentions || matches!(self.page, Some(Page::Mentions));
         let messages = self.messages(self.mentions.clone(), false, cx);
         let is_empty = self.mentions.read(cx).count() == 0;
         let hint = is_empty.then(|| {
@@ -274,5 +274,46 @@ impl App {
         let sign = div().flex_none().text_color(theme.dim).child(icon(Icon::Chat, theme.scaled(15.0)));
         let line = Self::writing_line(theme).child(sign).child(self.text(theme, cx));
         Self::around_writing(theme).child(field(theme).children(self.answered(theme)).child(line)).children(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext};
+
+    use crate::app::trial::Trial;
+    use crate::chat::{Event, Line, Piece};
+
+    #[gpui::test]
+    fn keys_act_on_the_chat_that_was_clicked(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry", "offline"], cx);
+        let layouts = trial.folder.join("layouts");
+        std::fs::create_dir_all(&layouts).expect("a folder");
+        std::fs::write(layouts.join("both.kdl"), "panes {\n chat\n chat of=\"last\"\n mentions\n}").expect("a file");
+        trial.app(|app, window, cx| {
+            app.obey("reload", window, cx);
+            app.obey("layout both", window, cx);
+            let said = |text: &str| Line {
+                text: text.to_owned(),
+                pieces: vec![Piece::Word(text.to_owned().into())],
+                ..Line::made_up(0)
+            };
+            let said = ["ferry", "offline"].map(|channel| Event::Message(channel.to_owned(), said(channel)));
+            app.hear(said.into(), cx);
+        });
+        for channel in ["ferry", "offline"] {
+            let place = trial.app(|app, _, cx| {
+                let tab = app.tabs.iter().find(|tab| tab.name == channel).expect("a channel");
+                tab.room.read(cx).clickable.borrow().last().expect("a message").0.center()
+            });
+            trial.cx.simulate_click(place, Modifiers::default());
+            let picked = trial.app(|app, _, cx| Some(app.room()?.read(cx).picked()?.text.clone()));
+            assert_eq!(picked.as_deref(), Some(channel));
+        }
+        let rail = trial.app(|app, window, cx| {
+            app.obey("layout rail", window, cx);
+            app.room() == Some(&app.tabs[0].room)
+        });
+        assert!(rail, "the other chat is no longer on screen");
     }
 }
