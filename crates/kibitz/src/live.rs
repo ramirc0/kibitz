@@ -191,6 +191,20 @@ struct Archive {
     is_used: bool,
 }
 
+impl Archive {
+    /// Takes the segments away that came before. Fails once nothing from `next` on has come for too long.
+    fn leave_new(&mut self, playlist: &mut MediaPlaylist, next: Option<Moment>) -> Result<()> {
+        let taken = playlist.segments.iter().position(|segment| Some(&segment.url) == self.taken.as_ref());
+        playlist.segments.drain(..taken.map_or(0, |taken| taken + 1));
+        if !new_segments(playlist, next).is_empty() {
+            self.waits_since = None;
+        } else if self.waits_since.get_or_insert_with(Instant::now).elapsed() > ARCHIVE_PATIENCE {
+            bail!("nothing new came");
+        }
+        Ok(())
+    }
+}
+
 /// Brings the segments of one quality from Twitch to a shelf.
 struct Feed<'a> {
     session: &'a Session,
@@ -254,13 +268,11 @@ impl Feed<'_> {
                 break;
             }
             self.note_arrival(start + segment.duration, segment.duration, listed, asked.elapsed().as_secs_f64());
+            if self.archive.is_used {
+                self.archive.taken = Some(segment.url.clone());
+            }
             match Segment::read(bytes, start, segment.duration) {
-                Ok(arrived) => {
-                    if self.archive.is_used {
-                        self.archive.taken = Some(segment.url.clone());
-                    }
-                    self.take(arrived);
-                }
+                Ok(arrived) => self.take(arrived),
                 // Twitch sends segments without a picture when a stream breaks off.
                 Err(error) => log::info!("a segment of {} cannot be read: {error:#}", self.session.channel),
             }
@@ -337,14 +349,8 @@ impl Feed<'_> {
         date_archive(&mut playlist, &text);
         // The stream goes on, and what follows comes from there.
         playlist.end_list = false;
-        let taken = playlist.segments.iter().position(|segment| Some(&segment.url) == self.archive.taken.as_ref());
-        playlist.segments.drain(..taken.map_or(0, |taken| taken + 1));
         self.archive.url = Some(url);
-        if taken.is_none() || !playlist.segments.is_empty() {
-            self.archive.waits_since = None;
-        } else if self.archive.waits_since.get_or_insert_with(Instant::now).elapsed() > ARCHIVE_PATIENCE {
-            bail!("nothing new came");
-        }
+        self.archive.leave_new(&mut playlist, self.next.map(|next| next + -DATE_ERROR))?;
         Ok(playlist)
     }
 
@@ -582,6 +588,17 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn an_archive_that_stopped_early_is_given_up() {
+        let long_ago = Instant::now().checked_sub(ARCHIVE_PATIENCE + Duration::from_secs(1));
+        let waits = |next: i64| {
+            let mut archive = Archive { waits_since: long_ago, ..Archive::default() };
+            archive.leave_new(&mut playlist(), Some(Moment(next * 1_000_000))).is_ok()
+        };
+        assert!(waits(8), "a segment is new");
+        assert!(!waits(11), "the last one ends at 10 s");
     }
 
     #[test]
