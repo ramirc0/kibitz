@@ -58,7 +58,9 @@ pub struct LibraryPage {
 
 /// What belongs to a tab that plays a recording.
 pub struct Replay {
-    /// The name of the channel as it writes it.
+    /// The name of the channel on Twitch.
+    pub login: SharedString,
+    /// What it is of: the name of the channel as it writes it, and whether this is a clip.
     pub channel: SharedString,
     /// What the channel said about it.
     pub about: About,
@@ -79,7 +81,7 @@ impl LibraryPage {
 
     /// The channels that the recordings are of.
     pub fn channels(&self) -> impl Iterator<Item = String> {
-        self.all.iter().map(|(saved, _)| saved.name.strip_suffix(CLIP).unwrap_or(&saved.name).to_owned())
+        self.all.iter().map(|(saved, _)| channel_of(saved).to_owned())
     }
 
     /// The titles of all recordings.
@@ -119,6 +121,11 @@ impl Shares {
 
 fn is_clip(saved: &Saved) -> bool {
     saved.name.ends_with(CLIP)
+}
+
+/// The name on Twitch of the channel that a recording or a clip is of.
+fn channel_of(saved: &Saved) -> &str {
+    saved.name.strip_suffix(CLIP).unwrap_or(&saved.name)
 }
 
 /// What the still of a recording is called among all images.
@@ -384,13 +391,15 @@ impl App {
         if pieces.is_empty() {
             return self.refuse("Cannot be played", cx);
         }
-        let name: SharedString = format!("{}, {}", saved.name, day(saved)).into();
+        let name: SharedString = saved.folder.file_name().unwrap_or_default().to_string_lossy().into_owned().into();
         self.close_page(cx);
         if let Some(place) = self.tabs.iter().position(|tab| tab.name == name) {
             return self.watch(place, window, cx);
         }
+        let login = channel_of(saved);
         let replay = Replay {
-            channel: self.display_name(&saved.name),
+            login: login.to_owned().into(),
+            channel: format!("{}{}", self.display_name(login), if is_clip(saved) { CLIP } else { "" }).into(),
             about: read_about(&saved.folder),
             started: day(saved).into(),
             chat: SavedChat::default(),
@@ -430,6 +439,7 @@ impl App {
     /// Lets the chat of recordings follow their pictures.
     pub(super) fn move_saved_chat(&mut self, cx: &mut Context<Self>) {
         let kept = kept_messages(cx);
+        let own_name = self.account.as_ref().map(|account| account.login.as_str());
         for tab in &mut self.tabs {
             let (Some(replay), Some(screen)) = (&mut tab.replay, &tab.screen) else { continue };
             let Some(next) = replay.chat.go_to(screen.moment().0 / 1000) else { continue };
@@ -440,7 +450,7 @@ impl App {
             let mut lines = replay.chat.lines(places).to_vec();
             self.chat.fetch_images_of(&lines);
             for line in &mut lines {
-                line.verdict = self.setup.filters.verdict(line, &tab.name, None);
+                line.verdict = self.setup.filters.verdict(line, &replay.login, own_name);
             }
             tab.room.update(cx, |room, cx| {
                 if starts_over {
@@ -528,7 +538,7 @@ impl App {
         }
         if shown.len() > recordings {
             let clips = shown.iter().enumerate().skip(recordings).map(|(place, (saved, _))| {
-                let channel = self.display_name(saved.name.strip_suffix(CLIP).unwrap_or(&saved.name));
+                let channel = self.display_name(channel_of(saved));
                 let facts = format!("{:.0} s, {}, {}", saved.seconds, size(saved.size), when(saved));
                 let clip = div()
                     .id(("clip", place))
@@ -718,7 +728,62 @@ fn keys_for(saved: &Saved) -> Vec<(Icon, &'static str, &'static str)> {
 mod tests {
     use std::time::SystemTime;
 
+    use gpui::TestAppContext;
+    use recorder::Rules;
+
     use super::*;
+    use crate::app::trial::Trial;
+    use crate::chat::Line;
+    use crate::filter::Verdict;
+    use crate::record::RATE;
+    use crate::saved::{CHAT, chat_line};
+
+    /// Makes recordings with these names, and plays them.
+    fn record(names: &[&str], trial: &Trial) -> Vec<Saved> {
+        let rules = Rules { floor: 0, ..Rules::default() };
+        let library = Library::open(&trial.folder.join("recordings"), rules).expect("a library");
+        for name in names {
+            let mut recording = library.record(name, RATE);
+            let video = include_bytes!("../../tests/files/stage/ferry/three-keyframes.ts");
+            let start = Moment::now();
+            recording.write(video, start.0, 6.0).expect("a disk");
+            let line = Line { sent: start.0 / 1000, text: "hello".to_owned(), ..Line::default() };
+            recording.write_note(CHAT, chat_line(&line).as_bytes()).expect("a disk");
+        }
+        library.saved().expect("recordings")
+    }
+
+    #[gpui::test]
+    fn each_clip_plays_in_a_tab_of_its_channel(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &[], cx);
+        for clip in record(&["ferry clip"; 2], &trial) {
+            trial.app(|app, window, cx| app.play(&clip, window, cx));
+        }
+        let channels: Vec<_> =
+            trial.app(|app, _, _| app.tabs.iter().map(|tab| tab.channel_name().to_string()).collect());
+        assert_eq!(channels, ["ferry"; 2]);
+        assert_eq!(trial.app(|app, _, _| app.choices(&crate::settings::ALWAYS)), ["ferry"]);
+    }
+
+    #[gpui::test]
+    fn a_filter_for_a_channel_counts_in_its_recordings(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &[], cx);
+        trial.app(|app, _, cx| app.add_filter("hide word hello in=ferry", cx));
+        let recordings = record(&["ferry"], &trial);
+        trial.app(|app, window, cx| app.play(&recordings[0], window, cx));
+        for _ in 0..3 {
+            trial.pass(Duration::from_millis(100));
+        }
+        let said = |trial: &mut Trial| {
+            trial.app(|app, _, cx| {
+                let room = app.tabs[0].room.read(cx);
+                room.between(0, i64::MAX).map(|line| line.verdict).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(said(&mut trial), [Verdict::Hide]);
+        trial.app(|app, _, cx| app.judge_again(cx));
+        assert_eq!(said(&mut trial), [Verdict::Hide]);
+    }
 
     fn saved(size: u64) -> Saved {
         Saved {

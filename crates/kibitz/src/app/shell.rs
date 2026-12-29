@@ -51,7 +51,7 @@ impl App {
         let tabs = self.tabs.iter().map(|tab| {
             let info = tab.info.as_ref();
             OpenTab {
-                channel: tab.channel_name().to_owned(),
+                channel: tab.channel_name().to_string(),
                 is_recording: tab.replay.is_some(),
                 live: info.is_some_and(|info| info.since.is_some()),
                 title: info.map(|info| info.title.to_string()).unwrap_or_default(),
@@ -70,7 +70,7 @@ impl App {
         let status = Status {
             running: true,
             window: self.has_window,
-            watching: watched.map(|tab| tab.channel_name().to_owned()),
+            watching: watched.map(|tab| tab.channel_name().to_string()),
             tabs: tabs.collect(),
             recording: recording.collect(),
             room: self.desk.room.map(Into::into),

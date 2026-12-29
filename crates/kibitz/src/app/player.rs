@@ -236,7 +236,7 @@ impl App {
             (None, Some(info)) => info.title.to_string(),
             (None, None) => String::new(),
         };
-        let showing = Showing { channel: tab.name.to_string(), title, is_paused: is_paused(tab) };
+        let showing = Showing { channel: tab.title().to_string(), title, is_paused: is_paused(tab) };
         if let Some(keys) = &mut self.media_keys {
             keys.tell(showing);
         }

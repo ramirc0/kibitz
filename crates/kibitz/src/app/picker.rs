@@ -86,6 +86,7 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let index = self.tabs.iter().position(|tab| tab.name == *channel);
+        let login = index.map_or(channel, |index| self.tabs[index].channel_name());
         let info = self.info_of(channel);
         let is_live = info.is_some_and(|info| info.since.is_some());
         let what = match info {
@@ -95,7 +96,7 @@ impl App {
         };
         let title: SharedString = match (info, index) {
             (Some(info), _) => info.name.clone(),
-            (None, Some(_)) => channel.clone(),
+            (None, Some(index)) => self.tabs[index].title(),
             (None, None) => format!("Open twitch.tv/{channel}").into(),
         };
         let viewers = info.filter(|_| is_live).map(|info| viewers(info.viewers, theme));
@@ -110,7 +111,7 @@ impl App {
                 .child(sign)
                 .into_any_element()
         } else {
-            face(info, channel, theme.scaled(24.0), theme, cx).into_any_element()
+            face(self.info_of(login), login, theme.scaled(24.0), theme, cx).into_any_element()
         };
         let number = index.map(|index| {
             div().flex_none().min_w(theme.scaled(10.0)).text_color(theme.faint).child((index + 1).to_string())

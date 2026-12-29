@@ -188,6 +188,7 @@ enum ChatPane {
 /// An open channel, and its screen while it is visible.
 struct Tab {
     channel: Channel,
+    /// What tells it from all other tabs. That is the name of its channel, unless a recording plays here.
     name: SharedString,
     info: Option<Info>,
     screen: Option<Screen>,
@@ -214,8 +215,8 @@ struct Tab {
 
 impl Tab {
     /// The name of its channel on Twitch, also while a recording plays here.
-    fn channel_name(&self) -> &str {
-        self.name.split(',').next().unwrap_or_default()
+    fn channel_name(&self) -> &SharedString {
+        self.replay.as_ref().map_or(&self.name, |replay| &replay.login)
     }
 }
 
@@ -747,7 +748,7 @@ impl App {
             let tab = self.tabs.iter().find(|tab| tab.room == *room);
             room.update(cx, |room, _| {
                 room.judge(|line| {
-                    let channel = line.origin.as_ref().or(tab.map(|tab| &tab.name));
+                    let channel = line.origin.as_ref().or(tab.map(Tab::channel_name));
                     filters.verdict(line, channel.map_or("", |name| name), self.own_name())
                 });
             });
@@ -1070,7 +1071,7 @@ impl App {
 
     /// Names the window after the channel whose picture shows.
     fn name_window(&mut self, window: &mut Window) {
-        let title = self.tabs.get(self.watched()).map_or("Kibitz".into(), |tab| tab.name.clone());
+        let title = self.tabs.get(self.watched()).map_or("Kibitz".into(), Tab::title);
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;

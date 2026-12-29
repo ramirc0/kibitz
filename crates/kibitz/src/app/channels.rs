@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    ScrollEvent, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Window, black, div, img,
+    Pixels, ScrollEvent, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Window, black, div, img,
     prelude::FluentBuilder, px, relative,
 };
 
@@ -72,6 +72,11 @@ impl Tab {
 }
 
 impl App {
+    /// The face of the channel, also while a recording plays.
+    fn face_of(&self, tab: &Tab, size: Pixels, theme: &Theme, cx: &gpui::App) -> AnyElement {
+        face(self.info_of(tab.channel_name()), tab.channel_name(), size, theme, cx)
+    }
+
     /// Signs behind a name: mentions, a recording, and a pinned picture.
     pub(super) fn marks(&self, index: usize, theme: &Theme) -> Vec<Div> {
         let tab = &self.tabs[index];
@@ -98,8 +103,7 @@ impl App {
             let is_current = index == self.current;
             let is_filled = is_current && theme.current_tab == CurrentTab::Filled;
             let number_color = if is_filled { theme.on_current } else { theme.faint };
-            let face =
-                theme.has_faces_in_tabs.then(|| face(tab.info.as_ref(), &tab.name, theme.scaled(22.0), theme, cx));
+            let face = theme.has_faces_in_tabs.then(|| self.face_of(tab, theme.scaled(22.0), theme, cx));
             let mut one = div()
                 .id(("tab", index))
                 .group("tab")
@@ -232,7 +236,7 @@ impl App {
             let row = row().id(("face", index)).cursor_pointer().hover(|row| row.bg(theme.picked));
             row.child(clickable(&self.areas.clickable, Target::Channel(index)))
                 .children((index == self.current).then(mark))
-                .child(face(tab.info.as_ref(), tab.channel_name(), theme.scaled(30.0), theme, cx))
+                .child(self.face_of(tab, theme.scaled(30.0), theme, cx))
                 .tooltip(hint::with_key(tab.title(), (index + 1).to_string()))
                 .on_click(cx.listener(move |app, _, window, cx| app.watch(index, window, cx)))
         });
@@ -301,7 +305,10 @@ impl App {
             .rounded(theme.radius)
             .cursor_pointer()
             .hover(|row| row.bg(theme.picked.opacity(0.6)))
-            .children(theme.has_faces_in_list.then(|| face(info, channel, theme.scaled(30.0), theme, cx)))
+            .children(theme.has_faces_in_list.then(|| match index {
+                Some(index) => self.face_of(&self.tabs[index], theme.scaled(30.0), theme, cx),
+                None => face(info, channel, theme.scaled(30.0), theme, cx),
+            }))
             .child(div().flex_1().min_w_0().child(first).child(second));
         if is_current && theme.current_tab == CurrentTab::Underlined {
             row = row.child(
@@ -603,7 +610,6 @@ impl App {
     pub(super) fn caption_line(&self, theme: &Theme, cx: &gpui::App) -> Div {
         let Some(tab) = self.tabs.get(self.watched()) else { return div() };
         let (title, facts) = self.about(tab, theme);
-        let info = self.info_of(tab.channel_name());
         div()
             .size_full()
             .flex()
@@ -613,7 +619,7 @@ impl App {
             .bg(theme.panel)
             .text_size(theme.size)
             .line_height(theme.size * 1.7)
-            .child(face(info, tab.channel_name(), theme.scaled(24.0), theme, cx))
+            .child(self.face_of(tab, theme.scaled(24.0), theme, cx))
             .child(
                 div()
                     .flex_none()

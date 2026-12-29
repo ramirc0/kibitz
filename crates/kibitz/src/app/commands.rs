@@ -442,7 +442,7 @@ impl App {
             Command::PlayFromMessage => self.play_from_message(window, cx),
             Command::Pause => self.on_screen(Screen::pause_or_go_on),
             Command::Record => {
-                let name = self.tabs[self.current].channel_name().to_owned();
+                let name = self.tabs[self.current].channel_name().to_string();
                 let note = match self.record(&name, cx) {
                     Ok(true) => {
                         self.recorded_lately = Some((name, Instant::now() + CARD));
@@ -537,7 +537,7 @@ impl App {
 
     /// Puts the current channel on a list, or takes it from there.
     fn toggle_channel(&mut self, setting: &'static Setting, title: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let name = SharedString::from(self.tabs[self.current].channel_name().to_owned());
+        let name = self.tabs[self.current].channel_name().clone();
         let mut names = self.setup.settings.words(setting);
         let was_there = names.contains(&name);
         if was_there {
@@ -605,23 +605,19 @@ impl App {
     }
 
     fn pin(&mut self, cx: &mut Context<Self>) {
-        self.pinned = match self.pinned {
-            Some(_) => None,
-            None => Some(self.tabs[self.current].name.clone()),
-        };
-        match self.pinned.clone() {
-            Some(name) => self.say(format!("Pinned {name}"), cx),
-            None => {
-                self.arrive(false);
-                self.say("Unpinned", cx);
-            }
+        if self.pinned.take().is_some() {
+            self.arrive(false);
+            return self.say("Unpinned", cx);
         }
+        let tab = &self.tabs[self.current];
+        self.pinned = Some(tab.name.clone());
+        self.say(format!("Pinned {}", tab.title()), cx);
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_draft(cx);
         let place = self.current;
-        let note = format!("{} is closed", self.tabs[place].name);
+        let note = format!("{} is closed", self.tabs[place].title());
         self.forget_tab(place);
         if self.tabs.is_empty() {
             (self.current, self.last) = (0, None);

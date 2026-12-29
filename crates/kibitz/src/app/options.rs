@@ -12,7 +12,7 @@ use super::elements::{
 };
 use super::panes::keeping_focus;
 use super::player::{Area, share_along, slider};
-use super::{App, Ask, Mode, Page};
+use super::{App, Ask, Mode, Page, Tab};
 use crate::filter::{SUBJECTS, VERDICTS, rule};
 use crate::hint;
 use crate::icons::{Icon, icon};
@@ -532,7 +532,7 @@ impl App {
         } else if is_layout {
             choices.extend(self.setup.layouts.iter().map(|(name, _)| name.clone()));
         } else if is_channels {
-            choices.extend(self.tabs.iter().map(|tab| tab.name.clone()));
+            choices.extend(self.tabs.iter().map(|tab| tab.channel_name().clone()));
             choices.extend(self.setup.settings.words(setting));
             let mut known = std::collections::HashSet::new();
             choices.retain(|choice| known.insert(choice.clone()));
@@ -755,7 +755,8 @@ impl App {
             }
             Row::Filter(place) => {
                 let filter = &self.setup.filters.0[place];
-                let counts = self.tabs.iter().map(|tab| tab.room.read(cx).count_of(filter, &tab.name, self.own_name()));
+                let count_in = |tab: &Tab| tab.room.read(cx).count_of(filter, tab.channel_name(), self.own_name());
+                let counts = self.tabs.iter().map(count_in);
                 let count: usize = counts.sum();
                 let verdict =
                     div().w(theme.scaled(76.0)).flex_none().text_color(theme.dim).child(capitalized(filter.verdict()));
