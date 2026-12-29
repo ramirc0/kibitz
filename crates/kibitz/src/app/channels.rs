@@ -31,8 +31,14 @@ const STILL: f32 = 120.0;
 /// The least height of a pane in which the header of a channel has room.
 const HEADER: f32 = 112.0;
 
+/// The least height of a pane in which the headers of two channels have room below each other.
+const TWO_HEADERS: f32 = 300.0;
+
 /// The width below which that header has no buttons.
 const NARROW_HEADER: f32 = 620.0;
+
+/// The least width at which it shows the face of the channel.
+const WIDTH_WITH_FACE: f32 = 300.0;
 
 /// Texts and emoji of a title that lie in boxes of their own. With one for each, a title could fill the stack.
 const NESTED: usize = 16;
@@ -562,10 +568,15 @@ impl App {
         let second = self.tabs.iter().position(|tab| Some(&tab.name) == self.second.as_ref());
         let shown: Vec<usize> =
             self.tabs.get(self.watched()).map(|_| self.watched()).into_iter().chain(second).collect();
-        let width = room.width / shown.len().max(1) as f32;
-        let headers = shown.into_iter().map(|index| self.channel_header(index, width, theme, cx));
+        let is_column = px(room.height) >= theme.scaled(TWO_HEADERS);
+        let width = if is_column { room.width } else { room.width / shown.len().max(1) as f32 };
+        let headers = shown.into_iter().map(|index| {
+            let part = div().flex().min_w_0().child(self.channel_header(index, width, theme, cx));
+            if is_column { part.w_full() } else { part.flex_1() }
+        });
         let headers = headers.collect::<Vec<_>>();
         let area = div().size_full().flex().items_start().gap(theme.scaled(10.0)).p(theme.scaled(10.0));
+        let area = if is_column { area.flex_col() } else { area };
         area.text_size(theme.size).line_height(theme.line_height).children(headers)
     }
 
@@ -580,6 +591,7 @@ impl App {
             div().flex().items_center().gap(theme.scaled(9.0)).child(heading(tab.title(), 20.0, theme).truncate());
         let title_size = theme.size * (15.0 / 13.0);
         let mut texts = div()
+            .debug_selector(|| format!("header {index}"))
             .flex_1()
             .min_w_0()
             .child(heading.children(self.marks(index, theme)))
@@ -594,7 +606,7 @@ impl App {
                 let category = chip("", theme).gap(theme.scaled(8.0)).overflow_hidden().text_color(theme.text);
                 let category = category.when(has_cover, |category| category.pl_0()).children(cover);
                 let category = category.children((!has_cover).then(|| icon(Icon::Category, theme.scaled(14.0))));
-                category.child(live.category.clone())
+                category.max_w_full().child(div().min_w_0().truncate().child(live.category.clone()))
             });
             let tags = live.tags.iter().map(|tag| chip(tag.clone(), theme));
             let chips = div()
@@ -616,7 +628,8 @@ impl App {
             .px(theme.scaled(18.0))
             .py(theme.scaled(14.0));
         if px(width) < theme.scaled(NARROW_HEADER) {
-            return header.child(face).child(texts.child(facts.mt(theme.scaled(6.0))));
+            let face = (px(width) >= theme.scaled(WIDTH_WITH_FACE)).then_some(face);
+            return header.children(face).child(texts.child(facts.mt(theme.scaled(6.0))));
         }
         let can_act = tab.replay.is_none() && index == self.current;
         let buttons = can_act.then(|| self.channel_buttons(tab, theme, cx));
@@ -796,6 +809,21 @@ mod tests {
             check(&mut trial, "a new start");
             trial.cx.simulate_resize(size(px(1280.0), px(400.0)));
             check(&mut trial, "a lower window");
+        }
+    }
+
+    #[gpui::test]
+    fn headers_of_two_channels_have_room_for_their_texts(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry", "offline"], cx);
+        trial.press("s");
+        for (width, height) in [(1920.0, 1200.0), (1280.0, 800.0)] {
+            trial.cx.simulate_resize(size(px(width), px(height)));
+            trial.pass(Duration::from_millis(20));
+            for header in ["header 0", "header 1"] {
+                let header = trial.cx.debug_bounds(header).expect("a header");
+                assert!(header.size.width > px(160.0), "{header:?} in {width} x {height}");
+                assert!(header.bottom() < px(height), "{header:?} in {width} x {height}");
+            }
         }
     }
 
