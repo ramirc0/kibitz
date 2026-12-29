@@ -622,7 +622,7 @@ impl Library {
         let mut freed = 0;
         while freed < wanted {
             let size = match self.delete_oldest(shared)? {
-                0 => self.cut_beginning(&shared.running)?,
+                0 => self.cut_beginning(shared)?,
                 size => size,
             };
             if size == 0 {
@@ -658,21 +658,21 @@ impl Library {
         Ok(0)
     }
 
-    /// Deletes the first part of the largest running recording, and says how large it was.
+    /// Deletes the first part of the largest running recording that is neither kept nor playing. Says how large it was.
     ///
     /// The newest two parts stay. One of them is being written.
-    fn cut_beginning(&self, running: &BTreeSet<PathBuf>) -> io::Result<u64> {
-        let mut largest = (0, Vec::new());
-        for recording in self.recordings()?.iter().filter(|recording| running.contains(*recording)) {
-            let size = size_of(recording)?;
-            if size > largest.0 {
-                largest = (size, parts_of(recording)?);
+    fn cut_beginning(&self, shared: &Shared) -> io::Result<u64> {
+        let mut largest = None;
+        for recording in self.recordings()? {
+            if !shared.running.contains(&recording) || shared.plays(&recording) || recording.join(KEPT).exists() {
+                continue;
+            }
+            if let [first, _, _, ..] = &parts_of(&recording)?[..] {
+                largest = largest.max(Some((size_of(&recording)?, first.clone())));
             }
         }
-        let [first, _, _, ..] = &largest.1[..] else {
-            return Ok(0);
-        };
-        let size = disk::taken_by(first)?;
+        let Some((_, first)) = largest else { return Ok(0) };
+        let size = disk::taken_by(&first)?;
         fs::remove_file(first)?;
         Ok(size)
     }
@@ -697,7 +697,11 @@ impl Library {
 
 impl Shared {
     fn is_in_use(&self, recording: &Path) -> bool {
-        self.running.contains(recording) || self.playing.iter().any(|playing| playing == recording)
+        self.running.contains(recording) || self.plays(recording)
+    }
+
+    fn plays(&self, recording: &Path) -> bool {
+        self.playing.iter().any(|playing| playing == recording)
     }
 }
 

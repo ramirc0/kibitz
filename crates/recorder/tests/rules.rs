@@ -67,6 +67,43 @@ fn the_loop_spares_kept_recordings_and_foreign_files() {
 }
 
 #[test]
+fn a_running_recording_that_is_kept_or_plays_does_not_lose_its_beginning() {
+    let folder = folder("beginning");
+    let library = Library::open(&folder, rules(WhenFull::DeleteOldest)).expect("a folder");
+    let mut running = library.record("running", 2048.0);
+    fill(&mut running, 1);
+    let beginning = running.folder().join("00000.ts");
+
+    library.keep(running.folder()).expect("a mark");
+    assert!(fill(&mut running, 100) < 100);
+    assert!(beginning.exists());
+
+    let playing = library.play(running.folder());
+    library.release(running.folder()).expect("no mark");
+    assert_eq!(fill(&mut running, 100), 0);
+    assert!(beginning.exists());
+
+    drop(playing);
+    assert_eq!(fill(&mut running, 100), 100);
+    assert!(!beginning.exists());
+    fs::remove_dir_all(folder).expect("cleaned up");
+}
+
+#[test]
+fn the_loop_goes_on_beside_a_large_recording_in_few_parts() {
+    let folder = folder("few-parts");
+    let library = Library::open(&folder, rules(WhenFull::DeleteOldest)).expect("a folder");
+    let mut large = library.record("large", 5000.0);
+    large.write(&[1; 10_000], 0, 2.0).expect("a disk");
+    let mut small = library.record("small", 1024.0);
+    for _ in 0..100 {
+        assert_eq!(small.write(&[1; 2048], 0, 2.0).expect("a disk"), Outcome::Saved);
+    }
+    assert!(large.folder().join("00000.ts").exists());
+    fs::remove_dir_all(folder).expect("cleaned up");
+}
+
+#[test]
 fn nothing_is_written_where_the_disk_was() {
     let folder = folder("missing");
     let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
