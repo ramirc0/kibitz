@@ -34,7 +34,7 @@ const ENTRIES = [
 {"link":"guide.html#recording","place":"Guide › Recording","text":""},
 {"link":"guide.html#recording","place":"Guide › Recording","text":"q starts and stops. Recordings take the best quality on offer, whatever the window shows. The files hold the video and sound of the stream unchanged, next to its chat."},
 {"link":"guide.html#recording","place":"Guide › Recording","text":"Ad breaks are cut out. A recording then takes the archive that Twitch keeps of the stream, in full quality. Channels that keep no archive are recorded at 360p until the break ends."},
-{"link":"guide.html#recording","place":"Guide › Recording","text":"Auto-record ( Space R ) records a channel whenever it goes live. The app has to run for that, but needs no window. A closed lid stops it if the computer goes to sleep."},
+{"link":"guide.html#recording","place":"Guide › Recording","text":"Auto-record ( Space R ) records a channel whenever a stream starts. The app has to run for that, but needs no window. A closed lid stops it if the computer goes to sleep."},
 {"link":"guide.html#recording","place":"Guide › Recording","text":"Space r lists all recordings. d d deletes one, and u restores it. It stays on the disk and in the list until the page closes, or until D ."},
 {"link":"guide.html#disk","place":"Guide › Disk space","text":""},
 {"link":"guide.html#disk","place":"Guide › Disk space","text":"Two limits hold at the same time: the room for all recordings, and the space that stays free on the disk. At either one, recording stops, or the oldest recordings go. Recordings that you keep are never deleted for room."},

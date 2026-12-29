@@ -414,8 +414,8 @@ impl App {
                 cx.open_url(&format!("https://www.twitch.tv/{}", self.tabs[self.current].channel_name()))
             }
             Command::NextChat => self.focus_next_chat(cx),
-            Command::AlwaysRecord => self.toggle_channel(&ALWAYS, "is recorded whenever it is live", window, cx),
-            Command::AlertAbout => self.toggle_channel(&ALERT_LIVE, "alerts you when it goes live", window, cx),
+            Command::AlwaysRecord => self.toggle_channel(&ALWAYS, "Auto-record", window, cx),
+            Command::AlertAbout => self.toggle_channel(&ALERT_LIVE, "Notify when live", window, cx),
             Command::Reply => self.reply(window, cx),
             Command::Back => self.on_screen(|screen| screen.go_back(seconds * 5.0)),
             Command::Ahead => self.on_screen(|screen| screen.go_back(seconds * -5.0)),
@@ -520,7 +520,7 @@ impl App {
     }
 
     /// Puts the current channel on a list, or takes it from there.
-    fn toggle_channel(&mut self, setting: &'static Setting, does: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_channel(&mut self, setting: &'static Setting, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         let name = SharedString::from(self.tabs[self.current].channel_name().to_owned());
         let mut names = self.setup.settings.words(setting);
         let was_there = names.contains(&name);
@@ -530,7 +530,7 @@ impl App {
             names.push(name.clone())
         }
         self.choose(setting, Some(Value::Words(names)), window, cx);
-        self.say(if was_there { format!("{name} no longer {does}") } else { format!("{name} {does}") }, cx);
+        self.say(format!("{title} {}: {name}", if was_there { "off" } else { "on" }), cx);
     }
 
     /// Goes to the channel of the message with the cursor. Returns who wrote it and when.
