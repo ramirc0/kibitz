@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use std::thread;
 use anyhow::{Context, Result, ensure};
 use fastrand::Rng;
 use recorder::{Library, Outcome, Recording, Rules, WhenFull};
-use rustix::fs::{FallocateFlags, fallocate, statvfs, syncfs};
+use rustix::fs::statvfs;
 
 const KINDS: [&str; 6] = ["plenty of room", "nearly full", "slow growth", "bursts", "runaway program", "snapshots"];
 const SEEDS: u64 = 4;
@@ -135,8 +136,11 @@ struct Others {
 impl Others {
     /// Writes `size` bytes, or as many as fit.
     fn write(&mut self, size: f64) {
+        let mut block = [0; 4096];
         for _ in 0..(size / 4096.0) as u64 {
-            if fallocate(&self.file, FallocateFlags::empty(), self.size, 4096).is_err() {
+            // A disk that compresses has to store these too.
+            fastrand::fill(&mut block);
+            if self.file.write_all_at(&block, self.size).is_err() {
                 break;
             }
             self.size += 4096;
@@ -249,7 +253,8 @@ fn segment(number: u32, size: usize) -> Vec<u8> {
 
 /// Free bytes, after btrfs has written everything out. Its number is up to 30 seconds old otherwise.
 fn free(disk: &Path) -> Result<u64> {
-    syncfs(File::open(disk)?)?;
+    #[cfg(target_os = "linux")]
+    rustix::fs::syncfs(File::open(disk)?)?;
     let disk = statvfs(disk)?;
     Ok(disk.f_bavail * disk.f_frsize)
 }
