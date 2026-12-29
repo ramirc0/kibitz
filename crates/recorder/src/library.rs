@@ -2,14 +2,14 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind};
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::added::Added;
-use crate::disk::{self, Booked};
+use crate::disk::{self, Booked, if_there};
 use crate::recording::Recording;
 use crate::rewind::Piece;
 
@@ -272,7 +272,7 @@ impl Library {
     ///
     /// See [`Library::saved`].
     pub fn release(&self, recording: &Path) -> io::Result<()> {
-        remove_if_there(&recording.join(KEPT))
+        if_there(fs::remove_file(recording.join(KEPT))).map(drop)
     }
 
     /// Protects a recording for as long as it plays.
@@ -453,11 +453,7 @@ impl Library {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn pieces<K: From<i64>>(&self, recording: &Path) -> io::Result<Vec<Piece<K>>> {
-        let index = match fs::read_to_string(recording.join(INDEX)) {
-            Ok(index) => index,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
+        let index = if_there(fs::read_to_string(recording.join(INDEX)))?.unwrap_or_default();
         let parts: BTreeSet<PathBuf> = parts_of(recording)?.into_iter().collect();
         let read = |line: &str| {
             let mut fields = line.split('\t');
@@ -708,30 +704,20 @@ impl Shared {
 /// Deletes what the recorder has written into the folder of a recording.
 fn delete(recording: &Path) -> io::Result<()> {
     for part in parts_of(recording)? {
-        fs::remove_file(part)?;
+        if_there(fs::remove_file(part))?;
     }
-    match fs::remove_dir_all(recording.join(NOTES)) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
+    if_there(fs::remove_dir_all(recording.join(NOTES)))?;
     for file in [INDEX, KEPT, DISCARDED, MARK] {
-        remove_if_there(&recording.join(file))?;
+        if_there(fs::remove_file(recording.join(file)))?;
     }
     // Something else may lie in this folder. Then it stays.
     let _ = fs::remove_dir(recording);
     Ok(())
 }
 
-fn remove_if_there(file: &Path) -> io::Result<()> {
-    match fs::remove_file(file) {
-        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
-}
-
 /// Gives back the room that a file has booked and not used.
 fn give_back_unused(file: &Path) -> io::Result<()> {
-    let written = file.metadata()?;
+    let Some(written) = if_there(file.metadata())? else { return Ok(()) };
     if disk::taken_by(file)? > written.len().next_multiple_of(written.blksize()) {
         disk::give_back(&File::options().write(true).open(file)?, written.len())?;
     }
@@ -750,14 +736,8 @@ fn files_of(recording: &Path) -> io::Result<Vec<PathBuf>> {
     if index.exists() {
         files.push(index);
     }
-    match fs::read_dir(recording.join(NOTES)) {
-        Ok(notes) => {
-            for note in notes {
-                files.push(note?.path());
-            }
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+    for note in if_there(fs::read_dir(recording.join(NOTES)))?.into_iter().flatten() {
+        files.push(note?.path());
     }
     Ok(files)
 }
@@ -765,7 +745,7 @@ fn files_of(recording: &Path) -> io::Result<Vec<PathBuf>> {
 /// The parts of a recording, the first one first.
 fn parts_of(recording: &Path) -> io::Result<Vec<PathBuf>> {
     let mut parts = Vec::new();
-    for entry in fs::read_dir(recording)? {
+    for entry in if_there(fs::read_dir(recording))?.into_iter().flatten() {
         let path = entry?.path();
         if path.extension().is_some_and(|extension| extension == "ts") {
             parts.push(path);

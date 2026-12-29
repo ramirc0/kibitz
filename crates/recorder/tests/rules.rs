@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::thread;
 
 use recorder::{Library, Outcome, Recording, Rules, WhenFull};
 
@@ -111,6 +112,45 @@ fn nothing_is_written_where_the_disk_was() {
     fs::remove_dir(&folder).expect("no longer there");
     assert_eq!(recording.write(&[1; 4096], 0, 2.0).expect("no error"), Outcome::DiskMissing);
     assert!(!folder.exists());
+}
+
+#[test]
+fn a_file_that_is_gone_takes_no_room() {
+    let folder = folder("gone");
+    let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
+    let mut recording = library.record("channel", 2048.0);
+    fill(&mut recording, 1);
+    recording.write_note("chat", b"hello").expect("a disk");
+    // A link to nothing is on the list of files, like one that somebody deletes a moment later.
+    std::os::unix::fs::symlink("nowhere", recording.folder().join("notes/link")).expect("a link");
+    assert_eq!(fill(&mut recording, 20), 20);
+    drop(recording);
+    let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
+    assert_eq!(library.saved().expect("a list").len(), 1);
+    fs::remove_dir_all(folder).expect("cleaned up");
+}
+
+#[test]
+fn recordings_can_vanish_while_somebody_counts_them() {
+    let folder = folder("vanishing");
+    let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
+    let vanishing = thread::spawn({
+        let library = library.clone();
+        move || {
+            for _ in 0..300 {
+                let mut recording = library.record("channel", 2048.0);
+                fill(&mut recording, 1);
+                fs::remove_dir_all(recording.folder()).expect("deleted by hand");
+            }
+        }
+    });
+    while !vanishing.is_finished() {
+        library.saved().expect("a list");
+        library.room_left().expect("a size");
+        library.beyond_limit().expect("a list");
+    }
+    vanishing.join().expect("no panic");
+    fs::remove_dir_all(folder).expect("cleaned up");
 }
 
 #[test]

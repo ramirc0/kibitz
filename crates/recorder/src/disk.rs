@@ -1,7 +1,7 @@
 //! What the operating system says about a disk, and booking room on it.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -45,9 +45,19 @@ pub fn block_size(folder: &Path) -> io::Result<u64> {
     Ok(statvfs(folder)?.f_frsize)
 }
 
-/// Bytes that a file takes on the disk, with the room that it has booked.
+/// Bytes that a file takes on the disk, with the room that it has booked. One that is gone takes none.
 pub fn taken_by(file: &Path) -> io::Result<u64> {
-    Ok(file.metadata()?.blocks() * 512)
+    Ok(if_there(file.metadata())?.map_or(0, |found| found.blocks() * 512))
+}
+
+/// What came of looking at a file, or nothing if it is gone.
+///
+/// Files vanish at any moment: here because their room is needed, and in other programs by hand.
+pub fn if_there<T>(looked: io::Result<T>) -> io::Result<Option<T>> {
+    match looked {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        looked => looked.map(Some),
+    }
 }
 
 /// How much room a file got.
