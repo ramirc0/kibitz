@@ -101,8 +101,9 @@ pub struct Held {
     has_moved: bool,
 }
 
-/// What floats over the picture, in shares of its size.
+/// What floats over the picture.
 pub struct Floating {
+    /// The place of the second picture, in shares of the room around it.
     second: Point<f32>,
     /// The place of chat in shares of the window, once somebody has moved it.
     pub chat: Option<Bounds<f32>>,
@@ -110,7 +111,7 @@ pub struct Floating {
 
 impl Default for Floating {
     fn default() -> Self {
-        Self { second: point(1.0 - SECOND - 0.02, 0.04), chat: None }
+        Self { second: point(0.972, 0.055), chat: None }
     }
 }
 
@@ -584,9 +585,12 @@ impl App {
         let place = self.floating.second;
         let picture = div()
             .id("second-picture")
+            .debug_selector(|| "second picture".to_owned())
             .absolute()
-            .left(relative(place.x))
+            .left(relative(place.x * (1.0 - SECOND)))
             .top(relative(place.y))
+            // Margins are shares of the width, on every side.
+            .mt(relative(-place.y * SECOND / ASPECT))
             .w(relative(SECOND))
             .aspect_ratio(ASPECT)
             .bg(black())
@@ -681,7 +685,11 @@ impl App {
         let Some(held) = self.held else { return };
         let picture = self.areas.picture.get().size;
         let moved = position - held.from;
-        let around = if matches!(held.grip, Grip::Chat | Grip::ChatCorner) { self.size } else { picture };
+        let around = match held.grip {
+            Grip::Chat | Grip::ChatCorner => self.size,
+            Grip::Second => picture - gpui::size(picture.width * SECOND, picture.width * SECOND / ASPECT),
+            _ => picture,
+        };
         let by = point(moved.x / around.width.max(px(1.0)), moved.y / around.height.max(px(1.0)));
         match held.grip {
             Grip::Timeline => {
@@ -699,8 +707,7 @@ impl App {
             }
             Grip::Second => {
                 let place = held.was.origin;
-                self.floating.second =
-                    point((place.x + by.x).clamp(0.0, 1.0 - SECOND), (place.y + by.y).clamp(0.0, 0.95));
+                self.floating.second = point((place.x + by.x).clamp(0.0, 1.0), (place.y + by.y).clamp(0.0, 1.0));
             }
             Grip::Chat => {
                 let mut place = held.was;
@@ -799,6 +806,23 @@ mod tests {
 
     use super::*;
     use crate::app::trial::Trial;
+
+    #[gpui::test]
+    fn the_second_picture_stays_on_the_first_one(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry", "heron"], cx);
+        trial.cx.simulate_resize(gpui::size(px(780.0), px(900.0)));
+        trial.app(|app, window, cx| app.do_now(Command::SecondPicture, window, cx));
+        trial.pass(Duration::from_millis(20));
+        let second = trial.cx.debug_bounds("second picture").expect("a second picture");
+        trial.drag(second.center(), point(px(770.0), px(890.0)));
+        for (width, height) in [(780.0, 900.0), (780.0, 400.0), (900.0, 1200.0)] {
+            trial.cx.simulate_resize(gpui::size(px(width), px(height)));
+            trial.pass(Duration::from_millis(20));
+            let first = trial.app(|app, _, _| app.areas.picture.get());
+            let second = trial.cx.debug_bounds("second picture").expect("a second picture");
+            assert_eq!(first.intersect(&second), second, "in {first:?}");
+        }
+    }
 
     #[gpui::test]
     fn the_card_about_a_recording_fits_into_a_small_picture(cx: &mut TestAppContext) {

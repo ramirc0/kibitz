@@ -8,7 +8,10 @@ use std::time::Duration;
 use std::{env, fs, process};
 
 use futures::channel::mpsc;
-use gpui::{Context, FontFallbacks, TestAppContext, VisualTestContext, Window, WindowHandle, px, size};
+use gpui::{
+    Context, FontFallbacks, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, Window,
+    WindowHandle, px, size,
+};
 
 use super::{App, Start};
 use crate::memory::Memory;
@@ -77,6 +80,13 @@ impl Trial {
             self.cx.dispatch_keystroke(self.window.into(), keystroke(key));
             self.cx.run_until_parked();
         }
+    }
+
+    /// Drags with the left button from one place to another.
+    pub fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        self.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        self.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        self.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     }
 
     /// Lets the tasks of the app wait for this long, and then refreshes the display.
