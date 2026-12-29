@@ -3,16 +3,18 @@
 use std::collections::VecDeque;
 use std::iter;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ffmpeg_next::format::sample;
 use ffmpeg_next::software::resampling;
 use ffmpeg_next::{ChannelLayout, codec, format, frame};
 
+use crate::decoder::have_one_format;
+use crate::log_file::Problem;
 use crate::moment::{Clock, Moment};
 use crate::segment::{Segment, Shelf};
 
@@ -24,6 +26,9 @@ const TOLERANCE: f64 = 0.04;
 
 /// Seconds until the next piece of sound from which it is left for later.
 const GAP: f64 = 1.0;
+
+/// How long the speakers are left alone after they failed.
+const RETRY: Duration = Duration::from_secs(2);
 
 /// One sample for the left ear and one for the right.
 type Pair = [f32; 2];
@@ -153,6 +158,7 @@ impl Tone {
 }
 
 /// What the threads share.
+#[derive(Default)]
 struct Shared {
     /// What is left of a sound for an alert.
     ringing: Mutex<VecDeque<f32>>,
@@ -163,6 +169,8 @@ struct Shared {
     volume: AtomicU32,
     /// How much of the difference in loudness goes, from 0 to 1, as the bits of an `f32`.
     evenness: AtomicU32,
+    /// Samples per second for each ear. Zero while there are no speakers.
+    rate: AtomicU32,
     ended: AtomicBool,
 }
 
@@ -170,68 +178,47 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+impl Shared {
+    /// Fills `out` with what is heard at `time`.
+    fn fill(&self, out: &mut [f32], time: Instant, rate: f64) {
+        let clock = lock(&self.playing).as_ref().map(|(_, clock)| clock.clone());
+        let (pairs, _) = out.as_chunks_mut::<2>();
+        match clock.filter(|clock| !clock.stands_still(Instant::now())) {
+            Some(clock) => lock(&self.waiting).fill(pairs, clock.due(time), rate),
+            None => pairs.fill([0.0; 2]),
+        }
+        let volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
+        let mut ringing = lock(&self.ringing);
+        for pair in pairs {
+            let tone = ringing.pop_front().unwrap_or_default();
+            pair.iter_mut().for_each(|sample| *sample = *sample * volume + tone);
+        }
+    }
+}
+
 /// The sound of the app.
 pub struct Sound {
     shared: Arc<Shared>,
-    rate: f64,
-    _output: cpal::Stream,
 }
 
 impl Sound {
-    /// Opens the speakers.
-    pub fn open(volume: f32) -> Result<Self> {
-        ensure!(!cfg!(test), "a test is silent");
-        let device = cpal::default_host().default_output_device().context("no speakers")?;
-        let config = cpal::StreamConfig { channels: 2, ..device.default_output_config()?.config() };
-        let rate = config.sample_rate.0;
-        let shared = Arc::new(Shared {
-            ringing: Mutex::default(),
-            playing: Mutex::default(),
-            waiting: Mutex::default(),
-            volume: AtomicU32::new(volume.to_bits()),
-            evenness: AtomicU32::default(),
-            ended: AtomicBool::new(false),
-        });
-        let output = device.build_output_stream(
-            &config,
-            {
-                let shared = shared.clone();
-                move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
-                    let times = info.timestamp();
-                    let delay = times.playback.duration_since(&times.callback).unwrap_or_default();
-                    let clock = lock(&shared.playing).as_ref().map(|(_, clock)| clock.clone());
-                    let (pairs, _) = out.as_chunks_mut::<2>();
-                    match clock.filter(|clock| !clock.stands_still(Instant::now())) {
-                        Some(clock) => {
-                            lock(&shared.waiting).fill(pairs, clock.due(Instant::now() + delay), f64::from(rate));
-                        }
-                        None => pairs.fill([0.0; 2]),
-                    }
-                    let volume = f32::from_bits(shared.volume.load(Ordering::Relaxed));
-                    out.iter_mut().for_each(|sample| *sample *= volume);
-                    let mut ringing = lock(&shared.ringing);
-                    let count = ringing.len().min(out.len() / 2);
-                    for (pair, tone) in out.as_chunks_mut::<2>().0.iter_mut().zip(ringing.drain(..count)) {
-                        pair.iter_mut().for_each(|sample| *sample += tone);
-                    }
-                }
-            },
-            |error| log::warn!("sound: {error}"),
-            None,
-        )?;
-        output.play()?;
+    /// Plays through the speakers from now on, whenever there are any.
+    pub fn start(volume: f32) -> Self {
+        let shared = Arc::new(Shared { volume: AtomicU32::new(volume.to_bits()), ..Shared::default() });
         thread::spawn({
             let shared = shared.clone();
             move || {
+                let mut problem = Problem::default();
                 while !shared.ended.load(Ordering::Relaxed) {
-                    if let Err(error) = decode(&shared, rate) {
-                        log::warn!("sound: {error:#}");
-                        thread::sleep(Duration::from_secs(1));
+                    if let Some(problem) = problem.if_new(&play(&shared)) {
+                        log::warn!("sound: {problem}");
                     }
+                    shared.rate.store(0, Ordering::Relaxed);
+                    thread::sleep(RETRY);
                 }
             }
         });
-        Ok(Self { shared, rate: f64::from(rate), _output: output })
+        Self { shared }
     }
 
     /// Plays the sound of this stream from now on, or none.
@@ -250,7 +237,8 @@ impl Sound {
 
     /// Plays the sound of an alert over everything else.
     pub fn ring(&self, tone: Tone) {
-        *lock(&self.shared.ringing) = tone.samples(self.rate).collect();
+        let rate = self.shared.rate.load(Ordering::Relaxed);
+        *lock(&self.shared.ringing) = tone.samples(f64::from(rate)).collect();
     }
 
     /// Sets the volume, from 0 to 1.
@@ -270,16 +258,55 @@ impl Drop for Sound {
     }
 }
 
-/// Decodes the stream that is heard, until another one is or an error occurs.
-fn decode(shared: &Shared, rate: u32) -> Result<()> {
+/// Plays through the speakers until they fail or the app ends.
+fn play(shared: &Arc<Shared>) -> Result<()> {
+    let device = cpal::default_host().default_output_device().context("no speakers")?;
+    let config = cpal::StreamConfig { channels: 2, ..device.default_output_config()?.config() };
+    let rate = config.sample_rate.0;
+    *lock(&shared.waiting) = Waiting::default();
+    lock(&shared.ringing).clear();
+    let failure = Arc::new(OnceLock::new());
+    let output = device.build_output_stream(
+        &config,
+        {
+            let shared = shared.clone();
+            move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                let times = info.timestamp();
+                let delay = times.playback.duration_since(&times.callback).unwrap_or_default();
+                shared.fill(out, Instant::now() + delay, f64::from(rate));
+            }
+        },
+        {
+            let failure = failure.clone();
+            // Speakers that are gone report it over and over.
+            move |error| drop(failure.set(error))
+        },
+        None,
+    )?;
+    output.play()?;
+    shared.rate.store(rate, Ordering::Relaxed);
+    let is_over = || shared.ended.load(Ordering::Relaxed) || failure.get().is_some();
+    let mut problem = Problem::default();
+    while !is_over() {
+        let decoded = decode(shared, rate, is_over);
+        if let Some(problem) = problem.if_new(&decoded) {
+            log::warn!("sound: {problem}");
+        }
+        if decoded.is_err() {
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+    failure.get().map_or(Ok(()), |failure| Err(anyhow!("the speakers are gone: {failure}")))
+}
+
+/// Decodes the stream that is heard, until another one is, `is_over` says so or an error occurs.
+fn decode(shared: &Shared, rate: u32, is_over: impl Fn() -> bool) -> Result<()> {
     let Some((shelf, clock)) = lock(&shared.playing).clone() else {
         thread::sleep(Duration::from_millis(20));
         return Ok(());
     };
-    let is_heard = || {
-        !shared.ended.load(Ordering::Relaxed)
-            && lock(&shared.playing).as_ref().is_some_and(|(_, playing)| Arc::ptr_eq(playing, &clock))
-    };
+    let is_heard =
+        || !is_over() && lock(&shared.playing).as_ref().is_some_and(|(_, playing)| Arc::ptr_eq(playing, &clock));
     let mut decoder: Option<Decoder> = None;
     let mut next: Option<Moment> = None;
     while is_heard() {
@@ -296,12 +323,20 @@ fn decode(shared: &Shared, rate: u32) -> Result<()> {
             thread::sleep(Duration::from_millis(20));
             continue;
         }
-        let Some(audio) = &segment.audio else { return Ok(()) };
+        next = Some(segment.end());
+        let Some(audio) = &segment.audio else {
+            // The next segment may have sound.
+            let is_due = |due: Moment| due < segment.end() && segment.start - due <= GAP;
+            while is_heard() && is_due(clock.due(Instant::now())) {
+                thread::sleep(Duration::from_millis(20));
+            }
+            continue;
+        };
+        decoder.take_if(|decoder| !have_one_format(&decoder.parameters, &audio.parameters));
         let decoder = match &mut decoder {
             Some(decoder) => decoder,
             None => decoder.insert(Decoder::open(&audio.parameters, rate)?),
         };
-        next = Some(segment.end());
         if !decoder.play(&segment, shared, &clock, is_heard)? {
             next = None;
         }
@@ -311,6 +346,8 @@ fn decode(shared: &Shared, rate: u32) -> Result<()> {
 
 struct Decoder {
     decoder: codec::decoder::Audio,
+    /// The stream that it was opened for.
+    parameters: codec::Parameters,
     resampler: Option<resampling::Context>,
     loudness: Loudness,
     rate: u32,
@@ -319,7 +356,7 @@ struct Decoder {
 impl Decoder {
     fn open(parameters: &codec::Parameters, rate: u32) -> Result<Self> {
         let decoder = codec::Context::from_parameters(parameters.clone())?.decoder().audio()?;
-        Ok(Self { decoder, resampler: None, loudness: Loudness::default(), rate })
+        Ok(Self { decoder, parameters: parameters.clone(), resampler: None, loudness: Loudness::default(), rate })
     }
 
     /// Decodes one segment, no faster than it is heard. Says whether it got to the end without a jump.
@@ -356,6 +393,11 @@ impl Decoder {
     }
 
     fn resampled(&mut self, decoded: &frame::Audio) -> Result<frame::Audio> {
+        self.resampler.take_if(|resampler| {
+            let input = resampler.input();
+            (input.format, input.channel_layout, input.rate)
+                != (decoded.format(), decoded.channel_layout(), decoded.rate())
+        });
         let resampler = match &mut self.resampler {
             Some(resampler) => resampler,
             None => self.resampler.insert(resampling::Context::get(
@@ -442,6 +484,36 @@ mod tests {
             assert_eq!(heard(&mut waiting, 1500)[99], if start < 1500 { 1599.0 } else { 0.0 });
             assert_eq!(heard(&mut waiting, 1800)[0], 1800.0);
         }
+    }
+
+    #[test]
+    fn the_sound_goes_on_in_another_form() {
+        let bytes = include_bytes!("../tests/files/stage/ferry/three-keyframes.ts").to_vec();
+        let audio = Segment::read(bytes, Moment(0), 6.0).expect("a segment").audio.expect("sound");
+        let mut decoder = Decoder::open(&audio.parameters, 48_000).expect("a decoder");
+        for (rate, layout) in
+            [(48_000, ChannelLayout::STEREO), (44_100, ChannelLayout::STEREO), (44_100, ChannelLayout::MONO)]
+        {
+            let mut decoded = frame::Audio::new(format::Sample::F32(sample::Type::Planar), 1024, layout);
+            decoded.set_rate(rate);
+            assert!(decoder.resampled(&decoded).is_ok_and(|pairs| pairs.samples() > 900), "{rate}");
+        }
+    }
+
+    #[test]
+    fn a_stream_without_sound_costs_nothing() {
+        let shelf = Arc::new(Shelf::new(60.0, None, "test".to_owned()));
+        shelf.put(Segment::empty(Moment(0), 60.0));
+        let clock = Arc::new(Clock::new(Instant::now(), Moment(0)));
+        let shared = Arc::new(Shared { playing: Mutex::new(Some((shelf, clock))), ..Shared::default() });
+        let decoding = thread::spawn({
+            let shared = shared.clone();
+            move || decode(&shared, 1000, || shared.ended.load(Ordering::Relaxed))
+        });
+        thread::sleep(Duration::from_millis(100));
+        assert!(!decoding.is_finished(), "it would start over and over");
+        shared.ended.store(true, Ordering::Relaxed);
+        assert!(decoding.join().expect("no panic").is_ok());
     }
 
     #[test]

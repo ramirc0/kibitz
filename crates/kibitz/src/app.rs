@@ -357,7 +357,6 @@ impl App {
         let past = PastFolder::open(&start.cache, rules.floor, setup.settings.amount(&REWIND) * 60.0)?;
         let past = Arc::new(past);
         let volume = setup.settings.amount(&VOLUME) as f32 / 100.0;
-        let sound = Sound::open(if start.is_muted { 0.0 } else { volume });
         let now = Instant::now();
         let mut app = Self {
             setup,
@@ -422,7 +421,7 @@ impl App {
             has_window: false,
             had_window: false,
             has_told: false,
-            sound: sound.inspect_err(|error| log::warn!("no sound: {error:#}")).ok(),
+            sound: (!cfg!(test)).then(|| Sound::start(if start.is_muted { 0.0 } else { volume })),
             volume,
             is_muted: start.is_muted,
             measurements: Measurements::default(),

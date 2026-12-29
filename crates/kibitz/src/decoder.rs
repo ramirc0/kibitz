@@ -105,7 +105,7 @@ impl Decoder {
 
     /// Whether it can go on with a stream that has these parameters.
     pub fn suits(&self, parameters: &codec::Parameters) -> bool {
-        self.parameters.id() == parameters.id() && head(&self.parameters) == head(parameters)
+        have_one_format(&self.parameters, parameters)
     }
 
     /// Hands over the next packet.
@@ -159,6 +159,11 @@ impl Decoder {
 
 fn check(result: i32) -> Result<()> {
     if result < 0 { Err(Error::from(result).into()) } else { Ok(()) }
+}
+
+/// Whether one decoder can decode both streams, one after the other.
+pub fn have_one_format(one: &codec::Parameters, other: &codec::Parameters) -> bool {
+    one.id() == other.id() && head(one) == head(other)
 }
 
 /// What MP4 keeps apart from the packets, and a decoder needs first. MPEG-TS has it in the packets, behind start codes.
