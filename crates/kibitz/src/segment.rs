@@ -432,6 +432,11 @@ impl Shelf {
         self.has_begun.store(true, Ordering::Relaxed);
     }
 
+    /// Whether a segment in memory has exactly these bytes.
+    pub fn has(&self, bytes: &[u8]) -> bool {
+        self.segments().iter().any(|segment| segment.bytes == bytes)
+    }
+
     /// Adds the newest segment and drops those that are too old. This can take as long as the disk does.
     pub fn put(&self, segment: Segment) {
         let segment = Arc::new(segment);

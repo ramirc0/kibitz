@@ -396,7 +396,10 @@ impl Feed<'_> {
         };
         if let Some(new) = new {
             self.next = Some(new.end());
-            self.shelf.put(new);
+            // Twitch fills an interruption with the segments from before it, under new dates.
+            if !self.shelf.has(&new.bytes) {
+                self.shelf.put(new);
+            }
         }
     }
 
@@ -630,6 +633,14 @@ mod tests {
 
     const VIDEO: &[u8] = include_bytes!("../tests/files/stage/ferry/three-keyframes.ts");
 
+    /// The video with a packet at its end that means nothing, so that each name has its own bytes.
+    fn video(name: &str) -> Vec<u8> {
+        let mut packet = [0xff; 188];
+        packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+        packet[4..][..name.len()].copy_from_slice(name.as_bytes());
+        [VIDEO, &packet].concat()
+    }
+
     /// Follows the playlist at `url` until the test is over.
     fn follow(url: &str, client: Client, test: impl FnOnce(&Shelf, &mut Feed)) {
         let variant = &hls::parse_master(&format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n{url}\n"), url)[0];
@@ -665,7 +676,7 @@ mod tests {
         let address = serve(|path, connection| match path {
             "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
             "/2.ts" => send(connection, "404 Not Found", b"", 1),
-            _ => send(connection, "200 OK", VIDEO, 1),
+            _ => send(connection, "200 OK", &video(path), 1),
         });
         follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
             while feed.refusals < PATIENCE {
@@ -677,17 +688,34 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_that_twitch_sends_twice_shows_once() {
+        // After an interruption, Twitch fills the hole with the segments from before it, under new dates.
+        let address = serve(|path, connection| match path {
+            "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
+            "/2.ts" => send(connection, "200 OK", &video("/0.ts"), 1),
+            "/3.ts" => send(connection, "200 OK", &video("/1.ts"), 1),
+            _ => send(connection, "200 OK", &video(path), 1),
+        });
+        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+            assert!(!feed.look().expect("the segments"));
+            assert!(!feed.look().expect("nothing new"));
+            assert_eq!(arrived(shelf), [0, 2, 8]);
+            assert_eq!(feed.looks, 1, "it asks for no segment again");
+        });
+    }
+
+    #[test]
     fn after_a_silent_connection_no_other_one_is_trusted() {
         // Like after a change of networks: nothing comes from the connections that were open before.
         static UNANSWERED: AtomicU32 = AtomicU32::new(0);
         static NETWORK: AtomicU32 = AtomicU32::new(0);
         thread_local!(static OPENED_IN: u32 = NETWORK.load(Ordering::Relaxed));
         let is_silent = || OPENED_IN.with(|network| *network) != NETWORK.load(Ordering::Relaxed);
-        let segments = serve(move |_, connection| {
+        let segments = serve(move |path, connection| {
             if is_silent() {
                 UNANSWERED.fetch_add(1, Ordering::Relaxed);
             } else {
-                send(connection, "200 OK", VIDEO, 1);
+                send(connection, "200 OK", &video(path), 1);
             }
         });
         let first: String = PLAYLIST.lines().take(4).map(|line| format!("{line}\n")).collect();
@@ -715,7 +743,7 @@ mod tests {
         let address = serve(|path, connection| match path {
             "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
             "/2.ts" => send(connection, "200 OK", VIDEO, 30),
-            _ => send(connection, "200 OK", VIDEO, 1),
+            _ => send(connection, "200 OK", &video(path), 1),
         });
         let client = Client::builder().timeout(Duration::from_secs(1)).build().expect("a client");
         follow(&format!("{address}/playlist"), client, |shelf, feed| {
