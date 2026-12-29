@@ -28,7 +28,7 @@ use crate::info::{Info, about, usual_length};
 use crate::live::{self, is_unreachable};
 
 /// Time between two questions about what is on.
-const INFO_INTERVAL: Duration = Duration::from_secs(60);
+const INFO_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Twitch answers about this many channels at once.
 const MOST_AT_ONCE: usize = 100;
