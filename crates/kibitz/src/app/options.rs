@@ -1,8 +1,8 @@
 //! The page with all options.
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, black, div, px, relative,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, black, div, px, relative,
 };
 
 use gpui_component::scroll::ScrollableElement;
@@ -11,7 +11,7 @@ use super::elements::{
     capitalized, choice, face, field, heading, key, name, search_field, small_push, switch, typed_text,
 };
 use super::panes::keeping_focus;
-use super::player::{Area, share_along, slider};
+use super::player::{Area, Grip, slider};
 use super::{App, Ask, Mode, Page, Tab};
 use crate::filter::{SUBJECTS, VERDICTS, rule};
 use crate::hint;
@@ -572,7 +572,7 @@ impl App {
     }
 
     /// The number that counts for an option, which may come from the theme.
-    fn shown_amount(&self, setting: &Setting, cx: &gpui::App) -> f64 {
+    pub(super) fn shown_amount(&self, setting: &Setting, cx: &gpui::App) -> f64 {
         if self.setup.settings.chosen(setting).is_some() {
             return self.setup.settings.amount(setting);
         }
@@ -888,28 +888,16 @@ impl App {
                 let amount = self.shown_amount(setting, cx);
                 let share = (amount - range[0]) / (range[1] - range[0]);
                 let area = Area::default();
-                let slide = move |position: Pixels, area: &Area| {
-                    let [least, most, step] = range;
-                    let wanted = least + f64::from(share_along(position, area)) * (most - least);
-                    ((wanted / step).round() * step).clamp(least, most)
-                };
-                let (pressed, moved) = (area.clone(), area.clone());
                 let line = slider(share as f32, theme.current, theme.faint, &area, theme)
                     .id(setting.path)
+                    .debug_selector(|| setting.path.to_owned())
                     .w(theme.scaled(130.0))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |app, event: &MouseDownEvent, window, cx| {
-                            let wanted = slide(event.position.x, &pressed);
-                            app.choose(setting, Some(Value::Amount(wanted)), window, cx);
+                        cx.listener(move |app, event, window, cx| {
+                            app.grab(Grip::Slider { setting, line: area.get() }, event, window, cx);
                         }),
-                    )
-                    .on_mouse_move(cx.listener(move |app, event: &MouseMoveEvent, window, cx| {
-                        let wanted = slide(event.position.x, &moved);
-                        if event.pressed_button == Some(MouseButton::Left) && wanted != app.shown_amount(setting, cx) {
-                            app.choose(setting, Some(Value::Amount(wanted)), window, cx);
-                        }
-                    }));
+                    );
                 // Along a longer range, a pixel would be too much.
                 let line = (range[1] <= MOST_ON_A_LINE).then_some(line);
                 let number = field(theme).w(theme.scaled(76.0)).flex().justify_end().cursor_text();
@@ -1017,6 +1005,19 @@ mod tests {
                 break;
             }
         }
+    }
+
+    #[gpui::test]
+    fn a_slider_follows_the_mouse_beside_its_line(cx: &mut gpui::TestAppContext) {
+        let mut trial = crate::app::trial::Trial::start("", &[], cx);
+        trial.app(|app, _, _| app.show_options());
+        let page = PAGES.iter().position(|(name, _)| *name == "Video").expect("a page");
+        (0..page).for_each(|_| trial.press("J"));
+        let line = trial.cx.debug_bounds(crate::settings::VOLUME.path).expect("a slider");
+        trial.drag(line.center(), line.bottom_right() + gpui::point(px(30.0), px(60.0)));
+        assert_eq!(trial.app(|app, _, _| app.setup.settings.amount(&crate::settings::VOLUME)), 100.0);
+        let written = std::fs::read_to_string(trial.folder.join("settings.kdl")).expect("a file");
+        assert!(written.contains("video.volume 100"), "{written}");
     }
 
     #[test]

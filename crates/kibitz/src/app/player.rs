@@ -75,9 +75,14 @@ pub struct Areas {
 
 /// What the mouse holds.
 #[derive(Clone, Copy)]
-enum Grip {
+pub enum Grip {
     Timeline,
     Volume,
+    /// The slider of an option, which was drawn at `line`.
+    Slider {
+        setting: &'static Setting,
+        line: Bounds<Pixels>,
+    },
     /// The second picture.
     Second,
     /// The chat over the picture.
@@ -130,10 +135,9 @@ pub fn remember(area: &Area) -> impl IntoElement + use<> {
     canvas(move |bounds, _, _| area.set(bounds), |_, (), _, _| ()).absolute().inset_0()
 }
 
-/// How far `position` is along `area`, from 0 to 1.
-pub fn share_along(position: Pixels, area: &Area) -> f32 {
-    let bounds = area.get();
-    ((position - bounds.left()) / bounds.size.width.max(px(1.0))).clamp(0.0, 1.0)
+/// How far `position` is along `line`, from 0 to 1.
+fn share_along(position: Pixels, line: Bounds<Pixels>) -> f32 {
+    ((position - line.left()) / line.size.width.max(px(1.0))).clamp(0.0, 1.0)
 }
 
 /// A line that is filled with a color up to a share of its length, which the mouse can drag.
@@ -468,7 +472,10 @@ impl App {
         let volume = (!is_narrow).then(|| {
             slider(loud, theme.over_text, theme.over_dim.opacity(0.4), &self.areas.volume, theme)
                 .w(theme.scaled(90.0))
-                .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::Volume, event, cx)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|app, event, window, cx| app.grab(Grip::Volume, event, window, cx)),
+                )
         });
         let row = div()
             .h(theme.scaled(48.0))
@@ -531,13 +538,16 @@ impl App {
             .children(picked)
             .children(marks.collect::<Vec<_>>())
             .children(self.hovered_moment(length, theme))
-            .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::Timeline, event, cx)));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, event, window, cx| app.grab(Grip::Timeline, event, window, cx)),
+            );
         Some(bar)
     }
 
     /// The time under the mouse on a seek bar of so many seconds.
     fn hovered_moment(&self, length: f64, theme: &Theme) -> Option<Div> {
-        let share = share_along(self.mouse_on_timeline?, &self.areas.timeline);
+        let share = share_along(self.mouse_on_timeline?, self.areas.timeline.get());
         let is_saved = self.tabs.get(self.watched())?.replay.is_some();
         let text = match is_saved {
             true => duration(f64::from(share) * length),
@@ -597,7 +607,10 @@ impl App {
             .cursor(CursorStyle::OpenHand)
             .child(screen(self.tabs[index].picture.clone()).size_full())
             .child(self.label_over(index, None, theme))
-            .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::Second, event, cx)));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, event, window, cx| app.grab(Grip::Second, event, window, cx)),
+            );
         Some(picture)
     }
 
@@ -612,7 +625,10 @@ impl App {
             .border_r_2()
             .border_color(theme.over_dim)
             .cursor(CursorStyle::ResizeUpRightDownLeft)
-            .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::ChatCorner, event, cx)));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, event, window, cx| app.grab(Grip::ChatCorner, event, window, cx)),
+            );
         div()
             .absolute()
             .left_0()
@@ -620,20 +636,23 @@ impl App {
             .top_0()
             .h(theme.bar_height)
             .cursor(CursorStyle::OpenHand)
-            .on_mouse_down(MouseButton::Left, cx.listener(|app, event, _, cx| app.grab(Grip::Chat, event, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, event, window, cx| app.grab(Grip::Chat, event, window, cx)),
+            )
             .child(corner)
     }
 
-    fn grab(&mut self, grip: Grip, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    pub(super) fn grab(&mut self, grip: Grip, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let was = match grip {
             Grip::Second => Bounds { origin: self.floating.second, size: Default::default() },
             Grip::Chat | Grip::ChatCorner => self.floating.chat.unwrap_or_else(|| self.usual_chat_place()),
-            Grip::Timeline | Grip::Volume | Grip::Edge { .. } => Bounds::default(),
+            Grip::Timeline | Grip::Volume | Grip::Slider { .. } | Grip::Edge { .. } => Bounds::default(),
         };
         self.held = Some(Held { grip, from: event.position, was, has_moved: false });
-        if matches!(grip, Grip::Timeline | Grip::Volume) {
-            self.drag_to(event.position, cx);
+        if matches!(grip, Grip::Timeline | Grip::Volume | Grip::Slider { .. }) {
+            self.drag_to(event.position, window, cx);
         }
         cx.notify();
     }
@@ -681,7 +700,7 @@ impl App {
     }
 
     /// Follows the mouse with what it holds.
-    fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+    fn drag_to(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(held) = self.held else { return };
         let picture = self.areas.picture.get().size;
         let moved = position - held.from;
@@ -693,7 +712,7 @@ impl App {
         let by = point(moved.x / around.width.max(px(1.0)), moved.y / around.height.max(px(1.0)));
         match held.grip {
             Grip::Timeline => {
-                let share = f64::from(share_along(position.x, &self.areas.timeline));
+                let share = f64::from(share_along(position.x, self.areas.timeline.get()));
                 self.mouse_on_timeline = Some(position.x);
                 self.on_screen(|screen| {
                     if let Some((oldest, live)) = screen.range() {
@@ -703,7 +722,15 @@ impl App {
             }
             Grip::Volume => {
                 self.is_muted = false;
-                self.turn_to(share_along(position.x, &self.areas.volume), cx);
+                self.turn_to(share_along(position.x, self.areas.volume.get()), cx);
+            }
+            Grip::Slider { setting, line } => {
+                let Kind::Amount(_, _, [least, most, step]) = setting.kind else { return };
+                let wanted = least + f64::from(share_along(position.x, line)) * (most - least);
+                let wanted = ((wanted / step).round() * step).clamp(least, most);
+                if wanted != self.shown_amount(setting, cx) {
+                    self.choose(setting, Some(Value::Amount(wanted)), window, cx);
+                }
             }
             Grip::Second => {
                 let place = held.was.origin;
@@ -755,7 +782,7 @@ impl App {
         if event.pressed_button != Some(MouseButton::Left) {
             self.let_go(window, cx);
         } else if held.has_moved {
-            self.drag_to(event.position, cx);
+            self.drag_to(event.position, window, cx);
         }
     }
 
