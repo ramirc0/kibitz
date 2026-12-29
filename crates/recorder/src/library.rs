@@ -250,9 +250,14 @@ impl Library {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn record(self: &Arc<Self>, name: &str, rate: f64) -> Recording {
-        let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros();
-        let folder = self.folder.join(format!("{started:017} {name}"));
-        self.in_use().running.insert(folder.clone());
+        let mut started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros();
+        let folder = loop {
+            let folder = self.folder.join(format!("{started:017} {name}"));
+            if self.in_use().running.insert(folder.clone()) {
+                break folder;
+            }
+            started += 1;
+        };
         Recording::new(self.clone(), folder, rate)
     }
 

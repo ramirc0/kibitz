@@ -1,5 +1,6 @@
 //! What the recorder does at its limit. `examples/tiny_disk.rs` covers full disks.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -40,6 +41,20 @@ fn recording_stops_at_the_limit_and_goes_on_after_a_marked_gap() {
     fs::remove_dir_all(first_folder).expect("deleted by hand");
     assert_eq!(second.write(&[1; 4096], 0, 2.0).expect("a disk"), Outcome::Saved);
     assert!(second.folder().join("00002-after-gap.ts").exists());
+    fs::remove_dir_all(folder).expect("cleaned up");
+}
+
+#[test]
+fn recordings_that_start_together_have_folders_of_their_own() {
+    let folder = folder("together");
+    let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
+    let start = || (0..500).map(|_| library.record("channel", 2048.0)).collect::<Vec<_>>();
+    let recordings: Vec<Recording> = thread::scope(|scope| {
+        let starts = [&start; 4].map(|start| scope.spawn(start));
+        starts.into_iter().flat_map(|start| start.join().expect("recordings")).collect()
+    });
+    let folders: BTreeSet<&Path> = recordings.iter().map(Recording::folder).collect();
+    assert_eq!(folders.len(), recordings.len());
     fs::remove_dir_all(folder).expect("cleaned up");
 }
 
