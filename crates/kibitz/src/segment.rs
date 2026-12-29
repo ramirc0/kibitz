@@ -371,10 +371,17 @@ impl Shelf {
         self.on_disk().last().filter(|_| self.is_saved).map(|piece| piece.key + piece.seconds)
     }
 
-    /// Seconds from `moment` until something of a recording is there. Nothing if it is there already, or if it ends.
-    pub fn gap_at(&self, moment: Moment) -> Option<f64> {
-        let next = self.first_on_disk(moment)?;
-        Some(next.key - moment).filter(|gap| *gap > NOTICEABLE)
+    /// The end of the last segment before `moment`, and the start of the first one that ends after it.
+    pub fn around(&self, moment: Moment) -> (Option<Moment>, Option<Moment>) {
+        let (segments, pieces) = (self.segments(), self.on_disk());
+        let (here, there) = (
+            segments.partition_point(|segment| segment.end() <= moment),
+            pieces.partition_point(|piece| piece.key + piece.seconds <= moment),
+        );
+        let before = segments.range(..here).next_back().map(|segment| segment.end());
+        let before = before.max(pieces[..there].last().map(|piece| piece.key + piece.seconds));
+        let after = segments.get(here).map(|segment| segment.start);
+        (before, after.into_iter().chain(pieces.get(there).map(|piece| piece.key)).min())
     }
 
     /// The end of the newest segment in memory.

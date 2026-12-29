@@ -337,15 +337,27 @@ impl Screen {
         }
     }
 
-    /// Skips what is missing in a recording, and stops at its end.
+    /// Skips what is missing, and stops at the end of a recording. What is live and late is waited for.
     fn skip_gaps(&mut self) {
-        let Some(end) = self.stream.warm.saved_until().filter(|_| !self.is_paused()) else { return };
-        if self.moment() >= end {
+        if self.is_paused() || self.wants_live && self.is_live() {
+            return;
+        }
+        let moment = self.moment();
+        if let Some(end) = self.stream.warm.saved_until().filter(|end| *end <= moment) {
             self.go_to(end + -0.1);
             self.pause_or_go_on();
-        } else if let Some(gap) = self.stream.warm.gap_at(self.moment()) {
-            self.go_to(self.moment() + gap);
+        } else if self.gap_at(moment).is_some() {
+            self.go_to(if self.wants_live { Moment(i64::MAX / 2) } else { moment });
         }
+    }
+
+    /// Where something is missing in every quality around `moment`: the end of what comes before, if there is
+    /// anything, and the start of what follows.
+    fn gap_at(&self, moment: Moment) -> Option<(Option<Moment>, Moment)> {
+        let warm = self.stream.warm.around(moment);
+        let full = self.full.as_ref().map(|full| full.shelf.around(moment)).unwrap_or_default();
+        let next = warm.1.into_iter().chain(full.1).min()?;
+        (next - moment > NOTICEABLE).then(|| (warm.0.max(full.0), next))
     }
 
     /// The stream that it shows.
@@ -427,14 +439,22 @@ impl Screen {
     pub fn go_back(&mut self, seconds: f64) {
         // Without new segments, the clock runs past the last picture.
         let shown = self.live().map_or(self.moment(), |live| live.min(self.moment()));
-        self.go_to(shown + -seconds);
+        let mut moment = shown + -seconds;
+        // Nobody would get back past a gap if it counted.
+        while seconds > 0.0
+            && let Some((Some(before), next)) = self.gap_at(moment)
+        {
+            moment = before + (moment - next);
+        }
+        self.go_to(moment);
     }
 
-    /// Goes to a moment, or to the closest one in memory.
+    /// Goes to a moment, or to the closest one that is there.
     pub fn go_to(&mut self, moment: Moment) {
         let now = Instant::now();
         let Some((oldest, live)) = self.range() else { return };
         let moment = moment.min(live).max(oldest);
+        let moment = self.gap_at(moment).map_or(moment, |(_, next)| next.min(live));
         self.clock.shift(moment - self.clock.due(now));
         self.wants_live = !self.is_saved() && self.is_live();
         let full = self.full.as_ref().map(|full| &full.shelf).filter(|shelf| shelf.holds(moment));
@@ -614,6 +634,32 @@ mod tests {
         trial.watch(Duration::from_millis(100));
         assert!(trial.screen.is_sharp() && trial.screen.clock.stands_still(Instant::now()));
         assert!((trial.screen.moment() - Moment(6_000_000)).abs() < 0.01, "nothing is left out");
+    }
+
+    #[test]
+    fn a_viewer_who_went_back_gets_past_a_gap_both_ways() {
+        let mut trial = Trial::start(0..6, 0..6, 5.0);
+        for shelf in [&trial.warm, &trial.full] {
+            video(10..30).for_each(|segment| shelf.put(segment));
+        }
+        trial.screen.go_to(Moment(5_400_000));
+        let longest = trial.watch(Duration::from_millis(1_500));
+        assert!(longest < 0.6, "the picture stood still for {longest:.2} s");
+        assert!(trial.screen.moment() > Moment(10_000_000));
+
+        trial.screen.go_to(Moment(11_000_000));
+        trial.screen.go_back(2.0);
+        assert!((trial.screen.moment() - Moment(5_000_000)).abs() < 0.1, "{:?}", trial.screen.moment());
+
+        trial.screen.pause_or_go_on();
+        for shelf in [&trial.warm, &trial.full] {
+            video(30..50).for_each(|segment| shelf.put(segment));
+        }
+        trial.watch(Duration::from_millis(100));
+        assert!((trial.screen.moment() - Moment(5_000_000)).abs() < 0.1, "it is paused");
+        trial.screen.pause_or_go_on();
+        trial.watch(Duration::from_millis(100));
+        assert!(trial.screen.moment() >= Moment(18_000_000), "the rest is gone");
     }
 
     #[test]
