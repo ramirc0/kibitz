@@ -13,6 +13,7 @@ use ffmpeg_next::format::context::{Input, StreamIo};
 use ffmpeg_next::{Packet, Rational, codec, format, media};
 use recorder::{Piece, Rewind};
 
+use crate::log_file::Problem;
 use crate::moment::{Clock, Moment, RESERVE};
 
 /// Seconds by which a keyframe may come after the moment from which it is needed.
@@ -357,6 +358,8 @@ pub struct Shelf {
     /// Whether everything that was there when it began to load has arrived.
     has_begun: AtomicBool,
     trouble: Mutex<Option<Trouble>>,
+    /// What is wrong with the disk.
+    problem: Mutex<Problem>,
     /// The channel and quality, for the log.
     pub name: String,
 }
@@ -372,6 +375,7 @@ impl Shelf {
             past: Mutex::new(past.map(Past::Rolling)),
             has_begun: AtomicBool::new(false),
             trouble: Mutex::default(),
+            problem: Mutex::default(),
             name,
         }
     }
@@ -498,15 +502,8 @@ impl Shelf {
 
     /// The segment that holds `moment`, or else the first one after it. Waits up to `patience` for it to arrive.
     pub fn at(&self, moment: Moment, patience: Duration) -> Option<Arc<Segment>> {
-        if self.segments().front().is_none_or(|oldest| oldest.start > moment)
-            && let Some(piece) = self.on_disk(moment)
-            && self.segments().front().is_none_or(|oldest| oldest.start > piece.key)
-        {
-            let read = || Segment::read(piece.read()?, piece.key, piece.seconds);
-            match read() {
-                Ok(segment) => return Some(Arc::new(segment)),
-                Err(error) => log::info!("{}, on disk: {error:#}", self.name),
-            }
+        if let Some(segment) = self.read(moment) {
+            return Some(Arc::new(segment));
         }
         let find = |segments: &VecDeque<Arc<Segment>>| segments.iter().find(|segment| segment.end() > moment).cloned();
         let (segments, _) = self
@@ -514,6 +511,27 @@ impl Shelf {
             .wait_timeout_while(self.segments(), patience, |segments| find(segments).is_none())
             .unwrap_or_else(PoisonError::into_inner);
         find(&segments)
+    }
+
+    /// The first segment on disk that ends after `moment` and is not damaged, unless memory begins before it.
+    fn read(&self, mut moment: Moment) -> Option<Segment> {
+        loop {
+            let piece = self.on_disk(moment)?;
+            if self.segments().front().is_some_and(|oldest| oldest.start <= moment.max(piece.key)) {
+                return None;
+            }
+            let bytes = piece.read();
+            let is_damaged = bytes.is_ok();
+            let read = bytes.map_err(Into::into).and_then(|bytes| Segment::read(bytes, piece.key, piece.seconds));
+            if let Some(problem) = self.problem.lock().unwrap_or_else(PoisonError::into_inner).if_new(&read) {
+                log::warn!("{}, on disk: {problem}", self.name);
+            }
+            match read {
+                Ok(segment) => return Some(segment),
+                Err(_) if is_damaged => moment = piece.key + piece.seconds,
+                Err(_) => return None,
+            }
+        }
     }
 }
 
@@ -547,6 +565,22 @@ mod tests {
             assert!((read().starting_at(Moment(13_000_000)).start - Moment(12_000_000)).abs() < 0.01);
             assert_eq!(read().starting_at(Moment(11_000_000)).start, whole.start);
         }
+    }
+
+    #[test]
+    fn a_damaged_piece_is_skipped() {
+        let folder = std::env::temp_dir().join(format!("damaged-{}", std::process::id()));
+        let mut disk = Rewind::open(&folder, 0, 60.0).expect("a folder");
+        let video: &[u8] = include_bytes!("../tests/files/stage/ferry/three-keyframes.ts");
+        for (start, bytes) in [(0, video), (6, b"damaged"), (12, video)] {
+            assert!(disk.put(Moment(start * 1_000_000), bytes, 6.0).expect("a disk"));
+        }
+        let shelf = Shelf::saved(disk.pieces().cloned().collect(), "test".to_owned());
+        let start_at =
+            |seconds: i64| shelf.at(Moment(seconds * 1_000_000), Duration::ZERO).map(|segment| segment.start);
+        assert_eq!((start_at(1), start_at(7)), (Some(Moment(0)), Some(Moment(12_000_000))));
+        drop(disk);
+        assert_eq!(start_at(1), None, "a disk that was unplugged can come back");
     }
 
     #[test]
