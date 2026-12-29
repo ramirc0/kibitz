@@ -377,6 +377,7 @@ fn entries(file: &str, title: &str) -> Vec<Entry> {
 }
 
 /// The file with everything that the search can find. A page that is opened from the disk cannot load other formats.
+#[cfg(target_os = "linux")]
 fn entries_file() -> (PathBuf, String) {
     let lines = MENU.iter().flat_map(|(file, title)| entries(file, title));
     let lines = lines.map(|entry| serde_json::to_string(&entry).expect("JSON") + ",\n");

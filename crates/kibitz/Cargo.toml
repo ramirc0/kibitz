@@ -47,7 +47,8 @@ ksni = { version = "0.4", features = ["blocking"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = "0.3.2"
-objc2-core-video = { version = "0.3.2", features = ["CVPixelBuffer"] }
+objc2-core-video = "0.3.2"
+objc2-video-toolbox = "0.3.2"
 
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }
