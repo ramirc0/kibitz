@@ -50,6 +50,7 @@ const FOLLOW_INTERVAL: Duration = Duration::from_secs(3);
 /// The page with all recordings.
 #[derive(Default)]
 pub struct LibraryPage {
+    /// The recordings, and after them the clips. Deleted ones show for as long as they are on the disk.
     all: Vec<(Saved, About)>,
     /// Those that would go if the limit counted at once.
     beyond: Vec<PathBuf>,
@@ -81,12 +82,10 @@ pub struct Replay {
 }
 
 impl LibraryPage {
-    /// The recordings, and after them the clips. Deleted ones show for as long as they are on the disk.
+    /// Everything, or what was found.
     fn shown(&self) -> Vec<&(Saved, About)> {
         let is_found = |folder: &PathBuf| self.found.as_ref().is_none_or(|(_, found)| found.contains(folder));
-        let shown = self.all.iter().filter(|(saved, _)| is_found(&saved.folder));
-        let (clips, recordings): (Vec<_>, Vec<_>) = shown.partition(|(saved, _)| is_clip(saved));
-        recordings.into_iter().chain(clips).collect()
+        self.all.iter().filter(|(saved, _)| is_found(&saved.folder)).collect()
     }
 
     /// The channels that the recordings are of.
@@ -244,7 +243,9 @@ impl App {
                     let about = read_about(&saved.folder);
                     (saved, about)
                 });
-                std::io::Result::Ok((all.collect::<Vec<_>>(), library.beyond_limit()?, library.room_left()?))
+                let mut all: Vec<_> = all.collect();
+                all.sort_by_key(|(saved, _)| is_clip(saved));
+                std::io::Result::Ok((all, library.beyond_limit()?, library.room_left()?))
             };
             let seen = cx.background_executor().spawn(read).await;
             let _ = app.update(cx, |app, cx| {
