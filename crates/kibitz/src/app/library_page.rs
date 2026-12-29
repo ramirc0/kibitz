@@ -1,6 +1,7 @@
 //! The page with all recordings, and playing one.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +10,7 @@ use anyhow::Context as _;
 use chrono::{DateTime, Local};
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, relative,
+    Pixels, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, relative,
 };
 use gpui_component::scroll::ScrollableElement;
 use recorder::{Library, Playing, Room, Saved};
@@ -30,6 +31,12 @@ use crate::theme::Theme;
 
 /// The width below which rows leave out the length.
 const NARROW: f32 = 560.0;
+
+/// The width of a clip with its edges.
+const CLIP_WIDTH: f32 = 194.0;
+
+/// The room on each side of the clips.
+const BESIDE_CLIPS: f32 = 20.0;
 
 /// How strongly a deleted recording shows.
 const DELETED_OPACITY: f32 = 0.55;
@@ -96,6 +103,24 @@ impl LibraryPage {
 
     fn picked(&self) -> Option<&(Saved, About)> {
         self.shown().get(self.row).copied()
+    }
+
+    /// The rows of the page, by the places of what stands in them. Each recording has one, and clips share theirs.
+    fn rows(&self, width: Pixels, theme: &Theme) -> Vec<Range<usize>> {
+        let shown = self.shown();
+        let clips = shown.iter().filter(|(saved, _)| is_clip(saved)).count();
+        let room = width - theme.scaled(2.0 * BESIDE_CLIPS);
+        let fitting = (room / theme.scaled(CLIP_WIDTH)).max(1.0) as usize;
+        let recordings = shown.len() - clips;
+        let clips = (recordings..shown.len()).step_by(fitting).map(|first| first..shown.len().min(first + fitting));
+        (0..recordings).map(|place| place..place + 1).chain(clips).collect()
+    }
+
+    /// Moves the cursor down by this many rows, or up.
+    fn move_by(&mut self, count: isize, rows: &[Range<usize>]) {
+        let Some(row) = rows.iter().position(|row| row.contains(&self.row)) else { return };
+        let next = &rows[row.saturating_add_signed(count).min(rows.len() - 1)];
+        self.row = (next.start + self.row - rows[row].start).min(next.end - 1);
     }
 }
 
@@ -263,14 +288,17 @@ impl App {
     /// Reads a key while the page with all recordings is open.
     pub(super) fn press_on_library(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Page::Recordings(page)) = &mut self.page else { return };
+        let rows = page.rows(self.size.width, cx.global());
         let last = page.shown().len().saturating_sub(1);
         let picked = page.picked().map(|(saved, _)| saved.clone());
         let is_deleting = std::mem::take(&mut page.is_deleting);
         match key {
-            "j" | "Down" | "l" | "Right" => page.row = (page.row + 1).min(last),
-            "k" | "Up" | "h" | "Left" => page.row = page.row.saturating_sub(1),
-            "Ctrl-d" => page.row = (page.row + 10).min(last),
-            "Ctrl-u" => page.row = page.row.saturating_sub(10),
+            "j" | "Down" => page.move_by(1, &rows),
+            "k" | "Up" => page.move_by(-1, &rows),
+            "l" | "Right" => page.row = (page.row + 1).min(last),
+            "h" | "Left" => page.row = page.row.saturating_sub(1),
+            "Ctrl-d" => page.move_by(10, &rows),
+            "Ctrl-u" => page.move_by(-10, &rows),
             "g" | "Home" => page.row = 0,
             "G" | "End" => page.row = last,
             "/" => return self.ask(Ask::Recordings, SharedString::default(), window, cx),
@@ -297,10 +325,11 @@ impl App {
                 return self.do_with_recording(key, is_deleting, saved, window, cx);
             }
         }
-        if let Some(Page::Recordings(page)) = &self.page {
-            // The clips are one row.
-            let recordings = page.shown().iter().filter(|(saved, _)| !is_clip(saved)).count();
-            page.scroll.scroll_to_item(page.row.min(recordings + 1));
+        if let Some(Page::Recordings(page)) = &self.page
+            && let Some(row) = rows.iter().position(|row| row.contains(&page.row))
+        {
+            // The clips have a heading.
+            page.scroll.scroll_to_item(row + usize::from(page.picked().is_some_and(|(saved, _)| is_clip(saved))));
         }
     }
 
@@ -530,19 +559,20 @@ impl App {
                 .child(div().flex_none().child(size(taken)))
                 .on_click(cx.listener(move |app, event, window, cx| app.click_on_library(place, event, window, cx)));
             let row = match place == page.row {
-                true => row.bg(theme.picked).border_color(theme.current),
+                true => row.bg(theme.picked).border_color(theme.current).debug_selector(|| "picked".to_owned()),
                 false => row.bg(theme.raised).border_color(theme.edge).hover(|row| row.bg(theme.picked)),
             };
             let row = if saved.is_discarded { row.opacity(DELETED_OPACITY) } else { row };
             rows.push(row.into_any_element());
         }
         if shown.len() > recordings {
-            let clips = shown.iter().enumerate().skip(recordings).map(|(place, (saved, _))| {
+            let clip = |place: usize| {
+                let saved = &shown[place].0;
                 let channel = self.display_name(channel_of(saved));
                 let facts = format!("{:.0} s, {}, {}", saved.seconds, size(saved.size), when(saved));
                 let clip = div()
                     .id(("clip", place))
-                    .w(theme.scaled(194.0))
+                    .w(theme.scaled(CLIP_WIDTH))
                     .p(theme.scaled(8.0))
                     .rounded(theme.radius)
                     .cursor_pointer()
@@ -561,14 +591,14 @@ impl App {
                         cx.listener(move |app, event, window, cx| app.click_on_library(place, event, window, cx)),
                     );
                 let clip = if saved.is_discarded { clip.opacity(DELETED_OPACITY) } else { clip };
-                if place == page.row { clip.bg(theme.picked) } else { clip.hover(|clip| clip.bg(theme.stripe)) }
-            });
-            let clips = div()
-                .flex()
-                .flex_wrap()
-                .px(theme.scaled(20.0))
-                .pb(theme.scaled(16.0))
-                .children(clips.collect::<Vec<_>>());
+                if place == page.row {
+                    clip.bg(theme.picked).debug_selector(|| "picked".to_owned())
+                } else {
+                    clip.hover(|clip| clip.bg(theme.stripe))
+                }
+            };
+            let clips = page.rows(px(width), theme).into_iter().skip(recordings);
+            let clips: Vec<_> = clips.map(|row| row.map(clip).collect::<Vec<_>>()).collect();
             rows.push(
                 heading("Clips", 18.0, theme)
                     .px(theme.scaled(28.0))
@@ -576,7 +606,8 @@ impl App {
                     .pb(theme.scaled(8.0))
                     .into_any_element(),
             );
-            rows.push(clips.into_any_element());
+            let beside_each_other = |row| div().flex().px(theme.scaled(BESIDE_CLIPS)).children(row).into_any_element();
+            rows.extend(clips.into_iter().map(beside_each_other));
         }
         if shown.is_empty() {
             let text = if page.found.is_some() { "Nothing found" } else { "No recordings" };
@@ -589,7 +620,8 @@ impl App {
                     .into_any_element(),
             );
         }
-        let list = div().id("recordings").size_full().overflow_y_scroll().track_scroll(&page.scroll).children(rows);
+        let list = div().id("recordings").size_full().overflow_y_scroll().track_scroll(&page.scroll);
+        let list = list.pb(theme.scaled(16.0)).children(rows);
         let list = div().relative().flex_1().min_h_0().child(list).vertical_scrollbar(&page.scroll);
         let keys = page.picked().map(|(saved, _)| keys_for(saved)).unwrap_or_default();
         let keys = keys.into_iter().map(|(sign, typed, does)| {
@@ -738,7 +770,7 @@ mod tests {
     use crate::record::RATE;
     use crate::saved::{CHAT, chat_line};
 
-    /// Makes recordings with these names, and plays them.
+    /// Makes recordings with these names.
     fn record(names: &[&str], trial: &Trial) -> Vec<Saved> {
         let rules = Rules { floor: 0, ..Rules::default() };
         let library = Library::open(&trial.folder.join("recordings"), rules).expect("a library");
@@ -783,6 +815,30 @@ mod tests {
         assert_eq!(said(&mut trial), [Verdict::Hide]);
         trial.app(|app, _, cx| app.judge_again(cx));
         assert_eq!(said(&mut trial), [Verdict::Hide]);
+    }
+
+    #[gpui::test]
+    fn the_cursor_moves_among_clips_as_the_keys_say(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &[], cx);
+        record(&["ferry", "ferry clip"].repeat(40).as_slice()[39..], &trial);
+        trial.app(|app, _, cx| app.show_library(cx));
+        let mut picked_after = |keys: &str| {
+            trial.press(keys);
+            trial.pass(Duration::from_millis(50));
+            let list = trial.app(|app, _, _| match &app.page {
+                Some(Page::Recordings(page)) => page.scroll.bounds(),
+                _ => panic!("no list"),
+            });
+            let picked = trial.cx.debug_bounds("picked").expect("a row with the cursor");
+            assert!(list.top() <= picked.top() && picked.bottom() <= list.bottom(), "{keys}: {picked:?} in {list:?}");
+            picked.origin
+        };
+        picked_after("g");
+        let last = picked_after("G");
+        let above = picked_after("Up");
+        assert!(above.x == last.x && above.y < last.y, "{above:?} is above {last:?}");
+        let beside = picked_after("Right");
+        assert!(beside.x > above.x && beside.y == above.y, "{beside:?} is beside {above:?}");
     }
 
     fn saved(size: u64) -> Saved {
