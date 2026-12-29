@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
+use futures::channel::oneshot;
 use gpui::{Context, SharedString};
 use recorder::{Library, Outcome, Room, Saved};
 
@@ -51,6 +53,8 @@ pub struct Desk {
     ending: Vec<Recorder>,
     /// How many clips and MP4 files are being saved.
     saving: usize,
+    /// One for each clip. It says nothing, and ends once the clip is written.
+    clips: Vec<Receiver<()>>,
     /// Whether anything was recorded or saved since the start of the app.
     has_worked: bool,
     /// Channels that the viewer stopped by hand. They are not recorded again before their next stream.
@@ -113,6 +117,7 @@ impl Desk {
             running: BTreeMap::new(),
             ending: Vec::new(),
             saving: 0,
+            clips: Vec::new(),
             has_worked: false,
             stopped: Vec::new(),
             problems: BTreeMap::new(),
@@ -147,13 +152,16 @@ impl Desk {
         if self.running.is_empty() { RATE } else { rates.sum() }
     }
 
-    /// Ends all recordings, and waits until they are written.
+    /// Ends all recordings, and waits until they and all clips are written.
     pub fn finish(&mut self) {
         let names: Vec<String> = self.running.keys().cloned().collect();
         for name in names {
             self.end(&name);
         }
         self.ending.drain(..).for_each(Recorder::wait);
+        for clip in self.clips.drain(..) {
+            let _ = clip.recv();
+        }
     }
 
     /// Ends the recording of a channel. Returns whether there was one.
@@ -491,13 +499,18 @@ impl App {
         let wants_mp4 = self.setup.settings.is_on(&CLIP_MP4);
         self.desk.begin_to_save();
         self.say(format!("Saving {length:.0} s"), cx);
-        let write = async move {
-            let folder = write_clip(&library, &name, segments, &about, &chat)?;
-            if wants_mp4 { mp4::save(&library, &folder, &name, SystemTime::now()) } else { Ok(0.0) }
-        };
+        let ((writing, written), (done, saved)) = (mpsc::channel(), oneshot::channel());
+        self.desk.clips.retain(|clip| clip.try_recv() == Err(TryRecvError::Empty));
+        self.desk.clips.push(written);
+        thread::spawn(move || {
+            let folder = write_clip(&library, &name, segments, &about, &chat);
+            // The app can end now. The MP4 file is only a copy.
+            drop(writing);
+            let export = |folder: PathBuf| mp4::save(&library, &folder, &name, SystemTime::now());
+            let _ = done.send(folder.and_then(|folder| if wants_mp4 { export(folder) } else { Ok(0.0) }));
+        });
         cx.spawn(async move |app, cx| {
-            let written = cx.background_executor().spawn(write).await;
-            let note = match written {
+            let note = match saved.await.unwrap_or_else(|_| Err(anyhow!("it was given up"))) {
                 Ok(missing) if missing > 1.0 => format!("The clip is saved. {}", without(missing)),
                 Ok(_) => format!("Clip of {length:.0} s saved"),
                 Err(error) => format!("The clip is not complete: {error:#}"),
@@ -598,6 +611,25 @@ mod tests {
         let segment = Arrived::Here(Arc::new(Segment::empty(Moment(0), 2.0)));
         let written = write_clip(&full.expect("a library"), "ferry clip", vec![segment], "", "");
         assert_eq!(written.expect_err("no room").to_string(), "Disk full");
+    }
+
+    #[gpui::test]
+    fn the_end_of_the_app_waits_for_a_clip(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        let has_video = |app: &App| {
+            app.tabs[0].screen.as_ref().is_some_and(|screen| !screen.stretch(Moment(0), Moment::now()).is_empty())
+        };
+        while !trial.app(|app, _, _| has_video(app)) {
+            thread::sleep(Duration::from_millis(10));
+            trial.pass(Duration::from_millis(16));
+        }
+        let saved = trial.app(|app, _, cx| {
+            app.save_clip(Moment(0), Moment::now(), cx);
+            app.desk.finish();
+            app.library().expect("a library").saved().expect("a folder")
+        });
+        // That comes last.
+        assert!(matches!(&saved[..], [clip] if clip.is_kept), "{} clips", saved.len());
     }
 
     #[gpui::test]
