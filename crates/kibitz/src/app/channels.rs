@@ -3,9 +3,9 @@
 use std::cell::Cell;
 
 use gpui::{
-    AnyElement, Context, Div, EntityId, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, ScrollEvent, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement, Styled,
-    Window, black, div, img, prelude::FluentBuilder, px, relative,
+    AnyElement, Context, Div, EntityId, FontWeight, InteractiveElement, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, ScrollEvent, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Window, black,
+    div, img, prelude::FluentBuilder, px, relative,
 };
 
 use super::elements::{
@@ -33,6 +33,9 @@ const HEADER: f32 = 112.0;
 
 /// The width below which that header has no buttons.
 const NARROW_HEADER: f32 = 620.0;
+
+/// Texts and emoji of a title that lie in boxes of their own. With one for each, a title could fill the stack.
+const NESTED: usize = 16;
 
 /// Parts that a row of stills is divided into at least.
 const STILLS: usize = 6;
@@ -496,24 +499,34 @@ impl App {
         area
     }
 
-    /// The title of a stream. Its emoji are images.
+    /// The title of a stream on one line. Its emoji are images.
     pub(super) fn stream_title(&self, title: &SharedString, cx: &gpui::App) -> Div {
         let theme = cx.global::<Theme>();
-        let line = div().min_w_0().truncate();
         if !emoji::is_in(title) {
-            return line.child(title.clone());
+            return div().min_w_0().truncate().child(title.clone());
         }
         let images = cx.global::<Images>();
-        let pieces = emoji::apart(title).into_iter().map(|piece| match piece {
-            Piece::Emoji { text, url } => match images.0.get(&url) {
-                Some(image) => img(image.clone()).flex_none().size(theme.size * 1.2).into_any_element(),
-                None => div().child(text).into_any_element(),
-            },
-            Piece::Word(text) | Piece::Name(text) | Piece::Link(text) | Piece::Emote { name: text, .. } => {
-                div().flex_none().child(text).into_any_element()
+        let pieces = emoji::apart(title).into_iter().map(|piece| {
+            let part = div().flex_none();
+            match piece {
+                Piece::Emoji { url, .. } if images.0.contains_key(&url) => {
+                    part.child(img(images.0[&url].clone()).size(theme.size * 1.2))
+                }
+                Piece::Emoji { text, .. }
+                | Piece::Word(text)
+                | Piece::Name(text)
+                | Piece::Link(text)
+                | Piece::Emote { name: text, .. } => {
+                    part.max_w_full().truncate().debug_selector(|| "end of the title".to_owned()).child(text)
+                }
             }
         });
-        line.flex().items_center().children(pieces.collect::<Vec<AnyElement>>())
+        let mut pieces: Vec<Div> = pieces.collect();
+        let last = pieces.split_off(pieces.len().min(NESTED));
+        let row = || div().min_w_0().flex().items_center();
+        // Every piece has the room that the ones before it leave. So the text that does not fit ends with an ellipsis.
+        let line = pieces.into_iter().rfold(row().children(last), |rest, piece| row().child(piece).child(rest));
+        line.overflow_hidden().debug_selector(|| "title".to_owned())
     }
 
     /// The title of what plays, and a few facts about it.
@@ -742,9 +755,9 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-
     use std::time::Duration;
 
+    use chrono::Utc;
     use gpui::{TestAppContext, size};
 
     use super::*;
@@ -783,6 +796,20 @@ mod tests {
             check(&mut trial, "a new start");
             trial.cx.simulate_resize(size(px(1280.0), px(400.0)));
             check(&mut trial, "a lower window");
+        }
+    }
+
+    #[gpui::test]
+    fn a_title_with_emoji_ends_inside_its_box(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        let long = "long ".repeat(60);
+        for title in [format!("🔴 DROPS 🔴 {long}"), format!("{long}🔥 end"), "🔴a".repeat(70)] {
+            let is_nested = title.contains(&long);
+            let info = Info { title: title.into(), since: Some(Utc::now()), ..Info::default() };
+            trial.app(|app, _, cx| app.hear_info("ferry", info, cx));
+            let line = trial.cx.debug_bounds("title").expect("a title");
+            let end = trial.cx.debug_bounds("end of the title").expect("its last text");
+            assert!(!is_nested || end.right() <= line.right(), "{end:?} in {line:?}");
         }
     }
 
