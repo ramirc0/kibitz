@@ -67,8 +67,8 @@ jobs:
         run: |
           case $RUNNER_OS in Linux) target=x86_64-unknown-linux-musl ;; *) target=aarch64-apple-darwin ;; esac
           gh release download 0.9.3 -R EmbarkStudios/cargo-about -p "cargo-about-0.9.3-$target.tar.gz" -O about.tar.gz
-          tar -xzf about.tar.gz -C ~/.cargo/bin --strip-components 1 "cargo-about-0.9.3-$target/cargo-about"
-          release/package.sh
+          tar -xzf about.tar.gz -C "$RUNNER_TEMP" --strip-components 1 "cargo-about-0.9.3-$target/cargo-about"
+          PATH="$RUNNER_TEMP:$PATH" release/package.sh
       - if: matrix.task == 'pack'
         uses: actions/upload-artifact@v7
         with:
