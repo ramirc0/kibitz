@@ -119,6 +119,11 @@ struct Arguments {
 }
 
 impl Arguments {
+    /// What an app that runs already is asked for, instead of a second one.
+    fn request(&self) -> Request {
+        if self.background { Request::Status } else { Request::Open(self.channels.clone()) }
+    }
+
     fn is_measurement(&self) -> bool {
         self.seconds.is_some() || self.changes > 0 || self.keys.is_some()
     }
@@ -159,7 +164,7 @@ fn start(arguments: Arguments) -> Result<()> {
         None
     } else {
         let file = state_folder().join("socket");
-        if let Some(answer) = instance::ask(&file, &Request::Open(arguments.channels.clone()))? {
+        if let Some(answer) = instance::ask(&file, &arguments.request())? {
             return answer.map(drop).map_err(anyhow::Error::msg);
         }
         Some(Socket::open(&file, sender.clone())?)
@@ -381,4 +386,16 @@ fn flood(window: WindowHandle<App>, arguments: &Arguments, cx: &AsyncApp) {
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_in_the_background_opens_no_window() {
+        let request = |line: &[&str]| Arguments::parse_from([&["kibitz"], line].concat()).request();
+        assert_eq!(request(&["--background"]), Request::Status);
+        assert_eq!(request(&["ferry"]), Request::Open(vec!["ferry".to_owned()]));
+    }
 }
