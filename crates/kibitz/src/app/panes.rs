@@ -14,7 +14,7 @@ use crate::hint;
 use crate::icons::{Icon, icon};
 use crate::keys::Command;
 use crate::layout::arrangement::{Placed, arrange, fitted, is_main, make_room_for_controls};
-use crate::layout::{Chatters, Edges, Length, Pane, Place};
+use crate::layout::{Chatters, Edges, Length, Pane, Place, Shape};
 use crate::picture::Picture;
 use crate::settings::{CHAT_SIDE, CHAT_WIDTH, LIST_WIDTH, STATUS_LINE};
 use crate::theme::Theme;
@@ -164,6 +164,10 @@ impl App {
         let status = f32::from(theme.status_height);
         if self.is_fullscreen {
             self.change_switcher(&mut layers);
+        }
+        // Chat takes most of a small window, so the names would lie over it.
+        if self.shape() == Shape::Small && have(&layers, |pane| matches!(pane, Pane::Chat(_))) {
+            layers.retain(|place| place.pane != Pane::Names);
         }
         for place in &mut layers {
             match place.pane {
@@ -466,4 +470,33 @@ pub(super) fn keeping_focus(part: Stateful<Div>) -> Stateful<Div> {
         window.prevent_default();
         cx.stop_propagation();
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::app::trial::Trial;
+
+    #[gpui::test]
+    fn names_stay_away_from_the_chat_of_a_small_screen(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.press("f");
+        let mut names_show = |shows_chat: bool, width: f32, height: f32| {
+            trial.cx.simulate_resize(size(px(width), px(height)));
+            trial.pass(Duration::from_millis(20));
+            trial.app(|app, _, cx| {
+                assert!(app.is_fullscreen);
+                app.shows_chat = shows_chat;
+                app.brief_until = Some(Instant::now() + Duration::from_secs(60));
+                have(&app.places(cx.global()), |pane| matches!(pane, Pane::Names | Pane::Channels))
+            })
+        };
+        assert!(names_show(true, 1280.0, 800.0));
+        assert!(names_show(false, 640.0, 480.0));
+        assert!(!names_show(true, 640.0, 480.0));
+    }
 }
