@@ -345,10 +345,17 @@ impl Screen {
 
     /// Skips what is missing, and stops at the end of a recording. What is live and late is waited for.
     fn skip_gaps(&mut self) {
-        if self.is_paused() || self.wants_live && self.is_live() {
+        if self.is_paused() {
             return;
         }
         let moment = self.moment();
+        if self.wants_live && self.is_live() {
+            // The dates jump after most ad breaks. What follows may be decoded already, so only the clock moves.
+            if let Some((_, next)) = self.gap_at(moment).filter(|(_, next)| Some(*next) <= self.live()) {
+                self.clock.shift(next - moment);
+            }
+            return;
+        }
         if let Some(end) = self.stream.warm.saved_until().filter(|end| *end <= moment) {
             self.go_to(end + -0.1);
             self.pause_or_go_on();
@@ -666,6 +673,19 @@ mod tests {
         trial.screen.pause_or_go_on();
         trial.watch(Duration::from_millis(100));
         assert!(trial.screen.moment() >= Moment(18_000_000), "the rest is gone");
+    }
+
+    #[test]
+    fn a_live_picture_does_not_wait_where_the_dates_jump() {
+        // Twitch does that after most ad breaks. The pictures after the hole are here already.
+        let mut trial = Trial::start(0..20, 0..20, 19.6);
+        for shelf in [&trial.warm, &trial.full] {
+            video(22..26).for_each(|segment| shelf.put(segment));
+        }
+        assert!(trial.screen.is_live());
+        let longest = trial.watch(Duration::from_millis(1_500));
+        assert!(longest < 0.6, "the picture stood still for {longest:.2} s");
+        assert!(trial.screen.is_live() && trial.screen.wants_live);
     }
 
     #[test]
