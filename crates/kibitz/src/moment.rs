@@ -76,7 +76,8 @@ impl Clock {
         if late <= 0.0 {
             return None;
         }
-        *self.reading() = Reading { time: now + Duration::from_secs_f64(RESERVE), moment, is_paused: false };
+        let mut reading = self.reading();
+        *reading = Reading { time: now + Duration::from_secs_f64(RESERVE), moment, ..*reading };
         Some(late)
     }
 
@@ -135,6 +136,17 @@ mod tests {
         // The next segment comes after 3.5 s and not after 2 s.
         assert_eq!(clock.go_on_from(Moment(4_000_000), after(8_500)), None);
         assert_eq!(clock.due(after(9_000)), Moment(4_000_000));
+    }
+
+    #[test]
+    fn a_late_segment_does_not_end_a_pause() {
+        let now = Instant::now();
+        let after = |seconds| now + Duration::from_secs(seconds);
+        let clock = Clock::new(now, Moment(0));
+        clock.pause_or_go_on(after(3));
+        assert_eq!(clock.go_on_from(Moment(2_000_000), after(4)), Some(1.0));
+        assert!(clock.is_paused());
+        assert_eq!(clock.due(after(9)), Moment(2_000_000));
     }
 
     #[test]
