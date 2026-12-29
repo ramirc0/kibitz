@@ -126,7 +126,8 @@ impl App {
             return None;
         }
         let picked = self.picked.min(found.len() - 1);
-        let rows = found.into_iter().take(OFFERED).enumerate().map(|(place, channel)| {
+        let first = picked.saturating_sub(OFFERED - 1);
+        let rows = found.into_iter().enumerate().skip(first).take(OFFERED).map(|(place, channel)| {
             let info = self.info_of(&channel).cloned();
             let title = info.as_ref().map_or(channel.clone(), |info| info.name.clone());
             let row = div()
@@ -151,8 +152,31 @@ impl App {
                     app.enter(Mode::Normal, window, cx);
                     app.go_to(&channel, window, cx);
                 }));
-            if place == picked { row.bg(theme.picked) } else { row }
+            if place == picked { row.bg(theme.picked).debug_selector(|| "picked".to_owned()) } else { row }
         });
         Some(div().mt(theme.scaled(6.0)).children(rows.collect::<Vec<_>>()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::app::trial::Trial;
+    use crate::info::Info;
+
+    #[gpui::test]
+    fn the_cursor_stays_in_view(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &[], cx);
+        trial.app(|app, _, cx| {
+            let live = |number| (format!("live_{number}"), Info { since: Some(Utc::now()), ..Info::default() });
+            app.followed = (0..OFFERED + 3).map(live).collect();
+            cx.notify();
+        });
+        assert!(trial.cx.debug_bounds("picked").is_some());
+        trial.press(&["Down"; OFFERED + 1].join(" "));
+        assert!(trial.cx.debug_bounds("picked").is_some());
     }
 }

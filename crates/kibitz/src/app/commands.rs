@@ -122,8 +122,10 @@ impl App {
                     self.in_room(cx, Room::follow);
                 }
             }
-            "Down" | "Ctrl-n" if self.has_choices(cx) => self.picked += 1,
-            "Up" | "Ctrl-p" if self.has_choices(cx) => self.picked = self.picked.saturating_sub(1),
+            "Down" | "Ctrl-n" if let Some(last) = self.last_choice(cx) => self.picked = (self.picked + 1).min(last),
+            "Up" | "Ctrl-p" if let Some(last) = self.last_choice(cx) => {
+                self.picked = self.picked.min(last).saturating_sub(1);
+            }
             key @ ("Tab" | "Shift-Tab") if matches!(self.ask, Some(Ask::Filter)) => {
                 if let Some(Page::Options(options)) = &mut self.page {
                     options.turn_filter(key == "Tab");
@@ -237,13 +239,15 @@ impl App {
         self.copy_text(text, cx);
     }
 
-    /// Whether the line for text has a list to choose from.
-    fn has_choices(&self, cx: &gpui::App) -> bool {
-        match self.mode {
-            Mode::Picking | Mode::Commanding => true,
-            Mode::Writing => !self.completions(cx).is_empty(),
-            _ => false,
-        }
+    /// The place of the last entry in the list that belongs to the line for text.
+    fn last_choice(&self, cx: &gpui::App) -> Option<usize> {
+        let count = match self.mode {
+            Mode::Picking => self.matching_channels(cx).len(),
+            Mode::Commanding => self.offers(&self.input().read(cx).value()).len(),
+            Mode::Writing => self.completions(cx).len(),
+            _ => 0,
+        };
+        count.checked_sub(1)
     }
 
     /// Writes the picked command into the command line.
@@ -811,7 +815,21 @@ fn rank(name: &str, wanted: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
     use super::*;
+    use crate::app::trial::Trial;
+
+    #[gpui::test]
+    fn the_cursor_ends_with_its_list(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.press(": r e c o r d");
+        let count = trial.app(|app, _, _| app.offers("record").len());
+        assert!((2..20).contains(&count), "{count} commands");
+        trial.press(&["Down"; 20].join(" "));
+        trial.press("Up");
+        assert_eq!(trial.app(|app, _, _| app.picked), count - 2);
+    }
 
     #[test]
     fn a_name_is_found_by_its_letters() {
