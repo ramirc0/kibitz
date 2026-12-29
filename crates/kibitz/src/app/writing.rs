@@ -34,6 +34,12 @@ fn asked_for(text: &str) -> Option<(char, &str)> {
     (!rest.is_empty()).then_some((sign, rest))
 }
 
+/// The text with `word` in place of its last word.
+fn with_last_word(text: &str, word: &str) -> String {
+    let last = text.rsplit(char::is_whitespace).next().unwrap_or_default();
+    format!("{}{word} ", text.strip_suffix(last).unwrap_or(text))
+}
+
 /// Orders names by where `wanted` stands in them, and leaves out those without it.
 fn fitting<'a>(names: impl Iterator<Item = &'a str>, wanted: &str) -> Vec<&'a str> {
     let wanted = wanted.to_lowercase();
@@ -82,9 +88,7 @@ impl App {
         let Some(completion) = completions.get(self.picked.min(completions.len().saturating_sub(1))) else {
             return false;
         };
-        let text = self.input().read(cx).value();
-        let start = text.rfind(char::is_whitespace).map_or(0, |place| place + 1);
-        let text = format!("{}{} ", &text[..start], completion.text);
+        let text = with_last_word(&self.input().read(cx).value(), &completion.text);
         self.picked = 0;
         self.input().clone().update(cx, |input, cx| input.set_value(text, window, cx));
         true
@@ -177,6 +181,13 @@ mod tests {
         for text in ["", "hello", "a:b", ":", "@night hello", "at 10:30"] {
             assert_eq!(asked_for(text), None, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_completion_replaces_the_last_word() {
+        let wide_space = "hello\u{3000}";
+        assert_eq!(with_last_word(&format!("{wide_space}:pog"), "PogChamp"), format!("{wide_space}PogChamp "));
+        assert_eq!(with_last_word("@night", "@NightFerry"), "@NightFerry ");
     }
 
     #[test]
