@@ -1,8 +1,9 @@
 //! Live channels on Twitch: which qualities they offer, and following one of them.
 
+use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -37,6 +38,12 @@ const ARCHIVE_PATIENCE: Duration = Duration::from_secs(30);
 
 /// Seconds by which the dates of an archive can be wrong.
 const DATE_ERROR: f64 = 5.0;
+
+/// Seconds between two segments that follow each other by the clock of the stream, whatever their dates say.
+const SAME_CLOCK: f64 = 30.0;
+
+/// How many addresses of segments are remembered. A playlist has fewer.
+const SEEN: usize = 60;
 
 /// Missing seconds that a recording looks for in the archive.
 const GAP: f64 = 1.0;
@@ -103,6 +110,16 @@ pub struct Session {
     parameters: Vec<(String, String)>,
     /// The qualities on offer, the best one first.
     variants: Vec<Variant>,
+    /// Places the segments of all qualities.
+    timeline: Mutex<Option<Timeline>>,
+}
+
+/// Where the clock of a stream had its zero, and how wrong the dates in its playlist are.
+#[derive(Clone, Copy)]
+struct Timeline {
+    origin: Moment,
+    /// Seconds from the date of a segment to its start.
+    shift: f64,
 }
 
 impl Session {
@@ -128,7 +145,7 @@ impl Session {
         if variants.is_empty() {
             bail!("no picture on offer");
         }
-        Ok(Self { channel: channel.to_owned(), client, device, parameters, variants })
+        Ok(Self { channel: channel.to_owned(), client, device, parameters, variants, timeline: Mutex::default() })
     }
 
     /// What Twitch offers for this quality. Channels without 360p use the smallest quality above it.
@@ -173,8 +190,7 @@ impl Session {
             shelf,
             next: from,
             head: None,
-            origin: None,
-            shift: 0.0,
+            seen: VecDeque::new(),
             archive: Archive::default(),
             wants_best: quality == Quality::Recorded,
             refusals: 0,
@@ -254,10 +270,8 @@ struct Feed<'a> {
     /// Where the next segment starts. Segments that end before it are left out.
     next: Option<Moment>,
     head: Option<Head>,
-    /// The origin of the newest segment.
-    origin: Option<Moment>,
-    /// Seconds from the date of the newest segment in the playlist to its start.
-    shift: f64,
+    /// The addresses of the last segments, the newest one at the end.
+    seen: VecDeque<String>,
     archive: Archive,
     /// Whether a better copy is worth waiting for.
     wants_best: bool,
@@ -319,9 +333,15 @@ impl Feed<'_> {
         let playlist = self.playlist()?;
         let listed = asked.elapsed().as_secs_f64();
         self.looks += 1;
-        let from = self.next.map(|next| next + if self.archive.is_used { -DATE_ERROR } else { -self.shift });
+        // The dates can jump back. What was here before is known by its address.
+        let error = if self.archive.is_used || !self.seen.is_empty() { DATE_ERROR } else { 0.0 };
+        let shift = if self.archive.is_used { 0.0 } else { self.shift() };
+        let from = self.next.map(|next| next + (-shift - error));
         let (mut refused, mut has_arrived) = (None, false);
         for (start, segment) in new_segments(&playlist, from) {
+            if self.seen.contains(&segment.url) {
+                continue;
+            }
             let asked = Instant::now();
             let bytes = match self.load(segment) {
                 Ok(bytes) => bytes,
@@ -341,10 +361,9 @@ impl Feed<'_> {
             if self.archive.is_used {
                 self.archive.taken = Some(segment.url.clone());
             }
-            // Twitch fills an interruption with the segments from before it, under new dates.
-            if segment.is_live_content() && self.shelf.has(&bytes) {
-                self.next = self.next.max(Some(start + segment.duration + self.shift));
-                continue;
+            self.seen.push_back(segment.url.clone());
+            if self.seen.len() > SEEN {
+                self.seen.pop_front();
             }
             match Segment::read(bytes, start, segment.duration) {
                 Ok(arrived) => self.take(arrived),
@@ -384,7 +403,7 @@ impl Feed<'_> {
         let mut playlist = hls::parse_media(&text, &self.variant.url);
         playlist.segments.retain(|segment| !segment.fmp4 || segment.is_live_content());
         let is_behind = self.wants_best
-            && (self.ad_trouble().is_some() || has_gap(&playlist, self.next.map(|next| next + -self.shift)));
+            && (self.ad_trouble().is_some() || has_gap(&playlist, self.next.map(|next| next + -self.shift())));
         let is_wanted = self.blocker.status.using_archive || is_behind;
         if is_wanted && self.archive.failed.is_none_or(|failed| failed.elapsed() > ARCHIVE_RETRY) {
             match self.archived() {
@@ -407,25 +426,37 @@ impl Feed<'_> {
         Ok(playlist)
     }
 
+    fn shift(&self) -> f64 {
+        self.timeline().map_or(0.0, |timeline| timeline.shift)
+    }
+
+    fn timeline(&self) -> MutexGuard<'_, Option<Timeline>> {
+        self.session.timeline.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Puts what is new of a segment on the shelf.
     fn take(&mut self, arrived: Segment) {
-        let dated = arrived.origin;
-        let placed = if self.archive.is_used {
-            on_the_clock_of(self.origin, arrived, 0.0)
-        } else if self.wants_best {
-            on_the_clock_of(self.origin, arrived, self.shift)
-        } else {
-            arrived
-        };
-        if !self.archive.is_used {
-            self.shift = placed.origin - dated;
+        // Every ad has a clock of its own.
+        if self.plays_ads {
+            self.next = Some(arrived.end());
+            self.shelf.put(arrived);
+            return;
         }
-        self.origin = Some(placed.origin);
-        let new = match self.next {
-            Some(next) if self.archive.is_used || self.wants_best => {
-                (placed.end() - next > OVERLAP).then(|| placed.starting_at(next))
+        let dated = arrived.origin;
+        let before = *self.timeline();
+        let placed = match before {
+            Some(before) => {
+                let shift = if self.archive.is_used { 0.0 } else { before.shift };
+                on_the_clock_of(before.origin, arrived, shift, self.next)
             }
-            _ => Some(placed),
+            None => arrived,
+        };
+        let shift = before.filter(|_| self.archive.is_used).map_or(placed.origin - dated, |before| before.shift);
+        *self.timeline() = Some(Timeline { origin: placed.origin, shift });
+        // After an interruption, Twitch sends segments again that came before it.
+        let new = match self.next {
+            Some(next) => (placed.end() - next > OVERLAP).then(|| placed.starting_at(next)),
+            None => Some(placed),
         };
         if let Some(new) = new {
             self.next = Some(new.end());
@@ -525,13 +556,13 @@ fn has_gap(playlist: &MediaPlaylist, next: Option<Moment>) -> bool {
 
 /// The segment where the clock of the stream says that it belongs, which had its zero at `origin`.
 ///
-/// The dates of an archive are not exact, and those of a stream jump after each ad break by about a second. They were
-/// wrong by `shift` seconds before. If this is a much larger jump, the stream started its clock again.
-fn on_the_clock_of(origin: Option<Moment>, segment: Segment, shift: f64) -> Segment {
-    match origin.map(|origin| origin - segment.origin) {
-        Some(error) if (error - shift).abs() < DATE_ERROR => segment.moved(error),
-        _ => segment,
-    }
+/// The dates of an archive are not exact, and those of a stream jump around ad breaks and interruptions, once by 10 s.
+/// They were wrong by `shift` seconds before. The segment is from the same clock if its date says about the same as
+/// before, or if it is close to `next` by that clock. Otherwise the stream started its clock again.
+fn on_the_clock_of(origin: Moment, segment: Segment, shift: f64, next: Option<Moment>) -> Segment {
+    let error = origin - segment.origin;
+    let is_close = next.is_some_and(|next| (segment.start + error - next).abs() < SAME_CLOCK);
+    if is_close || (error - shift).abs() < DATE_ERROR { segment.moved(error) } else { segment }
 }
 
 /// Gives the segments of an ad-free copy their dates back, which the ad blocker takes away.
@@ -663,19 +694,39 @@ mod tests {
 
     const VIDEO: &[u8] = include_bytes!("../tests/files/stage/ferry/three-keyframes.ts");
 
-    /// The video with a packet at its end that means nothing, so that each name has its own bytes.
-    fn video(name: &str) -> Vec<u8> {
-        let mut packet = [0xff; 188];
-        packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
-        packet[4..][..name.len()].copy_from_slice(name.as_bytes());
-        [VIDEO, &packet].concat()
+    /// The video of segment `path`, such as `/2.ts`. By the clock of the stream, each one follows the one before.
+    fn video(path: &str) -> Vec<u8> {
+        let index: u64 = path.trim_matches(|letter: char| !letter.is_ascii_digit()).parse().expect("a number");
+        let mut bytes = VIDEO.to_vec();
+        for packet in bytes.chunks_mut(188) {
+            let payload = if packet[3] & 0x20 == 0 { 4 } else { 5 + usize::from(packet[4]) };
+            if packet[1] & 0x40 == 0 || packet.get(payload..payload + 3) != Some(&[0, 0, 1]) {
+                continue;
+            }
+            // Both times have 33 bits in 5 bytes, with a mark at the end of the bytes 0, 2 and 4.
+            let count = usize::from(packet[payload + 7] >> 6).saturating_sub(1);
+            for time in packet[payload + 9..][..5 * count].chunks_mut(5) {
+                let [a, b, c, d, e] = [0, 1, 2, 3, 4].map(|place| u64::from(time[place]));
+                let ticks = (a >> 1 & 7) << 30 | b << 22 | (c >> 1) << 15 | d << 7 | e >> 1;
+                let ticks = ticks + index * 2 * 90_000;
+                let mark = time[0] & 0xf0 | 1;
+                time[0] = mark | ((ticks >> 30 & 7) << 1) as u8;
+                time[1] = (ticks >> 22) as u8;
+                time[2] = (ticks >> 15 << 1) as u8 | 1;
+                time[3] = (ticks >> 7) as u8;
+                time[4] = (ticks << 1) as u8 | 1;
+            }
+        }
+        bytes
     }
 
     /// Follows the playlist at `url` until the test is over.
     fn follow(url: &str, client: Client, test: impl FnOnce(&Shelf, &mut Feed)) {
         let variant = &hls::parse_master(&format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n{url}\n"), url)[0];
         let (device, parameters, variants) = (String::new(), Vec::new(), Vec::new());
-        let session = Session { channel: "test".to_owned(), client: client.clone(), device, parameters, variants };
+        let timeline = Mutex::default();
+        let session =
+            Session { channel: "test".to_owned(), client: client.clone(), device, parameters, variants, timeline };
         let (shelf, ended) = (Shelf::new(60.0, None, String::new()), AtomicBool::new(false));
         let mut feed = Feed {
             session: &session,
@@ -687,8 +738,7 @@ mod tests {
             shelf: &shelf,
             next: None,
             head: None,
-            origin: None,
-            shift: 0.0,
+            seen: VecDeque::new(),
             archive: Archive::default(),
             wants_best: false,
             refusals: 0,
@@ -742,20 +792,49 @@ mod tests {
         });
     }
 
-    #[test]
-    fn a_segment_that_twitch_sends_twice_shows_once() {
-        // After an interruption, Twitch fills the hole with the segments from before it, under new dates.
-        let address = serve(|path, connection| match path {
+    /// The starts by the clock of the stream of what arrives if the playlist has the segments with these numbers.
+    fn starts_of(numbers: [u32; 5]) -> Vec<i64> {
+        let address = serve(move |path, connection| match path {
             "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
-            "/2.ts" => send(connection, "200 OK", &video("/0.ts"), 1),
-            "/3.ts" => send(connection, "200 OK", &video("/1.ts"), 1),
-            _ => send(connection, "200 OK", &video(path), 1),
+            _ => {
+                let place: usize = path[1..2].parse().expect("a number");
+                send(connection, "200 OK", &video(&numbers[place].to_string()), 1);
+            }
         });
+        let mut starts = Vec::new();
         follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
             assert!(!feed.look().expect("the segments"));
             assert!(!feed.look().expect("nothing new"));
-            assert_eq!(arrived(shelf), [0, 2, 8]);
             assert_eq!(feed.looks, 1, "it asks for no segment again");
+            starts = arrived(shelf);
+        });
+        starts
+    }
+
+    #[test]
+    fn the_clock_of_the_stream_counts_and_not_the_dates() {
+        // After an interruption, Twitch sends segments again under new dates.
+        assert_eq!(starts_of([0, 1, 0, 1, 2]), [0, 2, 4]);
+        // Something is missing, and the dates do not say so.
+        assert_eq!(starts_of([0, 1, 7, 8, 9]), [0, 2, 14, 16, 18]);
+        // The stream started its clock again.
+        assert_eq!(starts_of([1000, 1001, 0, 1, 2]), [0, 2, 4, 6, 8]);
+    }
+
+    #[test]
+    fn both_qualities_stay_together_when_the_dates_jump() {
+        let segment = |date: i64, number: i64| {
+            let segment = Segment::empty(Moment(date * 1_000_000), 2.0);
+            Segment { origin: segment.start + -(number as f64 * 2.0), ..segment }
+        };
+        follow("http://localhost/", client().expect("a client"), |shelf, feed| {
+            feed.take(segment(100, 50));
+            // The dates jump by ten seconds, and another quality starts after that.
+            feed.take(segment(112, 51));
+            (feed.next, feed.seen) = (Some(Moment(103_000_000)), VecDeque::new());
+            assert_eq!(feed.shift(), -10.0);
+            feed.take(segment(114, 52));
+            assert_eq!(shelf.stretch(Moment(0), Moment(i64::MAX))[2].start(), Moment(104_000_000));
         });
     }
 
@@ -797,7 +876,7 @@ mod tests {
     fn a_segment_that_comes_slowly_is_not_given_up() {
         let address = serve(|path, connection| match path {
             "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
-            "/2.ts" => send(connection, "200 OK", VIDEO, 30),
+            "/2.ts" => send(connection, "200 OK", &video(path), 30),
             _ => send(connection, "200 OK", &video(path), 1),
         });
         let client = Client::builder().timeout(Duration::from_secs(1)).build().expect("a client");
@@ -854,7 +933,7 @@ mod tests {
         let second = |second: i64| Moment(second * 1_000_000);
         let read = |start| Segment::read(bytes.to_vec(), second(start), 6.0).expect("a segment");
         let placed = |start, shift| {
-            let segment = on_the_clock_of(Some(read(10).origin), read(start), shift);
+            let segment = on_the_clock_of(read(10).origin, read(start), shift, None);
             (segment.start - second(0)).round()
         };
         // The archive says that it starts at 11 s, but by the clock of the stream it is 10 s.
