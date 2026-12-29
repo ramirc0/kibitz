@@ -261,13 +261,13 @@ impl App {
         }
         if let Some(card) = self.corner_card(theme, cx) {
             let is_at_left = self.layout().has_chat_over_picture(self.shape());
-            let corner = div().absolute().w(theme.scaled(400.0)).max_w_full().child(card);
-            let corner = if is_at_left {
-                corner.top(theme.scaled(44.0)).left(theme.scaled(16.0))
-            } else {
-                corner.top(theme.scaled(16.0)).right(theme.scaled(16.0))
+            let row = div().absolute().left(theme.scaled(16.0)).right(theme.scaled(16.0)).flex();
+            let row = match is_at_left {
+                true => row.top(theme.scaled(44.0)),
+                false => row.top(theme.scaled(16.0)).justify_end(),
             };
-            parts.push(corner.into_any_element());
+            let corner = div().w(theme.scaled(400.0)).max_w_full().debug_selector(|| "corner".to_owned());
+            parts.push(row.child(corner.child(card)).into_any_element());
         }
         parts
     }
@@ -345,7 +345,7 @@ impl App {
         let title = heading(format!("Recording {}", self.display_name(channel)), 16.0, theme);
         let panel = card().px(theme.scaled(18.0)).py(theme.scaled(15.0));
         let panel = panel
-            .child(div().flex().items_center().gap(theme.scaled(9.0)).child(dot(theme)).child(title))
+            .child(div().flex().items_center().gap(theme.scaled(9.0)).child(dot(theme)).child(title.truncate()))
             .child(div().mt(theme.scaled(9.0)).mb(theme.scaled(11.0)).flex().flex_col().gap(px(3.0)).children(rows))
             .children(room.map(|room| bar((room.used as f64 / limit) as f32, theme)));
         Some(panel.into_any_element())
@@ -799,6 +799,17 @@ mod tests {
 
     use super::*;
     use crate::app::trial::Trial;
+
+    #[gpui::test]
+    fn the_card_about_a_recording_fits_into_a_small_picture(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.app(|app, window, cx| app.do_now(Command::Record, window, cx));
+        trial.cx.simulate_resize(gpui::size(px(1000.0), px(700.0)));
+        trial.pass(Duration::from_millis(20));
+        let picture = trial.app(|app, _, _| app.areas.picture.get());
+        let card = trial.cx.debug_bounds("corner").expect("a card");
+        assert!(picture.left() < card.left() && card.right() < picture.right(), "{card:?} in {picture:?}");
+    }
 
     #[gpui::test]
     fn a_recording_goes_on_when_the_desktop_ends_the_player(cx: &mut TestAppContext) {
