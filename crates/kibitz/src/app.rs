@@ -953,13 +953,11 @@ impl App {
                     self.say(note, cx);
                     continue;
                 }
-                Event::Removed(channel, id) => (channel, Box::new(move |room| room.remove(|line| line.id == id))),
-                Event::Cleared(channel, chatter) => (
-                    channel,
-                    Box::new(move |room| {
-                        room.remove(|line| chatter.as_ref().is_none_or(|chatter| line.chatter == *chatter))
-                    }),
-                ),
+                Event::Removed(channel, id) => self.remove(channel, move |line| line.id == id, cx),
+                Event::Cleared(channel, chatter) => {
+                    let is_meant = move |line: &Line| chatter.as_ref().is_none_or(|chatter| line.chatter == *chatter);
+                    self.remove(channel, is_meant, cx)
+                }
                 Event::Info(channel, info) => {
                     self.hear_info(&channel, info, cx);
                     continue;
@@ -987,6 +985,22 @@ impl App {
                 });
             }
         }
+    }
+
+    /// Marks messages of a channel as removed where several channels share a room. Returns the change for its own one.
+    fn remove(
+        &self,
+        channel: String,
+        is_meant: impl Fn(&Line) -> bool + 'static,
+        cx: &mut Context<Self>,
+    ) -> (String, Change) {
+        for room in [&self.everyone, &self.mentions] {
+            room.update(cx, |room, cx| {
+                room.remove(|line| line.origin.as_ref().is_some_and(|origin| *origin == channel) && is_meant(line));
+                cx.notify();
+            });
+        }
+        (channel, Box::new(move |room| room.remove(is_meant)))
     }
 
     /// Shows the messages that belong to the pictures.
@@ -1194,7 +1208,42 @@ pub fn rules(settings: &settings::Settings) -> Rules {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
+    use super::trial::Trial;
     use super::*;
+
+    /// A message to the viewer in a channel.
+    fn said(channel: &str, id: &str, chatter: &str) -> Event {
+        let sent = chrono::Utc::now().timestamp_millis();
+        let line =
+            Line { id: id.to_owned(), chatter: chatter.to_owned(), text: "hi viewer".to_owned(), ..Line::default() };
+        Event::Message(channel.to_owned(), Line { sent, ..line })
+    }
+
+    #[gpui::test]
+    fn a_message_that_a_moderator_removed_goes_from_every_chat(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry", "offline"], cx);
+        let left = trial.app(|app, _, cx| {
+            app.account = Some(Account { login: "viewer".to_owned() });
+            let said = [
+                said("ferry", "1", "one"),
+                said("ferry", "2", "two"),
+                said("offline", "3", "two"),
+                said("offline", "4", "one"),
+            ];
+            app.hear(said.into(), cx);
+            app.hear(vec![Event::Removed("ferry".to_owned(), "1".to_owned())], cx);
+            app.hear(vec![Event::Cleared("offline".to_owned(), Some("two".to_owned()))], cx);
+            app.rooms()
+                .map(|room| {
+                    let lines = room.read(cx).between(0, i64::MAX).filter(|line| !line.is_deleted);
+                    lines.map(|line| line.id.clone()).collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(left, [vec!["2"], vec!["4"], vec!["2", "4"], vec!["2", "4"]]);
+    }
 
     #[test]
     fn the_channels_beside_the_current_one_stay_warm_first() {
