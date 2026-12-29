@@ -79,14 +79,12 @@ impl Rules {
     }
 }
 
-/// What all recordings of a library share.
+/// The recordings that must stay, whatever needs their room.
 #[derive(Default)]
-struct Shared {
+struct InUse {
     running: BTreeSet<PathBuf>,
     /// Several can play the same one.
     playing: Vec<PathBuf>,
-    /// Bytes that must be booked before anything else is deleted. Half of what the last deletion freed.
-    unpaid: u64,
 }
 
 /// A recording in a library.
@@ -129,7 +127,7 @@ pub struct Playing {
 
 impl Drop for Playing {
     fn drop(&mut self) {
-        let playing = &mut self.library.shared().playing;
+        let playing = &mut self.library.in_use().playing;
         if let Some(place) = playing.iter().position(|recording| *recording == self.recording) {
             playing.swap_remove(place);
         }
@@ -141,7 +139,12 @@ pub struct Library {
     folder: PathBuf,
     device: AtomicU64,
     rules: Mutex<Rules>,
-    shared: Mutex<Shared>,
+    /// Bytes that must be booked before anything else is deleted. Half of what the last deletion freed.
+    ///
+    /// Whoever books room holds it, which can take as long as the disk does.
+    unpaid: Mutex<u64>,
+    /// Nobody holds it for more than a moment.
+    in_use: Mutex<InUse>,
 }
 
 /// A new part of a recording, and the room it has.
@@ -179,7 +182,8 @@ impl Library {
     pub fn open(folder: &Path, rules: Rules) -> io::Result<Arc<Self>> {
         let folder = folder.canonicalize()?;
         let device = disk::device_of(&folder)?.into();
-        let library = Arc::new(Self { folder, device, rules: Mutex::new(rules), shared: Mutex::default() });
+        let rules = Mutex::new(rules);
+        let library = Arc::new(Self { folder, device, rules, unpaid: Mutex::default(), in_use: Mutex::default() });
         for file in library.recordings()?.iter().flat_map(|recording| files_of(recording)).flatten() {
             give_back_unused(&file)?;
         }
@@ -227,7 +231,7 @@ impl Library {
     pub fn record(self: &Arc<Self>, name: &str, rate: f64) -> Recording {
         let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros();
         let folder = self.folder.join(format!("{started:017} {name}"));
-        self.shared().running.insert(folder.clone());
+        self.in_use().running.insert(folder.clone());
         Recording::new(self.clone(), folder, rate)
     }
 
@@ -289,7 +293,7 @@ impl Library {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn play(self: &Arc<Self>, recording: &Path) -> Playing {
-        self.shared().playing.push(recording.to_owned());
+        self.in_use().playing.push(recording.to_owned());
         Playing { library: self.clone(), recording: recording.to_owned() }
     }
 
@@ -322,7 +326,7 @@ impl Library {
     /// ```
     pub fn add_file(&self, recording: &Path, name: &str, size: u64) -> io::Result<Option<(PathBuf, Added)>> {
         // Nobody else books meanwhile.
-        let _shared = self.shared();
+        let _unpaid = self.unpaid();
         let block = disk::block_size(&self.folder)?;
         let wanted = size.next_multiple_of(block);
         let rules = self.rules();
@@ -372,7 +376,7 @@ impl Library {
     ///
     /// See [`Library::saved`].
     pub fn delete_discarded(&self) -> io::Result<()> {
-        self.free_discarded(&self.shared()).map(drop)
+        self.free_discarded().map(drop)
     }
 
     /// All recordings, the newest first.
@@ -405,7 +409,7 @@ impl Library {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn saved(&self) -> io::Result<Vec<Saved>> {
-        let running = self.shared().running.clone();
+        let running = self.in_use().running.clone();
         let mut saved = Vec::new();
         for folder in self.recordings()?.into_iter().rev() {
             let written = folder.file_name().unwrap_or_default().to_string_lossy();
@@ -494,7 +498,20 @@ impl Library {
     ///
     /// See [`Library::trim`].
     pub fn beyond_limit(&self) -> io::Result<Vec<PathBuf>> {
-        self.surplus(&self.shared())
+        let unused = self.recordings()?.into_iter().filter(|recording| !self.in_use().has(recording));
+        let (discarded, others): (Vec<_>, Vec<_>) = unused.partition(|recording| recording.join(DISCARDED).exists());
+        let mut surplus = self.size()?.saturating_sub(self.rules().limit);
+        for recording in discarded {
+            surplus = surplus.saturating_sub(size_of(&recording)?);
+        }
+        let mut goes = Vec::new();
+        for recording in others {
+            if surplus > 0 && !recording.join(KEPT).exists() {
+                surplus = surplus.saturating_sub(size_of(&recording)?);
+                goes.push(recording);
+            }
+        }
+        Ok(goes)
     }
 
     /// Deletes the recordings on the list `named`, if they are still beyond the limit.
@@ -515,26 +532,8 @@ impl Library {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn trim(&self, named: &[PathBuf]) -> io::Result<()> {
-        let shared = self.shared();
-        self.free_discarded(&shared)?;
-        self.surplus(&shared)?.iter().filter(|recording| named.contains(recording)).try_for_each(|gone| delete(gone))
-    }
-
-    fn surplus(&self, shared: &Shared) -> io::Result<Vec<PathBuf>> {
-        let unused = self.recordings()?.into_iter().filter(|recording| !shared.is_in_use(recording));
-        let (discarded, others): (Vec<_>, Vec<_>) = unused.partition(|recording| recording.join(DISCARDED).exists());
-        let mut surplus = self.size()?.saturating_sub(self.rules().limit);
-        for recording in discarded {
-            surplus = surplus.saturating_sub(size_of(&recording)?);
-        }
-        let mut goes = Vec::new();
-        for recording in others {
-            if surplus > 0 && !recording.join(KEPT).exists() {
-                surplus = surplus.saturating_sub(size_of(&recording)?);
-                goes.push(recording);
-            }
-        }
-        Ok(goes)
+        self.free_discarded()?;
+        self.beyond_limit()?.iter().filter(|recording| named.contains(recording)).try_for_each(|gone| delete(gone))
     }
 
     /// Whether the disk is there. Without it, an empty folder can stay behind on another one.
@@ -560,7 +559,7 @@ impl Library {
 
     /// Books `wanted` bytes for a new part of `recording`, or fewer. There is no part if fewer than `least` fit.
     pub(crate) fn book(&self, recording: &Path, name: &str, wanted: u64, least: u64) -> io::Result<Option<Part>> {
-        let mut shared = self.shared();
+        let mut unpaid = self.unpaid();
         // Disks hand out whole blocks.
         let block = disk::block_size(&self.folder)?;
         let wanted = wanted.next_multiple_of(block);
@@ -568,14 +567,13 @@ impl Library {
         let beside = rules.spare(block);
         let wanted_in_all = wanted + beside;
         let mut room = self.room()?;
-        if room < wanted_in_all && self.free_discarded(&shared)? {
+        if room < wanted_in_all && self.free_discarded()? {
             room = self.room()?;
         }
         // Somebody has lowered the limit. What goes for that is not decided here.
         let is_beyond_limit = self.size()? > rules.limit;
-        if room < wanted_in_all && shared.unpaid == 0 && !is_beyond_limit && rules.when_full == WhenFull::DeleteOldest {
-            let freed = self.make_room(wanted_in_all, &shared)?;
-            shared.unpaid = freed / 2;
+        if room < wanted_in_all && *unpaid == 0 && !is_beyond_limit && rules.when_full == WhenFull::DeleteOldest {
+            *unpaid = self.make_room(wanted_in_all)? / 2;
             room = self.room()?;
         }
         let fitting = wanted.min(room.saturating_sub(beside) / block * block);
@@ -593,13 +591,13 @@ impl Library {
             Booked::Bytes(booked) => (booked, true),
             Booked::Impossible => (fitting, false),
         };
-        shared.unpaid = shared.unpaid.saturating_sub(room);
+        *unpaid = unpaid.saturating_sub(room);
         Ok(Some(Part { file, name: name.to_owned(), written: 0, room, is_booked }))
     }
 
     /// Books at least `needed` bytes behind the first `before` ones of a file beside the video. Says how many it got.
     pub(crate) fn book_beside(&self, file: &File, before: u64, needed: u64) -> io::Result<Option<u64>> {
-        let mut shared = self.shared();
+        let mut unpaid = self.unpaid();
         let block = disk::block_size(&self.folder)?;
         let wanted = needed.max(self.rules().notes).next_multiple_of(block);
         if self.room()? < wanted {
@@ -609,21 +607,21 @@ impl Library {
             Booked::Bytes(booked) => booked,
             Booked::Impossible => wanted,
         };
-        shared.unpaid = shared.unpaid.saturating_sub(booked);
+        *unpaid = unpaid.saturating_sub(booked);
         Ok(Some(booked).filter(|booked| *booked >= needed))
     }
 
     /// Notes that a recording has ended.
     pub(crate) fn end(&self, recording: &Path) {
-        self.shared().running.remove(recording);
+        self.in_use().running.remove(recording);
     }
 
     /// Deletes until `wanted` bytes are free or nothing is left to delete. Says how many bytes that were.
-    fn make_room(&self, wanted: u64, shared: &Shared) -> io::Result<u64> {
+    fn make_room(&self, wanted: u64) -> io::Result<u64> {
         let mut freed = 0;
         while freed < wanted {
-            let size = match self.delete_oldest(shared)? {
-                0 => self.cut_beginning(shared)?,
+            let size = match self.delete_oldest()? {
+                0 => self.cut_beginning()?,
                 size => size,
             };
             if size == 0 {
@@ -635,10 +633,10 @@ impl Library {
     }
 
     /// Deletes what somebody marked as deleted. Says whether there was anything.
-    fn free_discarded(&self, shared: &Shared) -> io::Result<bool> {
+    fn free_discarded(&self) -> io::Result<bool> {
         let mut was_there = false;
         for recording in self.recordings()? {
-            if recording.join(DISCARDED).exists() && !shared.is_in_use(&recording) {
+            if recording.join(DISCARDED).exists() && !self.in_use().has(&recording) {
                 delete(&recording)?;
                 was_there = true;
             }
@@ -647,10 +645,10 @@ impl Library {
     }
 
     /// Deletes the oldest recording that is neither in use nor kept, and says how large it was.
-    fn delete_oldest(&self, shared: &Shared) -> io::Result<u64> {
+    fn delete_oldest(&self) -> io::Result<u64> {
         for recording in self.recordings()? {
             let size = size_of(&recording)?;
-            if size == 0 || shared.is_in_use(&recording) || recording.join(KEPT).exists() {
+            if size == 0 || self.in_use().has(&recording) || recording.join(KEPT).exists() {
                 continue;
             }
             delete(&recording)?;
@@ -662,13 +660,16 @@ impl Library {
     /// Deletes the first part of the largest running recording that is neither kept nor playing. Says how large it was.
     ///
     /// The newest two parts stay. One of them is being written.
-    fn cut_beginning(&self, shared: &Shared) -> io::Result<u64> {
+    fn cut_beginning(&self) -> io::Result<u64> {
+        let only_runs = |recording: &PathBuf| {
+            let in_use = self.in_use();
+            in_use.running.contains(recording) && !in_use.plays(recording)
+        };
         let mut largest = None;
-        for recording in self.recordings()? {
-            if !shared.running.contains(&recording) || shared.plays(&recording) || recording.join(KEPT).exists() {
-                continue;
-            }
-            if let [first, _, _, ..] = &parts_of(&recording)?[..] {
+        for recording in self.recordings()?.into_iter().filter(only_runs) {
+            if let [first, _, _, ..] = &parts_of(&recording)?[..]
+                && !recording.join(KEPT).exists()
+            {
                 largest = largest.max(Some((size_of(&recording)?, first.clone())));
             }
         }
@@ -691,13 +692,17 @@ impl Library {
         Ok(recordings)
     }
 
-    fn shared(&self) -> MutexGuard<'_, Shared> {
-        self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    fn unpaid(&self) -> MutexGuard<'_, u64> {
+        self.unpaid.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn in_use(&self) -> MutexGuard<'_, InUse> {
+        self.in_use.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-impl Shared {
-    fn is_in_use(&self, recording: &Path) -> bool {
+impl InUse {
+    fn has(&self, recording: &Path) -> bool {
         self.running.contains(recording) || self.plays(recording)
     }
 
@@ -762,8 +767,31 @@ fn parts_of(recording: &Path) -> io::Result<Vec<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+
     use super::*;
     use crate::Outcome;
+
+    /// The window starts and plays recordings, and booking can take as long as the disk does.
+    #[test]
+    fn nobody_waits_while_room_is_booked() {
+        let library = Library::open(&std::env::temp_dir(), Rules::default()).expect("a folder");
+        let booking = library.unpaid();
+        let (done, waits) = mpsc::channel();
+        thread::spawn({
+            let library = library.clone();
+            move || {
+                let recording = library.record("channel", 500.0);
+                drop(library.play(recording.folder()));
+                drop(recording);
+                done.send(())
+            }
+        });
+        let waited = waits.recv_timeout(Duration::from_millis(500));
+        drop(booking);
+        assert_eq!(waited, Ok(()));
+    }
 
     #[test]
     fn a_disk_can_come_back_with_another_number() {
