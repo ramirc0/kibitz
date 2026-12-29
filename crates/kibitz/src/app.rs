@@ -37,7 +37,7 @@ use gpui::{AppContext, Context, Entity, FocusHandle, Image, Pixels, SharedString
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollbarMode;
 use gpui_component::theme::Theme as WidgetTheme;
-use recorder::{Rules, WhenFull};
+use recorder::{RewindLimits, Rules, WhenFull};
 use twitch::chat::ReplyTarget;
 use twitch::emotes::Emote;
 
@@ -354,8 +354,8 @@ impl App {
         cx.set_global(setup.themes[0].1.clone());
         let (chat, events) = Chat::open(setup.settings.past_from())?;
         Self::follow_chat(events, cx);
-        let rules = rules(&setup.settings);
-        let past = PastFolder::open(&start.cache, rules.floor, setup.settings.amount(&REWIND) * 60.0);
+        let (floor, seconds) = rewind_limits(&setup.settings);
+        let past = PastFolder::open(&start.cache, RewindLimits::new(floor, seconds));
         let past = Arc::new(past);
         let volume = setup.settings.amount(&VOLUME) as f32 / 100.0;
         let now = Instant::now();
@@ -736,6 +736,8 @@ impl App {
         self.choose_warm();
         let delay = self.delay();
         self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.stay_behind(delay));
+        let (floor, seconds) = rewind_limits(&self.setup.settings);
+        self.past.limits.change(floor, seconds);
         self.follow_recording_settings(cx);
         self.judge_again(cx);
         self.wear(window, cx);
@@ -1203,12 +1205,35 @@ pub fn rules(settings: &settings::Settings) -> Rules {
     Rules { limit: gigabytes(&LIMIT), floor: gigabytes(&FLOOR), when_full, ..Rules::default() }
 }
 
+/// Bytes that stay free on the disk, and seconds of its past that each open channel keeps.
+fn rewind_limits(settings: &settings::Settings) -> (u64, f64) {
+    (rules(settings).floor, settings.amount(&REWIND) * 60.0)
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
+    use recorder::Rewind;
 
     use super::trial::Trial;
     use super::*;
+    use crate::settings::Value;
+
+    #[gpui::test]
+    fn a_shorter_rewind_buffer_counts_at_once(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("recording.min-free 5", &[], cx);
+        let limits = trial.app(|app, _, _| app.past.limits.clone());
+        let mut rewind = Rewind::open(&trial.folder.join("rewind"), limits).expect("a folder");
+        let mut lengths = || {
+            for start in 0..3 {
+                assert!(rewind.put(start, b"a minute", 60.0).expect("a disk"));
+            }
+            rewind.pieces().count()
+        };
+        assert_eq!(lengths(), 3);
+        trial.app(|app, window, cx| app.choose(&REWIND, Some(Value::Amount(0.0)), window, cx));
+        assert_eq!(lengths(), 1);
+    }
 
     /// A message to the viewer in a channel.
     fn said(channel: &str, id: &str, chatter: &str) -> Event {

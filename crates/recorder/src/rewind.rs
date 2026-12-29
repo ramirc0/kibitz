@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::disk::{self, if_there};
@@ -44,21 +45,58 @@ impl<K> Piece<K> {
     }
 }
 
+/// What all [`Rewind`]s that share it may keep. A change counts from the next piece of each one on.
+#[derive(Debug)]
+pub struct RewindLimits(Mutex<(u64, f64)>);
+
+impl RewindLimits {
+    /// Leaves `floor` bytes free on the disk, and keeps the last `seconds` of a stream.
+    ///
+    /// # Examples
+    ///
+    /// See [`RewindLimits::change`].
+    pub fn new(floor: u64, seconds: f64) -> Self {
+        Self(Mutex::new((floor, seconds)))
+    }
+
+    /// Changes both limits.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let folder = std::env::temp_dir().join(format!("rewind-limits-{}", std::process::id()));
+    /// let limits = std::sync::Arc::new(recorder::RewindLimits::new(0, 60.0));
+    /// let mut rewind = recorder::Rewind::open(&folder, limits.clone())?;
+    /// for start in [0, 2, 4] {
+    ///     rewind.put(start, b"two seconds", 2.0)?;
+    /// }
+    /// limits.change(0, 4.0);
+    /// rewind.put(6, b"two seconds", 2.0)?;
+    /// let starts: Vec<i32> = rewind.pieces().map(|piece| piece.key).collect();
+    /// assert_eq!(starts, [4, 6]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn change(&self, floor: u64, seconds: f64) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = (floor, seconds);
+    }
+
+    fn now(&self) -> (u64, f64) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// The last minutes of a stream on disk. It gets shorter when the disk gets full, and is deleted when it is dropped.
 pub struct Rewind<K> {
     folder: PathBuf,
-    /// The bytes that stay free on the disk.
-    floor: u64,
-    /// The seconds that it keeps.
-    kept: f64,
+    limits: Arc<RewindLimits>,
     pieces: VecDeque<Piece<K>>,
     written: u64,
-    /// When the disk was looked at, and the bytes above the floor that are left since then. Below it, some are missing.
-    room: Option<(Instant, i128)>,
+    /// When the disk was looked at, and the bytes that are free since then.
+    free: Option<(Instant, i128)>,
 }
 
 impl<K> Rewind<K> {
-    /// Keeps the last `seconds` of a stream in `folder`, which it creates. `floor` bytes stay free on the disk.
+    /// Keeps the past of a stream in `folder`, which it creates.
     ///
     /// # Errors
     ///
@@ -67,9 +105,9 @@ impl<K> Rewind<K> {
     /// # Examples
     ///
     /// See [`Rewind::put`].
-    pub fn open(folder: &Path, floor: u64, seconds: f64) -> io::Result<Self> {
+    pub fn open(folder: &Path, limits: Arc<RewindLimits>) -> io::Result<Self> {
         fs::create_dir(folder)?;
-        Ok(Self { folder: folder.to_owned(), floor, kept: seconds, pieces: VecDeque::new(), written: 0, room: None })
+        Ok(Self { folder: folder.to_owned(), limits, pieces: VecDeque::new(), written: 0, free: None })
     }
 
     /// Adds the newest piece. The oldest ones go when they are too old, or when the disk has no room for both.
@@ -84,7 +122,8 @@ impl<K> Rewind<K> {
     ///
     /// ```
     /// let folder = std::env::temp_dir().join(format!("rewind-example-{}", std::process::id()));
-    /// let mut rewind = recorder::Rewind::open(&folder, 0, 4.0)?;
+    /// let limits = std::sync::Arc::new(recorder::RewindLimits::new(0, 4.0));
+    /// let mut rewind = recorder::Rewind::open(&folder, limits)?;
     /// for start in [0, 2, 4] {
     ///     assert!(rewind.put(start, b"two seconds", 2.0)?);
     /// }
@@ -93,14 +132,14 @@ impl<K> Rewind<K> {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn put(&mut self, key: K, piece: &[u8], seconds: f64) -> io::Result<bool> {
-        let size = piece.len() as u64;
+        let (size, (floor, most)) = (piece.len() as u64, self.limits.now());
         let mut length: f64 = self.pieces.iter().map(|piece| piece.seconds).sum::<f64>() + seconds;
-        while length > self.kept
+        while length > most
             && let Some(dropped) = self.drop_oldest()?
         {
             length -= dropped.seconds;
         }
-        while self.room()? < i128::from(size) {
+        while self.free()? < i128::from(floor) + i128::from(size) {
             if self.drop_oldest()?.is_none() {
                 return Ok(false);
             }
@@ -112,8 +151,8 @@ impl<K> Rewind<K> {
             let is_full = matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded);
             return if is_full { Ok(false) } else { Err(error) };
         }
-        if let Some((_, room)) = &mut self.room {
-            *room -= i128::from(size);
+        if let Some((_, free)) = &mut self.free {
+            *free -= i128::from(size);
         }
         self.pieces.push_back(Piece { key, seconds, offset: 0, size, path });
         Ok(true)
@@ -131,20 +170,20 @@ impl<K> Rewind<K> {
     fn drop_oldest(&mut self) -> io::Result<Option<Piece<K>>> {
         let Some(oldest) = self.pieces.pop_front() else { return Ok(None) };
         if_there(fs::remove_file(&oldest.path))?;
-        if let Some((_, room)) = &mut self.room {
-            *room += i128::from(oldest.size);
+        if let Some((_, free)) = &mut self.free {
+            *free += i128::from(oldest.size);
         }
         Ok(Some(oldest))
     }
 
-    /// Bytes that can be written before the disk reaches its floor, or that are missing below it.
-    fn room(&mut self) -> io::Result<i128> {
-        match self.room {
-            Some((looked, room)) if looked.elapsed() < LOOK_INTERVAL => Ok(room),
+    /// Bytes that are free on the disk.
+    fn free(&mut self) -> io::Result<i128> {
+        match self.free {
+            Some((looked, free)) if looked.elapsed() < LOOK_INTERVAL => Ok(free),
             _ => {
-                let room = i128::from(disk::free_space_lately(&self.folder)?) - i128::from(self.floor);
-                self.room = Some((Instant::now(), room));
-                Ok(room)
+                let free = disk::free_space_lately(&self.folder)?.into();
+                self.free = Some((Instant::now(), free));
+                Ok(free)
             }
         }
     }
@@ -165,10 +204,14 @@ mod tests {
         std::env::temp_dir().join(format!("rewind-{name}-{}", std::process::id()))
     }
 
+    fn rewind(folder: &Path, floor: u64, seconds: f64) -> Rewind<u8> {
+        Rewind::open(folder, Arc::new(RewindLimits::new(floor, seconds))).expect("a folder")
+    }
+
     #[test]
     fn a_disk_at_its_floor_gets_nothing() {
         let folder = folder("floor");
-        let mut rewind = Rewind::open(&folder, u64::MAX, 60.0).expect("a folder");
+        let mut rewind = rewind(&folder, u64::MAX, 60.0);
         assert!(!rewind.put(0, &[0; 1000], 2.0).expect("a disk"));
         assert_eq!(fs::read_dir(&folder).expect("a folder").count(), 0);
         drop(rewind);
@@ -178,11 +221,11 @@ mod tests {
     #[test]
     fn a_disk_that_somebody_fills_gets_its_room_back() {
         let folder = folder("filled");
-        let mut rewind = Rewind::open(&folder, 0, 60.0).expect("a folder");
+        let mut rewind = rewind(&folder, 0, 60.0);
         for start in 0..4 {
             assert!(rewind.put(start, &[0; 1000], 2.0).expect("a disk"));
         }
-        (rewind.floor, rewind.room) = (u64::MAX, None);
+        rewind.limits.change(u64::MAX, 60.0);
         assert!(!rewind.put(4, &[0; 1000], 2.0).expect("a disk"));
         assert_eq!(fs::read_dir(&folder).expect("a folder").count(), 0);
     }
@@ -190,7 +233,7 @@ mod tests {
     #[test]
     fn it_goes_on_when_somebody_deletes_its_files() {
         let folder = folder("deleted");
-        let mut rewind = Rewind::open(&folder, 0, 4.0).expect("a folder");
+        let mut rewind = rewind(&folder, 0, 4.0);
         for start in 0..2 {
             assert!(rewind.put(start, &[0; 1000], 2.0).expect("a disk"));
         }
@@ -204,8 +247,8 @@ mod tests {
     #[test]
     fn the_oldest_goes_when_there_is_no_room_for_both() {
         let folder = folder("room");
-        let mut rewind = Rewind::open(&folder, 0, 60.0).expect("a folder");
-        rewind.room = Some((Instant::now(), 2_500));
+        let mut rewind = rewind(&folder, 0, 60.0);
+        rewind.free = Some((Instant::now(), 2_500));
         for start in 0..4 {
             assert!(rewind.put(start, &[start; 1000], 2.0).expect("a disk"));
         }

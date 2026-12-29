@@ -533,6 +533,8 @@ mod tests {
     use std::process::Command;
     use std::sync::mpsc;
 
+    use recorder::RewindLimits;
+
     use super::*;
 
     #[test]
@@ -558,7 +560,7 @@ mod tests {
     #[test]
     fn nobody_waits_for_a_slow_disk() {
         let folder = std::env::temp_dir().join(format!("slow-{}", std::process::id()));
-        let disk = Rewind::open(&folder, 0, 60.0).expect("a folder");
+        let disk = Rewind::open(&folder, Arc::new(RewindLimits::new(0, 60.0))).expect("a folder");
         // Writing to a pipe takes until somebody reads it.
         let pipe = folder.join("00000000");
         assert!(Command::new("mkfifo").arg(&pipe).status().expect("a pipe").success());
@@ -578,7 +580,7 @@ mod tests {
     #[test]
     fn a_damaged_piece_is_skipped() {
         let folder = std::env::temp_dir().join(format!("damaged-{}", std::process::id()));
-        let mut disk = Rewind::open(&folder, 0, 60.0).expect("a folder");
+        let mut disk = Rewind::open(&folder, Arc::new(RewindLimits::new(0, 60.0))).expect("a folder");
         let video: &[u8] = include_bytes!("../tests/files/stage/ferry/three-keyframes.ts");
         for (start, bytes) in [(0, video), (6, b"damaged"), (12, video)] {
             assert!(disk.put(Moment(start * 1_000_000), bytes, 6.0).expect("a disk"));
