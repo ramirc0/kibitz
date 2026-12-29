@@ -5,7 +5,7 @@ use gpui::{
     StyleRefinement, Styled, div, relative,
 };
 
-use super::elements::{key, quiet_key};
+use super::elements::{field, key, quiet_key};
 use super::{App, ChatPane, Mode, Page, Tab};
 use crate::icons::{Icon, icon};
 use crate::info::{duration, short};
@@ -234,9 +234,8 @@ impl App {
             return self.writing_box(theme, cx).into_any_element();
         }
         let tab = self.tabs.get(self.current);
-        let line = Self::footer(theme);
         if let Some(replay) = tab.and_then(|tab| tab.replay.as_ref()) {
-            return line.child(replay.started.clone()).into_any_element();
+            return Self::footer(theme).child(replay.started.clone()).into_any_element();
         }
         let does = if self.account.is_some() { Command::Write } else { Command::SignIn };
         let draft = tab.map(|tab| tab.draft.clone()).filter(|draft| !draft.is_empty());
@@ -248,37 +247,32 @@ impl App {
             _ if chatters == Chatters::All => format!("Write in {}", tab.map(Tab::title).unwrap_or_default()).into(),
             _ => "Write".into(),
         };
-        let line = line
+        let line = Self::writing_line(theme)
+            .text_color(theme.faint)
             .child(icon(if self.account.is_some() { Icon::Chat } else { Icon::SignIn }, theme.scaled(15.0)))
-            .child(div().flex_1().min_w_0().truncate().child(text))
+            .child(div().flex_1().min_w_0().truncate().text_color(theme.dim).child(text))
             .child(quiet_key(self.key_of(&does), theme));
+        let line = Self::around_writing(theme).child(field(theme).child(line));
         self.button("write", line, does, cx).hover(|line| line.text_color(theme.text)).into_any_element()
+    }
+
+    /// The space between the messages, the field for writing and the edges.
+    fn around_writing(theme: &Theme) -> Div {
+        div().relative().flex_none().px(theme.padding).py(theme.scaled(8.0))
+    }
+
+    /// What is in the field for writing. It is as high while the viewer writes as before.
+    fn writing_line(theme: &Theme) -> Div {
+        div().flex().items_center().gap(theme.scaled(8.0)).h(theme.bar_height - theme.scaled(4.0))
     }
 
     /// The box in which the viewer writes, with what it answers and what the last word can become.
     fn writing_box(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let completions = self.completion_list(theme, cx);
-        let list = completions.map(|list| {
-            div()
-                .absolute()
-                .left(theme.scaled(8.0))
-                .right(theme.scaled(8.0))
-                .bottom(relative(1.0))
-                .pb(theme.scaled(8.0))
-                .child(list)
-        });
-        div()
-            .relative()
-            .flex_none()
-            .min_h(theme.bar_height + theme.scaled(4.0))
-            .px(theme.padding)
-            .py(theme.scaled(8.0))
-            .bg(theme.picked)
-            .text_color(theme.text)
-            .border_t_1()
-            .border_color(theme.current)
-            .children(self.answered(theme))
-            .child(self.text(theme, cx))
-            .children(list)
+        let list = completions
+            .map(|list| div().absolute().left(theme.padding).right(theme.padding).bottom(relative(1.0)).child(list));
+        let sign = div().flex_none().text_color(theme.dim).child(icon(Icon::Chat, theme.scaled(15.0)));
+        let line = Self::writing_line(theme).child(sign).child(self.text(theme, cx));
+        Self::around_writing(theme).child(field(theme).children(self.answered(theme)).child(line)).children(list)
     }
 }
