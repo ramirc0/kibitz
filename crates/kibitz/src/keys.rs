@@ -140,6 +140,8 @@ pub enum Command {
     ByName,
     /// Gives the keys to the next chat on screen.
     NextChat,
+    /// Ends the app, or only closes the window while something records.
+    Quit,
     /// Does nothing. It takes a key away from the set.
     Nothing,
     /// Changes to the layout with this name.
@@ -147,7 +149,7 @@ pub enum Command {
 }
 
 /// The commands, their names in the file, and what they do in a word or two. Layouts are commands too, with the name of the layout behind.
-const COMMANDS: [(&str, Command, &str); 64] = [
+const COMMANDS: [(&str, Command, &str); 65] = [
     ("next-channel", Command::NextChannel, "Next channel"),
     ("previous-channel", Command::PreviousChannel, "Previous channel"),
     ("last-channel", Command::LastChannel, "Last used channel"),
@@ -211,6 +213,7 @@ const COMMANDS: [(&str, Command, &str); 64] = [
     ("link-hints", Command::Labels, "Link hints"),
     ("command-line", Command::ByName, "Command line"),
     ("next-chat", Command::NextChat, "Next chat pane"),
+    ("quit", Command::Quit, "Quit"),
     ("nothing", Command::Nothing, "Nothing"),
 ];
 
@@ -290,6 +293,7 @@ pub const GROUPS: [(&str, &[Command]); 4] = [
             Command::Settings,
             Command::SignIn,
             Command::Help,
+            Command::Quit,
         ],
     ),
 ];
@@ -418,6 +422,11 @@ impl Keys {
     /// Whether these keys are the ones that copy what a motion covers.
     pub fn copies(&self, typed: &[String]) -> bool {
         self.0.get(typed) == Some(&Command::Copy)
+    }
+
+    /// Whether this key ends the app wherever it is pressed. A letter alone does not, because it may be typed text.
+    pub fn quits(&self, key: &str) -> bool {
+        key.contains('-') && key.len() > 1 && self.0.get([key.to_owned()].as_slice()) == Some(&Command::Quit)
     }
 
     /// Says what the keys that were typed so far mean.
@@ -578,6 +587,15 @@ mod tests {
     fn reading(typed: &str) -> Reading {
         let keys = Keys::read(include_str!("../files/keys/vim.kdl")).expect("the keys that ship");
         keys.reading(&typed.split(' ').map(str::to_owned).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_key_with_a_modifier_quits_everywhere() {
+        for set in [include_str!("../files/keys/vim.kdl"), include_str!("../files/keys/twitch.kdl")] {
+            let keys = Keys::read(set).expect("the keys that ship");
+            assert!(keys.quits("Ctrl-q") && !keys.quits("q") && !keys.quits("Ctrl-k"));
+        }
+        assert!(!Keys::read(r#""Q" "quit""#).expect("keys").quits("Q"));
     }
 
     fn order(command: Command, count: Option<usize>, copies: bool) -> Reading {

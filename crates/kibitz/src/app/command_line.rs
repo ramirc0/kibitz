@@ -7,7 +7,7 @@ use crate::keys::Command;
 use crate::settings::{self, Kind, PALETTE, Setting, Settings, Value};
 
 /// Words of the command line that are no command of a key.
-const WORDS: [&str; 5] = ["close-window", "open", "quit", "reload", "website-token"];
+const WORDS: [&str; 5] = ["close-window", "open", "quit!", "reload", "website-token"];
 
 /// Whether this can be the name of a channel on Twitch.
 pub fn is_channel(name: &str) -> bool {
@@ -107,7 +107,8 @@ impl App {
         let (first, rest) = line.split_once(' ').map_or((line.as_str(), ""), |(first, rest)| (first, rest.trim()));
         match first {
             "" => {}
-            "q" | "quit" => cx.quit(),
+            "q!" | "qa!" | "quit!" => cx.quit(),
+            "q" | "qa" => self.quit(window, cx),
             "close-window" => {
                 self.detach(cx);
                 window.remove_window();

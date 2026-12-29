@@ -258,10 +258,12 @@ async fn answer(
         Request::Recordings => app.update(cx, |app, _| app.answer_recordings()),
         Request::Status => app.update(cx, |app, _| app.answer_status()),
         Request::Run(line) if window.is_none_or(|open| open.update(cx, |_, _, _| ()).is_err()) => {
-            if !matches!(line.trim(), "q" | "quit") {
-                return Err("The app has no window".to_owned());
+            let has_work = app.update(cx, |app, _| app.has_work());
+            match line.trim() {
+                "q" | "qa" | "quit" if has_work => return Err("Still recording. Use quit!".to_owned()),
+                "q" | "qa" | "quit" | "q!" | "qa!" | "quit!" => cx.update(|cx| cx.quit()),
+                _ => return Err("The app has no window".to_owned()),
             }
-            cx.update(|cx| cx.quit());
             Ok(().into())
         }
         Request::Run(line) => {

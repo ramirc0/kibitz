@@ -52,3 +52,4 @@
 "Ctrl-l" "recordings"
 "Ctrl-n" "last-notification"
 "?" "help"
+"Ctrl-q" "quit"

@@ -306,7 +306,7 @@ pub struct App {
     is_active: bool,
     /// Whether anything shows. Recording goes on without a window.
     has_window: bool,
-    /// Whether there was ever a window.
+    /// Whether there was ever a window that the viewer did not quit.
     had_window: bool,
     /// Whether a notification said that the app still runs.
     has_told: bool,
@@ -496,6 +496,21 @@ impl App {
         let settings = &self.setup.settings;
         let is_usual = self.had_window || settings.is_on(&AUTOSTART);
         !settings.words(&ALWAYS).is_empty() || settings.is_on(&KEEP_RUNNING) && is_usual
+    }
+
+    /// Whether something records, or waits for a stream to record.
+    pub fn has_work(&self) -> bool {
+        self.desk.is_busy() || !self.setup.settings.words(&ALWAYS).is_empty()
+    }
+
+    /// Ends the app. While something records, it only closes the window and ends with the last recording.
+    fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_work() {
+            return cx.quit();
+        }
+        self.had_window = false;
+        self.detach(cx);
+        window.remove_window();
     }
 
     /// Goes on without a window, or else ends the app.

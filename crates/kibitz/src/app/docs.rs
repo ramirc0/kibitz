@@ -48,7 +48,7 @@ const NOTES: [(&str, &str); 7] = [
 const WORDS: [(&str, &str); 5] = [
     ("close-window", "Close the window"),
     ("open CHANNEL", "Go to a channel"),
-    ("quit", "Quit"),
+    ("quit!", "Quit while something records too"),
     ("reload", "Read the files again"),
     ("website-token", "Paste the token of the website"),
 ];

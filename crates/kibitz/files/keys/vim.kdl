@@ -82,3 +82,4 @@
 "E" "channel-list"
 "I" "stats"
 "?" "help"
+"Ctrl-q" "quit"
