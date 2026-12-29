@@ -356,14 +356,8 @@ impl Feed<'_> {
 
     /// What the viewer has to know about an ad break.
     fn ad_trouble(&self) -> Option<Trouble> {
-        let AdStatus { showing_ad, backup_player_type, .. } = &self.blocker.status;
         let is_large = self.variant.resolution.is_some_and(|(_, height)| height > SMALL_COPY);
-        match backup_player_type.as_deref() {
-            _ if !showing_ad || self.archive.is_used => None,
-            None => Some(Trouble::NoCopy),
-            Some("autoplay" | "picture-by-picture" | "archive") if is_large => Some(Trouble::SmallCopy),
-            Some(_) => None,
-        }
+        if self.archive.is_used { None } else { trouble_in(&self.blocker.status, is_large) }
     }
 
     /// Logs how late a segment came, and how long its playlist and the segment itself took to load.
@@ -381,7 +375,9 @@ impl Feed<'_> {
     /// Logs when an ad break begins, changes or ends.
     fn note_ads(&self, before: &AdStatus) {
         let now = &self.blocker.status;
-        if (now.showing_ad, &now.backup_player_type) != (before.showing_ad, &before.backup_player_type) {
+        let state =
+            |status: &AdStatus| (status.showing_ad, status.all_backups_ad_laden, status.backup_player_type.clone());
+        if state(now) != state(before) {
             log::info!("{} in {}: ads {now:?}", self.session.channel, self.variant.name);
         }
     }
@@ -401,6 +397,17 @@ impl Feed<'_> {
         let answer = self.session.client.get(url).send().and_then(|answer| answer.error_for_status()?.bytes());
         // The addresses are signed, so they stay out of the log.
         Ok(answer.map_err(reqwest::Error::without_url)?.to_vec())
+    }
+}
+
+/// What an ad break does to a stream that is large or small.
+fn trouble_in(status: &AdStatus, is_large: bool) -> Option<Trouble> {
+    match status.backup_player_type.as_deref() {
+        _ if !status.showing_ad => None,
+        _ if status.all_backups_ad_laden => Some(Trouble::NoCopy),
+        None => Some(Trouble::NoCopy),
+        Some("autoplay" | "picture-by-picture" | "archive") if is_large => Some(Trouble::SmallCopy),
+        Some(_) => None,
     }
 }
 
@@ -478,6 +485,22 @@ fn new_segments(playlist: &MediaPlaylist, next: Option<Moment>) -> Vec<(Moment, 
 mod tests {
     use super::*;
     use crate::segment::Arrived;
+
+    #[test]
+    fn an_ad_in_every_copy_is_no_smaller_copy() {
+        let status = |copy: &str, all_have_ads| AdStatus {
+            showing_ad: true,
+            backup_player_type: Some(copy.to_owned()),
+            all_backups_ad_laden: all_have_ads,
+            ..AdStatus::default()
+        };
+        assert!(matches!(trouble_in(&status("autoplay", false), true), Some(Trouble::SmallCopy)));
+        assert!(trouble_in(&status("autoplay", false), false).is_none());
+        for (copy, is_large) in [("autoplay", true), ("autoplay", false), ("site", true)] {
+            assert!(matches!(trouble_in(&status(copy, true), is_large), Some(Trouble::NoCopy)));
+        }
+        assert!(trouble_in(&AdStatus::default(), true).is_none());
+    }
 
     fn playlist() -> MediaPlaylist {
         let segments: String = (0..5)
