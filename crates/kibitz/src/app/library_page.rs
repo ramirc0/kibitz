@@ -38,6 +38,9 @@ const CLIP_WIDTH: f32 = 194.0;
 /// The room on each side of the clips.
 const BESIDE_CLIPS: f32 = 20.0;
 
+/// The height of a window below which the list needs the room of the bar above it.
+const LOW: f32 = 480.0;
+
 /// How strongly a deleted recording shows.
 const DELETED_OPACITY: f32 = 0.55;
 
@@ -698,7 +701,10 @@ impl App {
         let search = search
             .id("search-recordings")
             .on_click(cx.listener(|app, _, window, cx| app.press_on_library("/", window, cx)));
-        let facts = div().flex().flex_wrap().gap_x(theme.scaled(22.0)).text_color(theme.dim).children(facts);
+        let is_low = self.size.height < theme.scaled(LOW);
+        let facts = facts.map(|fact| div().flex_none().child(fact));
+        let facts = div().flex().min_w_0().gap_x(theme.scaled(22.0)).text_color(theme.dim).children(facts);
+        let facts = if is_low { facts.overflow_hidden() } else { facts.flex_wrap() };
         let facts = div()
             .flex()
             .items_center()
@@ -723,17 +729,17 @@ impl App {
             let notice = notice.bg(theme.alert_fill).border_l(px(3.0)).border_color(theme.alert);
             notice.child(name("Over the limit, recording is off", theme)).children(delete)
         });
+        let around = theme.scaled(if is_low { 8.0 } else { 16.0 });
         card(theme)
             .flex_none()
             .mx(theme.scaled(28.0))
-            .my(theme.scaled(16.0))
-            .p(theme.scaled(16.0))
+            .my(around)
+            .p(around)
             .flex()
             .flex_col()
             .gap(theme.scaled(8.0))
             .child(facts)
-            .child(bar)
-            .child(legend)
+            .children((!is_low).then_some([bar, legend]).into_iter().flatten())
             .children(beyond)
     }
 }
@@ -772,7 +778,7 @@ mod tests {
     use std::time::SystemTime;
 
     use chrono::Days;
-    use gpui::TestAppContext;
+    use gpui::{Point, TestAppContext};
     use recorder::Rules;
 
     use super::*;
@@ -831,10 +837,7 @@ mod tests {
 
     #[gpui::test]
     fn the_cursor_moves_among_clips_as_the_keys_say(cx: &mut TestAppContext) {
-        let mut trial = Trial::start("", &[], cx);
-        record(&["ferry", "ferry clip"].repeat(40).as_slice()[39..], &trial);
-        trial.app(|app, _, cx| app.show_library(cx));
-        let mut picked_after = |keys: &str| {
+        fn picked_after(keys: &str, trial: &mut Trial) -> Point<Pixels> {
             trial.press(keys);
             trial.pass(Duration::from_millis(50));
             let list = trial.app(|app, _, _| match &app.page {
@@ -844,13 +847,23 @@ mod tests {
             let picked = trial.cx.debug_bounds("picked").expect("a row with the cursor");
             assert!(list.top() <= picked.top() && picked.bottom() <= list.bottom(), "{keys}: {picked:?} in {list:?}");
             picked.origin
-        };
-        picked_after("g");
-        let last = picked_after("G");
-        let above = picked_after("Up");
+        }
+
+        let mut trial = Trial::start("", &[], cx);
+        record(&["ferry", "ferry clip"].repeat(40).as_slice()[39..], &trial);
+        trial.app(|app, _, cx| app.show_library(cx));
+        picked_after("g", &mut trial);
+        let last = picked_after("G", &mut trial);
+        let above = picked_after("Up", &mut trial);
         assert!(above.x == last.x && above.y < last.y, "{above:?} is above {last:?}");
-        let beside = picked_after("Right");
+        let beside = picked_after("Right", &mut trial);
         assert!(beside.x > above.x && beside.y == above.y, "{beside:?} is beside {above:?}");
+
+        trial.cx.simulate_resize(gpui::size(px(640.0), px(480.0)));
+        trial.pass(Duration::from_millis(50));
+        for keys in ["g", "Down", "G", "Up"] {
+            picked_after(keys, &mut trial);
+        }
     }
 
     #[test]
