@@ -4,7 +4,7 @@ use gpui::{Context, SharedString, Window};
 
 use super::{App, Ask, Mode, Page};
 use crate::keys::Command;
-use crate::settings::{self, Kind, PALETTE, Setting, Settings, Value};
+use crate::settings::{self, Kind, PALETTE, Setting, Value};
 
 /// Words of the command line that are no command of a key.
 const WORDS: [&str; 5] = ["close-window", "open", "quit!", "reload", "website-token"];
@@ -78,9 +78,10 @@ impl App {
         self.obey(&line, window, cx);
     }
 
-    /// The value for an option that these words mean.
-    fn value_for(&self, setting: &'static Setting, words: &str) -> Result<Value, String> {
-        let words = words.trim_matches('"').to_lowercase();
+    /// The value for an option that this text means.
+    fn value_for(&self, setting: &'static Setting, text: &str) -> Result<Value, String> {
+        let text = text.trim_matches('"');
+        let words = text.to_lowercase();
         match setting.kind {
             Kind::Switch(_) => match words.as_str() {
                 "on" | "true" | "#true" => Ok(Value::Switch(true)),
@@ -91,7 +92,17 @@ impl App {
                 let choice = self.choices(setting).into_iter().find(|choice| choice.to_lowercase() == words);
                 choice.map(Value::Text).ok_or_else(|| format!("cannot be {words}"))
             }
-            _ => setting.typed_amount(&words),
+            Kind::Amount(..) => setting.typed_amount(&words),
+            Kind::Text(_) => Ok(Value::Text(text.to_owned().into())),
+            Kind::Words(known) => {
+                let words = words.split([' ', ',', '"']).filter(|word| !word.is_empty());
+                let words = words.map(|word| match known.iter().find(|one| one.eq_ignore_ascii_case(word)) {
+                    Some(one) => Ok((*one).into()),
+                    None if known.is_empty() && is_channel(word) => Ok(word.to_owned().into()),
+                    None => Err(format!("cannot be {word}")),
+                });
+                words.collect::<Result<_, _>>().map(Value::Words)
+            }
         }
     }
 
@@ -121,39 +132,20 @@ impl App {
             "highlight" | "hide" | "mention" => self.add_filter(&line, cx),
             "website-token" if rest.is_empty() => self.ask(Ask::WebsiteToken, "", window, cx),
             "website-token" => self.use_website_token(rest, cx),
-            _ if let Some((setting, words)) = setting_in(&line)
-                && setting.path == PALETTE.path =>
-            {
-                self.choose(setting, Some(Value::Text(words.trim_matches('"').to_owned().into())), window, cx);
-            }
-            _ if let Some((setting, words)) = setting_in(&line)
-                && matches!(setting.kind, Kind::Switch(_) | Kind::Choice(..) | Kind::Amount(..)) =>
-            {
-                match self.value_for(setting, words) {
-                    Ok(value) => self.choose(setting, Some(value), window, cx),
-                    Err(problem) => self.refuse(format!("{first} {problem}"), cx),
-                }
-            }
-            _ => match Settings::read(&line) {
-                Ok(chosen) => {
-                    if let Some(setting) = settings::all().find(|setting| setting.path == first) {
-                        self.choose(setting, chosen.chosen(setting).cloned(), window, cx);
+            _ if let Some((setting, text)) = setting_in(&line) => match self.value_for(setting, text) {
+                Ok(value) => self.choose(setting, Some(value), window, cx),
+                Err(problem) => self.refuse(format!("{first} {problem}"), cx),
+            },
+            _ => match Command::named(&line) {
+                Some(command) => self.do_now(command, window, cx),
+                None if matching_commands(first).first().is_some_and(|name| name.starts_with(first)) => {
+                    let name = matching_commands(first)[0].clone();
+                    match Command::named(&name) {
+                        Some(command) => self.do_now(command, window, cx),
+                        None => self.refuse(format!("{name} needs a value"), cx),
                     }
                 }
-                Err(mistake) if settings::all().any(|setting| setting.path == first) => {
-                    self.refuse(mistake.problem, cx)
-                }
-                Err(_) => match Command::named(&line) {
-                    Some(command) => self.do_now(command, window, cx),
-                    None if matching_commands(first).first().is_some_and(|name| name.starts_with(first)) => {
-                        let name = matching_commands(first)[0].clone();
-                        match Command::named(&name) {
-                            Some(command) => self.do_now(command, window, cx),
-                            None => self.refuse(format!("{name} needs a value"), cx),
-                        }
-                    }
-                    None => self.refuse(format!("There is no command {first}"), cx),
-                },
+                None => self.refuse(format!("There is no command {first}"), cx),
             },
         }
     }
@@ -198,18 +190,11 @@ impl App {
         self.enter(Mode::Normal, window, cx);
         match ask {
             Some(Ask::Setting(setting)) => {
-                let value = match setting.kind {
-                    _ if text.is_empty() => None,
-                    settings::Kind::Amount(..) => match setting.typed_amount(text) {
-                        Ok(amount) => Some(amount),
-                        Err(problem) => return self.refuse(format!("{} {problem}", setting.name), cx),
-                    },
-                    settings::Kind::Words(_) => Some(Value::Words(
-                        text.to_lowercase().split_whitespace().map(|word| word.to_owned().into()).collect(),
-                    )),
-                    _ => Some(Value::Text(text.to_owned().into())),
-                };
-                self.choose(setting, value, window, cx);
+                let value = (!text.is_empty()).then(|| self.value_for(setting, text)).transpose();
+                match value {
+                    Ok(value) => self.choose(setting, value, window, cx),
+                    Err(problem) => self.refuse(format!("{} {problem}", setting.name), cx),
+                }
             }
             Some(Ask::WebsiteToken) => self.use_website_token(text, cx),
             Some(Ask::Recordings) => self.search_library(text, cx),
@@ -246,6 +231,31 @@ mod tests {
         trial.press(": g . l i m i t Enter");
         let after = trial.app(|app, _, cx| (app.mode, app.input().read(cx).value()));
         assert_eq!(after, (Mode::Commanding, "recording.limit ".into()));
+    }
+
+    #[gpui::test]
+    fn words_can_be_typed_as_people_write_them(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &[], cx);
+        for (setting, text, words) in [
+            (&settings::ALWAYS, "Ferry, harbor lighthouse ,", &["ferry", "harbor", "lighthouse"][..]),
+            (&settings::ALWAYS, "\"ferry\" \"harbor\"", &["ferry", "harbor"]),
+            (&settings::ALWAYS, "ferry twitch.tv/harbor", &["ferry", "harbor"]),
+            (&settings::EMOTES_FROM, "bttv 7TV", &["BTTV", "7TV"]),
+            (&settings::EMOTES_FROM, "bttv 8tv", &["BTTV", "7TV"]),
+        ] {
+            for is_command in [true, false] {
+                let chosen = trial.app(|app, window, cx| {
+                    if is_command {
+                        app.obey(&format!("{} {text}", setting.path), window, cx);
+                    } else {
+                        app.ask(Ask::Setting(setting), "", window, cx);
+                        app.answer(text, window, cx);
+                    }
+                    app.setup.settings.words(setting)
+                });
+                assert_eq!(chosen, words, "{text}");
+            }
+        }
     }
 
     #[test]
