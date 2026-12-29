@@ -96,6 +96,8 @@ pub struct Room {
     kind: Kind,
     /// The names of the open channels in their order.
     channels: Vec<SharedString>,
+    /// Whether messages that a moderator removed do not show.
+    hides_deleted: bool,
     /// Where the message with the cursor is on screen.
     pub cursor_area: Area,
     /// Where the messages are that show.
@@ -120,6 +122,7 @@ impl Room {
             is_over: false,
             kind,
             channels: Vec::new(),
+            hides_deleted: false,
             cursor_area: Area::default(),
             clickable: Clickable::default(),
         }
@@ -236,9 +239,10 @@ impl Room {
         self.lines.iter().take(self.shown).filter(|line| line.chatter == chatter).collect()
     }
 
-    /// The first address in the message at `index`.
+    /// The first address in the message at `index`, if that shows.
     fn link(&self, index: usize) -> Option<String> {
-        self.lines.get(index)?.pieces.iter().find_map(|piece| match piece {
+        let line = self.lines.get(index).filter(|line| !self.is_hidden(line))?;
+        line.pieces.iter().find_map(|piece| match piece {
             Piece::Link(link) => address(link),
             _ => None,
         })
@@ -277,8 +281,8 @@ impl Room {
 
     /// The text of the messages that were picked, the oldest first. Then the picking is over.
     pub fn take_picked(&mut self) -> Option<String> {
-        let (anchor, cursor) = (self.anchor.take()?, self.cursor?);
-        self.text(isize::try_from(anchor).ok()? - isize::try_from(cursor).ok()?)
+        let anchor = self.anchor.take()?;
+        self.text_between(anchor, self.cursor?)
     }
 
     /// All messages so far, also those that are gone.
@@ -326,7 +330,7 @@ impl Room {
 
     /// How many messages came since chat stands still.
     pub fn newer(&self) -> usize {
-        self.cursor.map_or(0, |_| self.end() - self.read)
+        self.cursor.map_or(0, |_| (self.read..self.end()).filter(|number| self.shows(*number)).count())
     }
 
     /// Puts the cursor on the message with this number.
@@ -344,24 +348,28 @@ impl Room {
 
     /// Moves the cursor down by `steps`, or up if they are negative. The first step puts it on the newest message.
     pub fn move_by(&mut self, steps: isize) {
-        if self.shown == 0 {
-            return;
-        }
-        let from = self.cursor.unwrap_or(self.end());
-        let to = from.saturating_add_signed(steps).clamp(self.first(), self.end() - 1);
-        // Hidden messages are not there for the cursor.
-        let is_hidden = |number: &usize| self.lines[number - self.first()].verdict == Verdict::Hide;
-        let next = if steps < 0 {
-            (self.first()..=to).rev().find(|number| !is_hidden(number))
-        } else {
-            (to..self.end()).find(|number| !is_hidden(number))
+        let next = match self.cursor {
+            Some(cursor) => self.away_from(cursor, steps),
+            None => self.away_from(self.end(), steps.min(-1)),
         };
         next.into_iter().for_each(|number| self.pick(number));
     }
 
+    /// The number of the message that is `steps` below another one, or above it if they are negative. Messages that do
+    /// not show do not count. Where there are fewer of them, it is the last one.
+    fn away_from(&self, number: usize, steps: isize) -> Option<usize> {
+        let shows = |number: &usize| self.shows(*number);
+        if steps < 0 {
+            (self.first()..number).rev().filter(shows).take(steps.unsigned_abs()).last()
+        } else {
+            (number + 1..self.end()).filter(shows).take(steps.unsigned_abs()).last()
+        }
+    }
+
     /// Goes to the oldest message.
     pub fn go_to_oldest(&mut self) {
-        self.pick(0);
+        let oldest = (self.first()..self.end()).find(|number| self.shows(*number));
+        oldest.into_iter().for_each(|number| self.pick(number));
     }
 
     /// Goes back to the newest message and follows chat again.
@@ -422,7 +430,7 @@ impl Room {
     fn matches(&self, number: usize) -> bool {
         let Some(line) = self.lines.get(number - self.first()) else { return false };
         !self.wanted.is_empty()
-            && line.verdict != Verdict::Hide
+            && !self.is_hidden(line)
             && (line.text.to_lowercase().contains(&self.wanted) || line.name.to_lowercase() == self.wanted)
     }
 
@@ -435,19 +443,27 @@ impl Room {
 
     /// The text of the message with the cursor and of those `steps` away from it, the oldest first.
     pub fn text(&self, steps: isize) -> Option<String> {
-        if self.shown == 0 {
-            return None;
-        }
-        let from = self.cursor.unwrap_or(self.end() - 1);
-        let to = from.saturating_add_signed(steps).clamp(self.first(), self.end() - 1);
-        let lines = (from.min(to)..=from.max(to)).filter_map(|number| self.lines.get(number - self.first()));
+        let from = self.cursor.or_else(|| self.away_from(self.end(), -1))?;
+        self.text_between(from, self.away_from(from, steps).unwrap_or(from))
+    }
+
+    /// The text of the messages from one number to another one, the oldest first.
+    fn text_between(&self, one: usize, other: usize) -> Option<String> {
+        let lines = (one.min(other)..=one.max(other)).filter(|number| self.shows(*number));
+        let lines = lines.map(|number| &self.lines[number - self.first()]);
         let lines: Vec<String> = lines.map(|line| format!("{}: {}", line.name, line.text)).collect();
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    /// Whether the message at `index` does not show.
-    fn is_hidden(&self, line: &Line, settings: &Settings) -> bool {
-        line.verdict == Verdict::Hide || (line.is_deleted && settings.text(&DELETED) == "hidden")
+    /// Whether a rule or a moderator took a message away.
+    fn is_hidden(&self, line: &Line) -> bool {
+        line.verdict == Verdict::Hide || line.is_deleted && self.hides_deleted
+    }
+
+    /// Whether the message with this number is there to be seen.
+    fn shows(&self, number: usize) -> bool {
+        let index = number.checked_sub(self.first()).filter(|index| *index < self.shown);
+        index.is_some_and(|index| !self.is_hidden(&self.lines[index]))
     }
 
     /// Whether the message with this number is among those that the viewer picks.
@@ -460,7 +476,7 @@ impl Room {
 
     fn row(&self, index: usize, room: &Entity<Self>, cx: &App) -> AnyElement {
         let (theme, settings) = (cx.global::<Theme>(), cx.global::<Settings>());
-        let Some(line) = self.lines.get(index).filter(|line| !self.is_hidden(line, settings)) else {
+        let Some(line) = self.lines.get(index).filter(|line| !self.is_hidden(line)) else {
             return div().into_any_element();
         };
         let number = self.first() + index;
@@ -654,6 +670,7 @@ fn is_struck(line: &Line, settings: &Settings) -> bool {
 impl Render for Room {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.clickable.borrow_mut().clear();
+        self.hides_deleted = cx.global::<Settings>().text(&DELETED) == "hidden";
         let theme = cx.global::<Theme>();
         let room = cx.entity();
         let rows = list(self.list.clone(), move |index, _, cx| {
@@ -756,6 +773,37 @@ mod tests {
         room.move_by(1);
         assert_eq!(picked(&room), "c");
         room.search("bot");
+        assert_eq!(room.matching().1, 0);
+    }
+
+    #[test]
+    fn keys_pass_what_does_not_show() {
+        let spam = "bot https://spam.example";
+        let mut room = room([spam, "a", spam, "gone", "b", spam].map(str::to_owned));
+        let judge = |room: &mut Room| {
+            room.judge(|line| if line.text == spam { Verdict::Hide } else { Verdict::Plain });
+            room.remove(|line| line.text == "gone");
+        };
+        judge(&mut room);
+        room.lines.iter_mut().filter(|line| line.text == spam).for_each(|line| {
+            line.pieces = vec![Piece::Link("https://spam.example".into())];
+        });
+        room.hides_deleted = true;
+        assert_eq!((room.text(0).as_deref(), room.nearest_link()), (Some("nightferry: b"), None));
+        room.go_to_oldest();
+        assert_eq!(picked(&room), "a");
+        assert_eq!(room.text(1).as_deref(), Some("nightferry: a\nnightferry: b"));
+        room.move_by(1);
+        assert_eq!(picked(&room), "b");
+        room.move_by(-1);
+        assert_eq!(picked(&room), "a");
+        room.pick_several();
+        room.move_by(99);
+        assert_eq!(room.take_picked().as_deref(), Some("nightferry: a\nnightferry: b"));
+        [spam, "c"].into_iter().for_each(|text| room.add(line(text.to_owned()), KEPT));
+        judge(&mut room);
+        assert_eq!(room.newer(), 1);
+        room.search("gone");
         assert_eq!(room.matching().1, 0);
     }
 
