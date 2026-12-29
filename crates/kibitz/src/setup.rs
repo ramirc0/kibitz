@@ -99,13 +99,10 @@ pub struct Setup {
 impl Setup {
     /// Reads the files in `folder`. Characters that a font lacks come from `fallbacks`.
     pub fn open(folder: &Path, fallbacks: FontFallbacks) -> Result<Self> {
-        let layouts = LAYOUTS.iter().map(|(name, text)| Ok(((*name).into(), Layout::read(text).context(*name)?)));
-        let themes =
-            THEMES.iter().map(|(name, text)| Ok(((*name).into(), Theme::read(text, &fallbacks).context(*name)?)));
         let mut setup = Self {
             folder: folder.to_owned(),
-            layouts: layouts.collect::<Result<_>>()?,
-            themes: themes.collect::<Result<_>>()?,
+            layouts: Vec::new(),
+            themes: Vec::new(),
             fullscreen: Layout::read(FULLSCREEN).context("fullscreen")?,
             keys: Keys::default(),
             usual_keys: Keys::default(),
@@ -123,8 +120,9 @@ impl Setup {
     pub fn reload(&mut self) {
         let mut mistakes = Vec::new();
         let fallbacks = &self.fallbacks;
-        reread(&self.folder.join("layouts"), &mut self.layouts, Layout::read, &mut mistakes);
-        reread(&self.folder.join("themes"), &mut self.themes, |text| Theme::read(text, fallbacks), &mut mistakes);
+        let read_theme = |text: &str| Theme::read(text, fallbacks);
+        reread(&self.folder.join("layouts"), &LAYOUTS, &mut self.layouts, Layout::read, &mut mistakes);
+        reread(&self.folder.join("themes"), &THEMES, &mut self.themes, read_theme, &mut mistakes);
         reread_one(&self.folder, "fullscreen.kdl", FULLSCREEN, &mut self.fullscreen, Layout::read, &mut mistakes);
         reread_one(&self.folder, KEYS, "", &mut self.own_keys, Keys::read, &mut mistakes);
         reread_one(&self.folder, SETTINGS, "", &mut self.settings, Settings::read, &mut mistakes);
@@ -255,9 +253,11 @@ fn reread_one<T>(
     }
 }
 
-/// Reads all files of one kind in a folder. Each one replaces what has its name in `all`, or is added.
+/// Reads all of one kind: what ships, and the files in a folder, which win over it. With a mistake in one, `all` keeps
+/// what that one said before.
 fn reread<T>(
     folder: &Path,
+    shipped: &[(&str, &str)],
     all: &mut Vec<(SharedString, T)>,
     read: impl Fn(&str) -> Result<T, Mistake>,
     mistakes: &mut Vec<SharedString>,
@@ -266,20 +266,27 @@ fn reread<T>(
         fs::read_dir(folder).map(|entries| entries.flatten().map(|entry| entry.path()).collect()).unwrap_or_default();
     files.retain(|file| file.extension().is_some_and(|extension| extension == "kdl"));
     files.sort();
-    for file in files {
-        let name = SharedString::from(file.file_stem().unwrap_or_default().to_string_lossy().into_owned());
-        let problem = match fs::read_to_string(&file).map(|text| read(&text)) {
-            Ok(Ok(one)) => {
-                match all.iter_mut().find(|(known, _)| *known == name) {
-                    Some((_, before)) => *before = one,
-                    None => all.push((name, one)),
-                }
-                continue;
+    let shipped = shipped.iter().map(|(name, text)| ((*name).to_owned(), Ok((*text).to_owned())));
+    let own = files.iter().map(|file| {
+        let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        (name, fs::read_to_string(file))
+    });
+    let mut before = std::mem::take(all);
+    for (name, text) in shipped.chain(own) {
+        let text = text.map_err(|error| error.to_string());
+        let one = match text.and_then(|text| read(&text).map_err(|mistake| mistake.to_string())) {
+            Ok(one) => Some(one),
+            Err(problem) => {
+                mistakes.push(format!("{name}.kdl, {problem}").into());
+                let place = before.iter().position(|(known, _)| *known == name);
+                place.map(|place| before.swap_remove(place).1)
             }
-            Ok(Err(mistake)) => mistake.to_string(),
-            Err(error) => error.to_string(),
         };
-        mistakes.push(format!("{name}.kdl, {problem}").into());
+        let Some(one) = one else { continue };
+        match all.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, shipped)) => *shipped = one,
+            None => all.push((name.into(), one)),
+        }
     }
 }
 
@@ -329,6 +336,23 @@ mod tests {
         fs::remove_dir_all(folder).expect("cleaned up");
     }
 
+    #[test]
+    fn a_deleted_layout_or_theme_is_gone() {
+        let folder = std::env::temp_dir().join(format!("gone-{}", std::process::id()));
+        let mut setup = setup_in(&folder);
+        let usual = setup.clone();
+        for name in ["rail", "mine"] {
+            settings::replace(&folder.join(format!("layouts/{name}.kdl")), "panes {\n  tabs\n}").expect("a file");
+        }
+        settings::replace(&folder.join("themes/mine.kdl"), THEMES[0].1).expect("a file");
+        setup.reload();
+        assert_eq!((setup.layouts.len(), setup.themes.len()), (2, 2), "{:?}", setup.mistakes);
+        assert_ne!(setup.layouts[0], usual.layouts[0]);
+
+        fs::remove_dir_all(&folder).expect("deleted");
+        setup.reload();
+        assert_eq!((setup.layouts, setup.themes.len()), (usual.layouts, 1));
+    }
 
     #[test]
     fn a_new_rule_never_replaces_a_file_that_cannot_be_read() {
