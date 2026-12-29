@@ -151,6 +151,8 @@ fn start(arguments: Arguments) -> Result<()> {
     if arguments.windowless {
         return windowless::measure(&arguments.channels, arguments.seconds.unwrap_or(20.0), arguments.changes);
     }
+    #[cfg(unix)]
+    outlive_the_terminal();
     let (sender, calls) = mpsc::unbounded();
     // A measurement stands beside the app that the viewer uses.
     let _socket = if arguments.is_measurement() {
@@ -185,6 +187,13 @@ fn start(arguments: Arguments) -> Result<()> {
         .detach();
     });
     Ok(())
+}
+
+/// Lets the app go on when the terminal that started it closes. Its window and its icon in the tray end it.
+#[cfg(unix)]
+fn outlive_the_terminal() {
+    // SAFETY: this only ignores a signal, and no code runs in answer to it.
+    unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
 }
 
 /// Makes the allocator hand segments of video back to the system as soon as they are dropped.
