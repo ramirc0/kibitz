@@ -429,6 +429,7 @@ impl App {
         Self::tidy_emotes(cx);
         cx.on_app_quit(|app, _| {
             app.desk.finish();
+            app.past.delete();
             std::future::ready(())
         })
         .detach();

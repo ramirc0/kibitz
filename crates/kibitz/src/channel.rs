@@ -67,6 +67,14 @@ impl PastFolder {
         Ok(Self { folder, floor, seconds, count: AtomicU32::new(0) })
     }
 
+    /// Deletes it with all that it has. Streams that still load keep nothing more.
+    ///
+    /// The threads of the streams own it too, and at the end of the app they do not get to drop it.
+    pub fn delete(&self) {
+        // A segment that arrives in between keeps the folder from going at once.
+        let _ = fs::remove_dir_all(&self.folder).or_else(|_| fs::remove_dir_all(&self.folder));
+    }
+
     fn rewind(&self) -> Option<Rewind<Moment>> {
         let number = self.count.fetch_add(1, Ordering::Relaxed);
         Rewind::open(&self.folder.join(number.to_string()), self.floor, self.seconds)
@@ -77,7 +85,7 @@ impl PastFolder {
 
 impl Drop for PastFolder {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.folder);
+        self.delete();
     }
 }
 
@@ -478,6 +486,19 @@ mod tests {
         while Arc::strong_count(&is_closed) > 1 {
             thread::sleep(Duration::from_millis(5));
         }
+        fs::remove_dir_all(cache).expect("cleaned up");
+    }
+
+    #[test]
+    fn the_past_goes_while_streams_still_load() {
+        let cache = std::env::temp_dir().join(format!("past-{}", std::process::id()));
+        let past = Arc::new(PastFolder::open(&cache, 0, 60.0).expect("a folder"));
+        let mut stream = past.rewind().expect("a folder of its own");
+        assert!(stream.put(Moment(0), b"video", 2.0).expect("a disk"));
+        let _still_loading = past.clone();
+        past.delete();
+        assert_eq!(fs::read_dir(cache.join("rewind")).expect("a folder").count(), 0);
+        assert!(stream.put(Moment(1), b"video", 2.0).is_err());
         fs::remove_dir_all(cache).expect("cleaned up");
     }
 

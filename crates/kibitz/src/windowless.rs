@@ -67,6 +67,7 @@ pub fn measure(names: &[String], seconds: f64, changes: u32) -> Result<()> {
         });
     }
     results.print();
+    past.delete();
     Ok(())
 }
 
