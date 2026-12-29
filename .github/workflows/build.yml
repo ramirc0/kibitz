@@ -57,7 +57,10 @@ jobs:
       - if: matrix.task == 'check'
         run: cargo clippy --locked --workspace --all-targets --features kibitz-gpui/static-ffmpeg -- -D warnings
       - if: matrix.task == 'check'
-        run: cargo test --locked --workspace --features kibitz-gpui/static-ffmpeg
+        run: |
+          # The tests of the recorder count blocks. ext4 takes one more for a file in many pieces, and tmpfs does not.
+          if [ "$RUNNER_OS" = Linux ]; then export TMPDIR=/dev/shm; fi
+          cargo test --locked --workspace --features kibitz-gpui/static-ffmpeg
       - if: matrix.task == 'pack'
         run: cargo build --locked --release -p kibitz-gpui --features static-ffmpeg
       - name: Pack
