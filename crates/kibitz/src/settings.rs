@@ -7,7 +7,7 @@ use std::{fs, io};
 use gpui::{Global, SharedString};
 use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
 
-use crate::file::{File, Mistake, number};
+use crate::file::{File, Mistake, entry, number, text_of};
 use crate::renamed;
 
 /// An option.
@@ -288,7 +288,7 @@ impl Setting {
 
 fn node(setting: &Setting, value: &Value) -> KdlNode {
     let mut node = KdlNode::new(setting.path);
-    let mut push = |value: KdlValue| node.push(KdlEntry::new(value));
+    let mut push = |value: KdlValue| node.push(entry(value));
     match value {
         Value::Switch(is_on) => push(KdlValue::Bool(*is_on)),
         Value::Amount(amount) if amount.fract() == 0.0 => push(KdlValue::Integer(*amount as i128)),
@@ -386,10 +386,7 @@ impl Settings {
 ///
 /// Fails if the file has a mistake or cannot be written.
 pub fn write(file: &Path, setting: &Setting, value: Option<&Value>) -> anyhow::Result<()> {
-    let text = match fs::read_to_string(file) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        text => text?,
-    };
+    let text = text_of(file, "")?;
     let mut document = File::read(&text)?.document;
     write_into(&mut document, setting, value);
     replace(file, &document.to_string())?;

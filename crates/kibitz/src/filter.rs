@@ -1,11 +1,11 @@
 //! Rules that highlight or hide messages.
 
 use gpui::SharedString;
-use kdl::{KdlEntry, KdlNode, KdlValue};
+use kdl::{KdlNode, KdlValue};
 use regex::{Regex, RegexBuilder};
 
 use crate::chat::Line;
-use crate::file::{File, Mistake};
+use crate::file::{File, Mistake, entry};
 
 /// What happens to a message. The last one that applies wins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -165,8 +165,8 @@ pub const SUBJECTS: [(&str, &str); 4] =
 /// The line for a rule about `text`, which is one of the `SUBJECTS`.
 pub fn rule(verdict: Verdict, subject: &str, text: &str) -> String {
     let mut node = KdlNode::new(name_of(verdict));
-    node.push(KdlEntry::new(subject));
-    node.push(KdlEntry::new(text));
+    node.push(entry(subject));
+    node.push(entry(text));
     node.autoformat();
     node.to_string().trim().to_owned()
 }
@@ -234,5 +234,7 @@ mod tests {
         let rule = rule(Verdict::Hide, "chatter", "some_bot");
         assert_eq!(Filters::read(&rule).expect("a rule").0[0].in_words(), "@some_bot");
         assert_eq!(without("mention name\nhide word a\n", 0).expect("the rest"), "hide word a\n");
+        let hidden = self::rule(Verdict::Hide, "word", "שלום\u{200f}");
+        assert_eq!(Filters::read(&hidden).expect("a rule").0[0].in_words(), "שלום\u{200f}");
     }
 }

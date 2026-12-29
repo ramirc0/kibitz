@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::{fs, io};
 
-use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
+use kdl::{KdlDocument, KdlNode, KdlValue};
 
+use crate::file::{entry, text_of};
 use crate::settings::replace;
 
 /// What the app remembers.
@@ -33,15 +34,13 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// Reads the file, if there is one.
+    /// Reads the file, if there is one. A damaged one stays beside it as a backup.
     pub fn open(file: PathBuf) -> Self {
-        let saved = match fs::read_to_string(&file) {
-            Ok(text) => read(&text).unwrap_or_else(|| {
-                log::warn!("{} cannot be read", file.display());
-                Remembered::default()
-            }),
-            Err(_) => Remembered::default(),
-        };
+        let saved = text_of(&file, "").ok().and_then(|text| read(&text)).unwrap_or_else(|| {
+            log::warn!("{} cannot be read", file.display());
+            let _ = fs::rename(&file, file.with_extension("kdl.bak"));
+            Remembered::default()
+        });
         Self { file, now: saved.clone(), saved }
     }
 
@@ -79,7 +78,7 @@ fn read(text: &str) -> Option<Remembered> {
 fn text(remembered: &Remembered) -> String {
     let node = |name: &str, words: &[&str]| {
         let mut node = KdlNode::new(name);
-        words.iter().for_each(|word| node.push(KdlEntry::new(*word)));
+        words.iter().for_each(|word| node.push(entry(*word)));
         node
     };
     let mut document = KdlDocument::new();
@@ -106,8 +105,13 @@ mod tests {
         memory.now.current = Some("123".to_owned());
         memory.now.is_signed_in = true;
         memory.now.notes.insert("42".to_owned(), "knows \"a lot\"\nabout maps".to_owned());
+        memory.now.notes.insert("43".to_owned(), "\u{200f}שלום\u{200e} \u{feff}\u{7f}\u{2066}".to_owned());
         memory.save().expect("a file");
         assert_eq!(Memory::open(file.clone()).now, memory.now);
+
+        fs::write(&file, "note \"42").expect("a damaged file");
+        assert_eq!(Memory::open(file.clone()).now, Remembered::default());
+        assert_eq!(fs::read_to_string(file.with_extension("kdl.bak")).expect("a backup"), "note \"42");
         fs::remove_dir_all(file.parent().expect("a folder")).expect("cleaned up");
     }
 }
