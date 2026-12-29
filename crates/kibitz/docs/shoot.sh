@@ -7,7 +7,7 @@ set -eu
 stage=$1 folder=$2
 shift 2
 wanted=" $* "
-app=$(readlink -f "${APP:-target/release/app}")
+app=$(readlink -f "${APP:-target/release/kibitz}")
 fonts=$(readlink -f "$HOME/.nix-profile/share/fonts")
 all="nightferry foggygecko papertiger midnight_comet"
 
@@ -25,8 +25,8 @@ shoot() {
     --ro-bind "$fonts" /home/viewer/.local/share/fonts --ro-bind "$stage" /home/viewer/stage \
     --ro-bind "$app" /home/viewer/app --clearenv --setenv HOME /home/viewer --setenv PATH /usr/bin \
     --setenv XDG_RUNTIME_DIR /run/user/1000 --setenv WAYLAND_DISPLAY wayland-0 \
-    sh -c 'mkdir -p ~/Videos ~/.config/app && cp -r ~/stage/recordings ~/Videos/ &&
-      printf "keys.preset \"vim\"\nchat.merged-limit 20\n" >~/.config/app/settings.kdl &&
+    sh -c 'mkdir -p ~/Videos ~/.config/kibitz && cp -r ~/stage/recordings ~/Videos/ &&
+      printf "keys.preset \"vim\"\nchat.merged-limit 20\n" >~/.config/kibitz/settings.kdl &&
       exec dbus-run-session ~/app "$@"' sh \
     --stage /home/viewer/stage/live --mute --seconds 5 --keys "$keys" "$@" $channels >"$folder/$name.log" 2>&1 &
   typing=$!

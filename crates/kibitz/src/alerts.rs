@@ -35,7 +35,7 @@ impl Desktop {
         // It waits until the note is gone.
         thread::spawn(move || {
             let mut note = notify_rust::Notification::new();
-            note.appname("Twitch").summary(&alert.title).body(&alert.text);
+            note.appname("Kibitz").summary(&alert.title).body(&alert.text);
             #[cfg(target_os = "linux")]
             note.action("default", "Open");
             match note.show() {

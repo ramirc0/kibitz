@@ -1,6 +1,6 @@
 //! Writes the docs in `docs`, and checks that they say what the program does.
 //!
-//! The pages are in `crates/app/docs/pages`. `UPDATE_DOCS=1 cargo test -p app docs` writes them again.
+//! The pages are in `crates/kibitz/docs/pages`. `UPDATE_DOCS=1 cargo test -p kibitz docs` writes them again.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -309,7 +309,7 @@ fn page(file: &str, title: &str) -> String {
     ];
     let mut text = format!(
         "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n\
-         <meta name=\"viewport\" content=\"width=device-width\">\n<title>{title} · {{{{app}}}}</title>\n\
+         <meta name=\"viewport\" content=\"width=device-width\">\n<title>{title} · Kibitz</title>\n\
          <link rel=\"stylesheet\" href=\"style.css\">\n<nav>{menu}</nav>\n<main>\n<h1>{title}</h1>\n{body}</main>\n</html>\n"
     );
     for (name, make) in made {
@@ -340,7 +340,7 @@ fn the_docs_are_up_to_date() {
             fs::write(&path, text).expect("a page");
         } else {
             let is_same = fs::read_to_string(&path).is_ok_and(|written| written == text);
-            assert!(is_same, "{} is old: UPDATE_DOCS=1 cargo test -p app docs", path.display());
+            assert!(is_same, "{} is old: UPDATE_DOCS=1 cargo test -p kibitz docs", path.display());
         }
     }
 }

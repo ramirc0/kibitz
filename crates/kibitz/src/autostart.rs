@@ -7,10 +7,10 @@ use std::{env, fs, io};
 fn file() -> PathBuf {
     let home = env::home_dir().unwrap_or_default();
     if cfg!(target_os = "macos") {
-        return home.join("Library/LaunchAgents/twitch-recording.plist");
+        return home.join("Library/LaunchAgents/kibitz.plist");
     }
     let set = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|folder| folder.is_absolute());
-    set.unwrap_or_else(|| home.join(".config")).join("autostart/twitch-recording.desktop")
+    set.unwrap_or_else(|| home.join(".config")).join("autostart/kibitz.desktop")
 }
 
 fn content(program: &Path) -> String {
@@ -21,7 +21,7 @@ fn content(program: &Path) -> String {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>twitch-recording</string>
+  <key>Label</key><string>kibitz</string>
   <key>ProgramArguments</key><array><string>{program}</string><string>--background</string></array>
   <key>RunAtLoad</key><true/>
 </dict>
@@ -29,7 +29,7 @@ fn content(program: &Path) -> String {
 "#
         );
     }
-    format!("[Desktop Entry]\nType=Application\nName=Twitch\nExec=\"{program}\" --background\n")
+    format!("[Desktop Entry]\nType=Application\nName=Kibitz\nExec=\"{program}\" --background\n")
 }
 
 /// Lets the app start with the computer, or no longer.

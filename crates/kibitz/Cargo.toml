@@ -1,5 +1,5 @@
 [package]
-name = "app"
+name = "kibitz"
 description = "A Twitch client that changes channels as fast as an editor changes buffers"
 version.workspace = true
 edition.workspace = true

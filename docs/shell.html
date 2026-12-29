@@ -2,15 +2,15 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>Shell · app</title>
+<title>Shell · Kibitz</title>
 <link rel="stylesheet" href="style.css">
 <nav><a href="index.html">Start</a><a href="guide.html">Guide</a><a href="settings.html">Settings</a><a href="keys.html">Keys and commands</a><a href="shell.html" aria-current="page">Shell</a><a href="looks.html">Layouts and themes</a><a href="schemes.html">Color schemes</a></nav>
 <main>
 <h1>Shell</h1>
-<pre>app record nightferry
-app status --json | jq '.recording[].channel'
-app record --stop nightferry
-app run theme.font-size 18</pre>
+<pre>kibitz record nightferry
+kibitz status --json | jq '.recording[].channel'
+kibitz record --stop nightferry
+kibitz run theme.font-size 18</pre>
 <p><code>record</code> starts the app without a window if it does not run. It answers once the first video is saved. That app ends with its last recording. <code>run</code> needs a window, except for <code>run quit</code>.</p>
 
 <h2 id="codes">Exit codes</h2>
@@ -20,7 +20,7 @@ app run theme.font-size 18</pre>
 <tr><td><code>2</code></td><td>Wrong usage</td></tr>
 </table></div>
 
-<h2 id="app"><code>app [CHANNELS]</code></h2>
+<h2 id="app"><code>kibitz [CHANNELS]</code></h2>
 <div class="table"><table>
 <tr><th></th><th></th></tr>
 <tr><td><code>CHANNELS</code></td><td>Channels to open. Without any, those of last time open</td></tr>
@@ -29,26 +29,26 @@ app run theme.font-size 18</pre>
 <tr><td><code>--mute</code></td><td>Start without sound</td></tr>
 <tr><td><code>--background</code></td><td>Start without a window, to record the channels that are on the list. Starting the app again opens one</td></tr>
 </table></div>
-<h2 id="record"><code>app record</code></h2>
+<h2 id="record"><code>kibitz record</code></h2>
 <p>Record a channel, also without a window.</p>
 <div class="table"><table>
 <tr><th></th><th></th></tr>
 <tr><td><code>CHANNEL</code></td><td>The channel. With --stop, all of them without one</td></tr>
 <tr><td><code>--stop</code></td><td>End the recording and print its folder</td></tr>
 </table></div>
-<h2 id="recordings"><code>app recordings</code></h2>
+<h2 id="recordings"><code>kibitz recordings</code></h2>
 <p>List the recordings.</p>
 <div class="table"><table>
 <tr><th></th><th></th></tr>
 <tr><td><code>--json</code></td><td>Print JSON</td></tr>
 </table></div>
-<h2 id="status"><code>app status</code></h2>
+<h2 id="status"><code>kibitz status</code></h2>
 <p>Show what plays and what records.</p>
 <div class="table"><table>
 <tr><th></th><th></th></tr>
 <tr><td><code>--json</code></td><td>Print JSON</td></tr>
 </table></div>
-<h2 id="run"><code>app run</code></h2>
+<h2 id="run"><code>kibitz run</code></h2>
 <p>Do what a command does after <code>:</code> in the app.</p>
 <div class="table"><table>
 <tr><th></th><th></th></tr>

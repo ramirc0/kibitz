@@ -1036,7 +1036,7 @@ impl App {
 
     /// Names the window after the channel whose picture shows.
     fn name_window(&mut self, window: &mut Window) {
-        let title = self.tabs.get(self.watched()).map_or("Twitch".into(), |tab| tab.name.clone());
+        let title = self.tabs.get(self.watched()).map_or("Kibitz".into(), |tab| tab.name.clone());
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;

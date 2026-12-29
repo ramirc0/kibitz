@@ -2,17 +2,17 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>Start · app</title>
+<title>Start · Kibitz</title>
 <link rel="stylesheet" href="style.css">
 <nav><a href="index.html" aria-current="page">Start</a><a href="guide.html">Guide</a><a href="settings.html">Settings</a><a href="keys.html">Keys and commands</a><a href="shell.html">Shell</a><a href="looks.html">Layouts and themes</a><a href="schemes.html">Color schemes</a></nav>
 <main>
 <h1>Start</h1>
-<p class="lead">A Twitch client for the keyboard. Channels stay loaded, so changing between them is instant.</p>
+<p class="lead">Kibitz is a Twitch client for the keyboard. Channels stay loaded, so changing between them is instant.</p>
 <p><a href="pictures/watching.webp"><img src="pictures/watching.webp" alt="A stream with its chat and four open channels"></a></p>
 
 <h2 id="build">Build and run</h2>
 <p>It needs Rust, FFmpeg 9 with its headers, libclang and pkg-config. It runs on Linux and macOS.</p>
-<pre>cargo run --release -p app -- CHANNEL CHANNEL</pre>
+<pre>cargo run --release -p kibitz -- CHANNEL CHANNEL</pre>
 <p>Later starts open the channels of last time. A second start hands its channels to the app that runs.</p>
 
 <h2 id="first">First start</h2>
@@ -32,9 +32,9 @@
 <h2 id="files">Files</h2>
 <div class="table"><table>
 <tr><th></th><th>Linux</th><th>macOS</th></tr>
-<tr><td>Settings, keys, filters, layouts, themes</td><td><code>~/.config/app</code></td><td><code>~/.config/app</code></td></tr>
+<tr><td>Settings, keys, filters, layouts, themes</td><td><code>~/.config/kibitz</code></td><td><code>~/.config/kibitz</code></td></tr>
 <tr><td>Recordings and clips</td><td><code>~/Videos/recordings</code></td><td><code>~/Videos/recordings</code></td></tr>
-<tr><td>Log</td><td><code>~/.local/state/app/app.log</code></td><td><code>~/Library/Logs/app/app.log</code></td></tr>
+<tr><td>Log</td><td><code>~/.local/state/kibitz/app.log</code></td><td><code>~/Library/Logs/kibitz/app.log</code></td></tr>
 </table></div>
 </main>
 </html>

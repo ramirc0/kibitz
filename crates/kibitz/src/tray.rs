@@ -124,11 +124,11 @@ mod linux {
 
     impl ksni::Tray for Item {
         fn id(&self) -> String {
-            "twitch-client".to_owned()
+            "kibitz".to_owned()
         }
 
         fn title(&self) -> String {
-            "Twitch".to_owned()
+            "Kibitz".to_owned()
         }
 
         fn tool_tip(&self) -> ToolTip {
