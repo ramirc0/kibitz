@@ -217,11 +217,35 @@ fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use ffmpeg_next::packet::Flags;
 
     use super::*;
+    use crate::segment::read_recording;
 
     const SECOND: i64 = 1_000_000;
+
+    /// Two segments of two seconds with five pictures per second. The first one starts at `start`, in seconds.
+    fn video(file: &str, start: i64) -> Vec<Segment> {
+        let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+        read_recording(&files.join(file), Moment(start * SECOND)).expect("a file with video")
+    }
+
+    /// The moments of the first pictures of these segments, in tenths of a second. It does not wait until they are due.
+    fn first_pictures(count: usize, segments: Vec<Segment>) -> Vec<i64> {
+        let shelf = Arc::new(Shelf::new(1_000.0, None, "test".to_owned()));
+        segments.into_iter().for_each(|segment| shelf.put(segment));
+        let playback = Playback::start(shelf, Arc::new(clock(0)));
+        let (start, mut moments) = (Instant::now(), Vec::new());
+        while moments.len() < count && start.elapsed() < Duration::from_secs(5) {
+            moments.extend(playback.queue.pictures().drain(..).map(|picture| (picture.moment.0 + 50_000) / 100_000));
+            playback.queue.room.notify_one();
+            thread::sleep(Duration::from_millis(1));
+        }
+        moments.truncate(count);
+        moments
+    }
 
     fn segment(start: i64) -> Segment {
         Segment::empty(Moment(start * SECOND), 2.0)
@@ -236,6 +260,18 @@ mod tests {
     /// A clock on which `moment`, in milliseconds, is due now.
     fn clock(moment: i64) -> Clock {
         Clock::new(Instant::now(), Moment(moment * SECOND / 1_000))
+    }
+
+    #[test]
+    fn the_cpu_decodes_what_the_chip_refuses() {
+        // Their pictures are too small for the chip. Some chips know no AV1 at all.
+        for file in ["stage/ferry/three-keyframes.ts", "tiny-av1.mp4"] {
+            assert_eq!(
+                first_pictures(8, video(file, 0)),
+                (0..8).map(|index| index * 2).collect::<Vec<i64>>(),
+                "{file}"
+            );
+        }
     }
 
     #[test]

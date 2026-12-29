@@ -4,6 +4,7 @@ use std::ptr::{null, null_mut};
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail};
+use ffmpeg_next::error::ENOSYS;
 use ffmpeg_next::{Error, Packet, codec, ffi, format, frame};
 
 #[cfg(target_os = "linux")]
@@ -54,6 +55,8 @@ fn suits_the_cpu(_: &codec::Parameters) -> bool {
 /// Decodes H.264, HEVC or AV1.
 pub struct Decoder {
     decoder: codec::decoder::Video,
+    /// The stream that it was opened for.
+    parameters: codec::Parameters,
     /// Memory of the graphics chip for pictures that the CPU decodes.
     memory: Option<Memory>,
 }
@@ -84,7 +87,7 @@ impl Decoder {
             context.get_format = Some(choose_the_chip);
             context.extra_hw_frames = PICTURES_OUTSIDE;
         }
-        Ok(Self { decoder: context.decoder().video()?, memory: None })
+        Ok(Self { decoder: context.decoder().video()?, parameters: parameters.clone(), memory: None })
     }
 
     /// Opens a decoder that runs on the CPU, for a stream with these parameters.
@@ -96,12 +99,18 @@ impl Decoder {
         // SAFETY: the parameters are valid.
         let is_small = unsafe { (*parameters.as_ptr()).height } <= 360;
         context.set_threading(codec::threading::Config::count(if is_small { 4 } else { 0 }));
-        Ok(Self { decoder: context.decoder().video()?, memory: None })
+        Ok(Self { decoder: context.decoder().video()?, parameters: parameters.clone(), memory: None })
     }
 
     /// Hands over the next packet.
     pub fn feed(&mut self, packet: &Packet) -> Result<()> {
-        Ok(self.decoder.send_packet(packet)?)
+        let mut fed = self.decoder.send_packet(packet);
+        if fed == Err(Error::Other { errno: ENOSYS }) {
+            // FFmpeg's decoder of AV1 for the chip cannot use the CPU instead, as those of the other codecs do.
+            *self = Self::on_the_cpu(&self.parameters)?;
+            fed = self.decoder.send_packet(packet);
+        }
+        Ok(fed?)
     }
 
     /// The next frame, if the packets so far were enough for one.
@@ -200,19 +209,22 @@ fn interleaved(decoded: &frame::Video) -> Result<frame::Video> {
     Ok(picture)
 }
 
-/// Chooses the format that leaves pictures on the graphics chip.
+/// Chooses the format that leaves pictures on the graphics chip. A chip that cannot decode them is not on offer, and the
+/// last format is the one for the CPU.
 unsafe extern "C" fn choose_the_chip(
     _: *mut ffi::AVCodecContext,
     mut offered: *const ffi::AVPixelFormat,
 ) -> ffi::AVPixelFormat {
+    let mut last = ffi::AVPixelFormat::AV_PIX_FMT_NONE;
     // SAFETY: FFmpeg ends the list with `AV_PIX_FMT_NONE`.
     unsafe {
         while *offered != ffi::AVPixelFormat::AV_PIX_FMT_NONE {
-            if *offered == FORMAT {
-                return FORMAT;
+            last = *offered;
+            if last == FORMAT {
+                break;
             }
             offered = offered.add(1);
         }
     }
-    ffi::AVPixelFormat::AV_PIX_FMT_NONE
+    last
 }
