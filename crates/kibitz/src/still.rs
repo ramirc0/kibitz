@@ -1,14 +1,15 @@
 //! One picture of a recording, small.
 
+use std::io::Cursor;
+
 use anyhow::{Context, Result};
 use ffmpeg_next::format::Pixel;
-use ffmpeg_next::frame;
-use ffmpeg_next::software::scaling;
 use gpui::{Image, ImageFormat};
 use recorder::Piece;
 
 use crate::decoder::Decoder;
 use crate::moment::Moment;
+use crate::picture::image_of;
 use crate::segment::Segment;
 
 /// The width and height of a still.
@@ -29,42 +30,29 @@ pub fn still(piece: &Piece<Moment>) -> Result<Image> {
         }
         decoder.feed(packets.next().context("no picture")?)?;
     };
-    let (width, height) = SIZE;
-    let from = (picture.format(), picture.width(), picture.height());
-    let flags = scaling::Flags::BILINEAR;
-    let mut scaler = scaling::Context::get(from.0, from.1, from.2, Pixel::BGR24, width, height, flags)?;
-    let mut scaled = frame::Video::empty();
-    scaler.run(&picture, &mut scaled)?;
-    let row = width as usize * 3;
-    let rows = scaled.data(0).chunks(scaled.stride(0)).take(height as usize).map(|line| &line[..row]);
-    Ok(Image::from_bytes(ImageFormat::Bmp, bitmap(width, height, rows)))
-}
-
-/// A BMP file of rows with three bytes for each point, from the top.
-fn bitmap<'a>(width: u32, height: u32, rows: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
-    const HEADER: u32 = 54;
-    let padding = (4 - width as usize * 3 % 4) % 4;
-    let size = (width * 3 + padding as u32) * height;
-    let mut file = b"BM".to_vec();
-    for number in [HEADER + size, 0, HEADER, 40, width, height.wrapping_neg(), 1 | 24 << 16, 0, size, 0, 0, 0, 0] {
-        file.extend(number.to_le_bytes());
-    }
-    for row in rows {
-        file.extend(row);
-        file.extend(std::iter::repeat_n(0, padding));
-    }
-    file
+    let mut file = Cursor::new(Vec::new());
+    image_of(&picture, SIZE, Pixel::RGBA)?.write_to(&mut file, image::ImageFormat::Bmp)?;
+    Ok(Image::from_bytes(ImageFormat::Bmp, file.into_inner()))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use recorder::{Rewind, RewindLimits};
+
     use super::*;
 
     #[test]
-    fn a_bitmap_has_the_size_that_it_names() {
-        let row = [1; 9];
-        let file = bitmap(3, 2, [&row[..], &row[..]].into_iter());
-        assert_eq!(file.len(), 54 + 2 * 12);
-        assert_eq!(file[2..6], (file.len() as u32).to_le_bytes());
+    fn a_still_has_the_colors_of_the_recording() {
+        let folder = std::env::temp_dir().join(format!("still-{}", std::process::id()));
+        let mut rewind = Rewind::open(&folder, Arc::new(RewindLimits::new(0, 60.0))).expect("a folder");
+        rewind.put(Moment(0), include_bytes!("../tests/files/red.ts"), 6.0).expect("room for the clip");
+        let still = still(rewind.pieces().next().expect("the clip")).expect("a still");
+        let image = image::load_from_memory(&still.bytes).expect("an image").into_rgba8();
+        assert_eq!(image.dimensions(), SIZE);
+        // The clip shows #c02020.
+        let pixel = image.get_pixel(0, 0).0;
+        assert!(pixel.iter().zip([192, 32, 32, 255]).all(|(is, should)| is.abs_diff(should) <= 3), "{pixel:?}");
     }
 }
