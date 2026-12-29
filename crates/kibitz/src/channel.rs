@@ -1,12 +1,10 @@
 //! Open channels, which stay warm in the background, and the screens that show them.
 
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{fs, process, thread};
 
 use anyhow::Result;
 use recorder::{Piece, Rewind};
@@ -60,18 +58,17 @@ impl PastFolder {
     /// A folder of its own for this run, inside `cache`. It keeps the last `seconds` of each stream.
     ///
     /// What runs that crashed have left there goes away.
-    pub fn open(cache: &Path, floor: u64, seconds: f64) -> Result<Self> {
-        let parent = cache.join("rewind");
-        fs::create_dir_all(&parent)?;
-        for left in fs::read_dir(&parent)?.flatten() {
-            let process = left.file_name().to_string_lossy().parse::<u32>();
-            if process.is_ok_and(|process| !is_running(process)) {
-                fs::remove_dir_all(left.path())?;
+    pub fn open(cache: &Path, floor: u64, seconds: f64) -> Self {
+        let (parent, own) = (cache.join("rewind"), process::id());
+        for left in fs::read_dir(&parent).into_iter().flatten().flatten() {
+            let process = left.file_name().to_string_lossy().parse();
+            if process.is_ok_and(|process| process == own || !is_running(process))
+                && let Err(error) = fs::remove_dir_all(left.path())
+            {
+                log::warn!("{} stays: {error}", left.path().display());
             }
         }
-        let folder = parent.join(std::process::id().to_string());
-        fs::create_dir(&folder)?;
-        Ok(Self { folder, floor, seconds, count: AtomicU32::new(0) })
+        Self { folder: parent.join(own.to_string()), floor, seconds, count: AtomicU32::new(0) }
     }
 
     /// Deletes it with all that it has. Streams that still load keep nothing more.
@@ -83,8 +80,9 @@ impl PastFolder {
     }
 
     fn rewind(&self) -> Option<Rewind<Moment>> {
-        let number = self.count.fetch_add(1, Ordering::Relaxed);
-        Rewind::open(&self.folder.join(number.to_string()), self.floor, self.seconds)
+        let folder = self.folder.join(self.count.fetch_add(1, Ordering::Relaxed).to_string());
+        fs::create_dir_all(&self.folder)
+            .and_then(|()| Rewind::open(&folder, self.floor, self.seconds))
             .inspect_err(|error| log::warn!("going back is short: {error}"))
             .ok()
     }
@@ -96,9 +94,10 @@ impl Drop for PastFolder {
     }
 }
 
+/// Whether a process of this user has the number.
 fn is_running(process: u32) -> bool {
-    let answer = Command::new("kill").args(["-0", &process.to_string()]).stderr(Stdio::null()).status();
-    answer.is_ok_and(|status| status.success())
+    // SAFETY: signal 0 is never sent.
+    process.try_into().is_ok_and(|process| unsafe { libc::kill(process, 0) == 0 })
 }
 
 /// Sets a flag when it is dropped, to end the threads that watch it.
@@ -530,8 +529,8 @@ mod tests {
         fn start(warm: Range<i64>, full: Range<i64>, moment: f64) -> Self {
             static COUNT: AtomicU32 = AtomicU32::new(0);
             let number = COUNT.fetch_add(1, Ordering::Relaxed);
-            let cache = std::env::temp_dir().join(format!("screen-{}-{number}", std::process::id()));
-            let past = Arc::new(PastFolder::open(&cache, 0, 60.0).expect("a folder"));
+            let cache = std::env::temp_dir().join(format!("screen-{}-{number}", process::id()));
+            let past = Arc::new(PastFolder::open(&cache, 0, 60.0));
             let shelf = |seconds: Range<i64>| {
                 let shelf = Arc::new(Shelf::new(KEPT, None, "test".to_owned()));
                 video(seconds).for_each(|segment| shelf.put(segment));
@@ -576,6 +575,18 @@ mod tests {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/stage/ferry/three-keyframes.ts");
         let segment = read_recording(&file, Moment(0)).expect("a file with video").remove(0);
         seconds.step_by(2).map(move |second| segment.moved(second as f64))
+    }
+
+    /// After a restart of the computer, the app can get the number again that it had.
+    #[test]
+    fn what_a_crash_left_does_not_keep_the_app_from_starting() {
+        let cache = std::env::temp_dir().join(format!("crashed-{}", process::id()));
+        let left = cache.join("rewind").join(process::id().to_string()).join("0");
+        fs::create_dir_all(&left).expect("a folder");
+        let past = PastFolder::open(&cache, 0, 60.0);
+        assert!(!left.exists());
+        drop(past);
+        fs::remove_dir_all(cache).expect("cleaned up");
     }
 
     #[test]
@@ -635,8 +646,8 @@ mod tests {
 
     #[test]
     fn a_channel_loads_only_while_it_is_warm() {
-        let cache = std::env::temp_dir().join(format!("channel-{}", std::process::id()));
-        let past = Arc::new(PastFolder::open(&cache, 0, 60.0).expect("a folder"));
+        let cache = std::env::temp_dir().join(format!("channel-{}", process::id()));
+        let past = Arc::new(PastFolder::open(&cache, 0, 60.0));
         // There are no such files, so it would log a mistake and try again later.
         let channel = Channel::open("a:b", &past);
         assert!(channel.is_cold.load(Ordering::Relaxed) && channel.stream().is_none());
@@ -647,13 +658,13 @@ mod tests {
         while Arc::strong_count(&is_closed) > 1 {
             thread::sleep(Duration::from_millis(5));
         }
-        fs::remove_dir_all(cache).expect("cleaned up");
+        assert!(!cache.exists());
     }
 
     #[test]
     fn the_past_goes_while_streams_still_load() {
-        let cache = std::env::temp_dir().join(format!("past-{}", std::process::id()));
-        let past = Arc::new(PastFolder::open(&cache, 0, 60.0).expect("a folder"));
+        let cache = std::env::temp_dir().join(format!("past-{}", process::id()));
+        let past = Arc::new(PastFolder::open(&cache, 0, 60.0));
         let mut stream = past.rewind().expect("a folder of its own");
         assert!(stream.put(Moment(0), b"video", 2.0).expect("a disk"));
         let _still_loading = past.clone();
@@ -665,8 +676,8 @@ mod tests {
 
     #[test]
     fn a_picture_that_fell_behind_catches_up_unless_the_viewer_went_back() {
-        let cache = std::env::temp_dir().join(format!("catching-up-{}", std::process::id()));
-        let past = Arc::new(PastFolder::open(&cache, 0, 60.0).expect("a folder"));
+        let cache = std::env::temp_dir().join(format!("catching-up-{}", process::id()));
+        let past = Arc::new(PastFolder::open(&cache, 0, 60.0));
         let warm = Arc::new(Shelf::new(KEPT, None, "test".to_owned()));
         for start in 0..14 {
             let video = Track { parameters: ffmpeg_next::codec::Parameters::new(), packets: Vec::new() };

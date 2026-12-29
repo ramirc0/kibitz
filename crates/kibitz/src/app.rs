@@ -354,7 +354,7 @@ impl App {
         let (chat, events) = Chat::open(setup.settings.past_from())?;
         Self::follow_chat(events, cx);
         let rules = rules(&setup.settings);
-        let past = PastFolder::open(&start.cache, rules.floor, setup.settings.amount(&REWIND) * 60.0)?;
+        let past = PastFolder::open(&start.cache, rules.floor, setup.settings.amount(&REWIND) * 60.0);
         let past = Arc::new(past);
         let volume = setup.settings.amount(&VOLUME) as f32 / 100.0;
         let now = Instant::now();

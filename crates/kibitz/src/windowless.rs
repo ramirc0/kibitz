@@ -23,7 +23,7 @@ const PATIENCE: f64 = 10.0;
 
 /// Decodes all channels at once for `seconds`, the first one in full quality. Then changes channels `changes` times.
 pub fn measure(names: &[String], seconds: f64, changes: u32) -> Result<()> {
-    let past = Arc::new(PastFolder::open(&cache_folder(), Rules::default().floor, 1800.0)?);
+    let past = Arc::new(PastFolder::open(&cache_folder(), Rules::default().floor, 1800.0));
     let channels: Vec<Channel> = names.iter().map(|name| Channel::open(name, &past)).collect();
     channels.iter().for_each(|channel| channel.stay_warm(true));
     thread::sleep(Duration::from_secs_f64(PATIENCE));
