@@ -14,18 +14,28 @@ The keys follow Vim or Twitch. Settings, keys, filters, layouts and themes are t
 
 ### Dependencies
 
-* Linux with Wayland, or macOS
-* Rust
-* FFmpeg 9 with its headers
-* libclang and pkg-config
+* Linux on x86-64 with Wayland, glibc 2.35 or newer and libva
+* Or macOS 13 or newer on Apple silicon
 
 ### Installing
 
+Download the file for your system from the [latest release](https://github.com/ramirc0/kibitz/releases/latest).
+
+On Linux, unpack it and put `kibitz` into a folder on your `PATH`:
+
 ```sh
-cargo build --release
+tar -xf kibitz-*-linux.tar.zst
+install -Dm755 kibitz-*-linux/kibitz ~/.local/bin/kibitz
+install -Dm644 kibitz-*-linux/kibitz.desktop ~/.local/share/applications/kibitz.desktop
 ```
 
-The program is `target/release/kibitz`.
+On a Mac, unpack it and move `Kibitz.app` to the Applications folder. Apple has not checked the app, so macOS blocks it until you run this once:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Kibitz.app
+```
+
+To build it yourself, install Rust, FFmpeg 9 with its headers, libclang and pkg-config. Then run `cargo build --release`.
 
 ### Executing program
 
@@ -33,7 +43,7 @@ The program is `target/release/kibitz`.
 kibitz CHANNEL CHANNEL
 ```
 
-Without a channel, it opens those of last time.
+Without a channel, it opens those of last time. On a Mac, the program is `/Applications/Kibitz.app/Contents/MacOS/kibitz`.
 
 ## Help
 
@@ -44,6 +54,10 @@ The [docs](docs/index.html) cover the settings, the files and recording.
 ## Authors
 
 Christian Ramirez
+
+## Version History
+
+See [CHANGELOG.md](CHANGELOG.md) or the [release history](https://github.com/ramirc0/kibitz/releases).
 
 ## License
 

@@ -1,0 +1,26 @@
+# Changelog
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-29
+
+### Added
+
+- Twitch channels that stay loaded in the background, so changing between them is instant.
+- Keys as in Vim or as on Twitch, with key hints, labels to click by typing, and commands after `:`.
+- Chat with emotes and badges of Twitch, 7TV, BetterTTV and FrankerFaceZ. Badges of Chatterino show too.
+- Signing in to Twitch with a code, to write messages and see which followed channels are live.
+- Filters that highlight or hide messages, notes about chatters, and a page with all mentions.
+- Rewinding a live stream, clips, a second picture and low latency.
+- Recording with chat, also without a window. It stops or deletes the oldest recordings before the disk is full.
+- A page with all recordings, search in their chat, and export to MP4.
+- Notifications for mentions and for channels that go live or change category.
+- Settings, keys, filters, layouts and themes as text files that count as soon as they are saved.
+- Color schemes of the Tinted Theming collection.
+- The commands `record`, `recordings`, `status` and `run` for a shell.
+- Builds for Linux on x86-64 and for macOS on Apple silicon.
+
+[Unreleased]: https://github.com/ramirc0/kibitz/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ramirc0/kibitz/releases/tag/v0.1.0
