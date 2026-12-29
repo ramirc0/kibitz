@@ -44,13 +44,21 @@ pub fn measure(names: &[String], seconds: f64, changes: u32) -> Result<()> {
         first.sharpen(Quality::BEST);
     }
     let mut results = Measurements { refresh: REFRESH, ..Measurements::default() };
+    let mut shown = vec![(None, Instant::now()); screens.len()];
+    let mut longest = Duration::ZERO;
     watch(seconds, |now| {
-        for screen in screens.iter_mut().flatten() {
+        for (screen, shown) in screens.iter_mut().zip(&mut shown) {
+            let Some(screen) = screen else { continue };
             screen.keep_going(now);
-            screen.picture(now, REFRESH);
+            let moment = screen.picture(now, REFRESH).map(|picture| picture.moment);
+            if shown.0 != moment {
+                *shown = (moment, now);
+            }
+            longest = longest.max(now - shown.1);
         }
         false
     });
+    println!("longest time without a new picture: {:.2} s", longest.as_secs_f64());
     for (channel, screen) in channels.iter().zip(&screens) {
         if let Some(screen) = screen {
             results.punctuality.push((channel.name.clone(), screen.is_sharp(), screen.punctuality()));

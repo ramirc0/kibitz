@@ -1,6 +1,7 @@
 //! Playing a stream: a thread decodes ahead, and the window takes the picture that is due.
 
 use std::collections::VecDeque;
+use std::ops::Add;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -22,12 +23,20 @@ const AHEAD: usize = 5;
 const ROUNDING: f64 = 1.0;
 
 /// How many pictures were due, and how many of them came late or were left out.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Punctuality {
     /// Pictures that were due.
     pub due: u64,
     /// Pictures that showed more than one refresh late, or were left out.
     pub late: u64,
+}
+
+impl Add for Punctuality {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self { due: self.due + other.due, late: self.late + other.late }
+    }
 }
 
 /// Pictures between the thread that decodes them and the window that shows them.

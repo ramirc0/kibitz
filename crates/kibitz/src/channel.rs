@@ -254,6 +254,8 @@ pub struct Screen {
     playback: Playback,
     /// The playback in another quality, until its first picture is due.
     next: Option<Playback>,
+    /// How punctual the playbacks before this one were.
+    earlier: Punctuality,
     full: Option<Full>,
     /// Seconds between the newest segment and the picture.
     delay: f64,
@@ -279,7 +281,8 @@ impl Screen {
         let clock = Arc::new(clock);
         clock.shift((stream.warm.oldest()? - clock.due(Instant::now())).max(0.0));
         let playback = Playback::start(stream.warm.clone(), clock.clone(), None);
-        Some(Self { stream, clock, playback, next: None, full: None, delay, wants_live: !is_saved })
+        let earlier = Punctuality::default();
+        Some(Self { stream, clock, playback, next: None, earlier, full: None, delay, wants_live: !is_saved })
     }
 
     /// Notes what a recording that still runs has by now.
@@ -327,6 +330,9 @@ impl Screen {
         if Arc::ptr_eq(best, playing) {
             self.next = None;
         } else if self.next.as_ref().is_none_or(|next| !Arc::ptr_eq(best, &next.shelf)) {
+            if Arc::ptr_eq(best, warm) {
+                log::info!("{} has nothing at the moment, so the small stream steps in", playing.name);
+            }
             let stopped = playing.newest().filter(|end| *end < due);
             self.next = Some(Playback::start(best.clone(), self.clock.clone(), stopped));
         }
@@ -412,6 +418,7 @@ impl Screen {
     pub fn picture(&mut self, now: Instant, refresh: f64) -> Option<Picture> {
         // Every quality runs on one clock. What is due in the next one is the picture that would have come anyway.
         if let Some(next) = self.next.take_if(|next| next.is_due(now)) {
+            self.earlier = self.punctuality();
             self.playback = next;
         }
         self.playback.picture(now, refresh)
@@ -432,6 +439,7 @@ impl Screen {
         self.clock.shift(moment - self.clock.due(now));
         self.wants_live = !self.is_saved() && self.is_live();
         let full = self.full.as_ref().map(|full| &full.shelf).filter(|shelf| shelf.holds(moment));
+        self.earlier = self.punctuality();
         self.playback = Playback::start(full.unwrap_or(&self.stream.warm).clone(), self.clock.clone(), None);
         self.next = None;
     }
@@ -499,7 +507,7 @@ impl Screen {
 
     /// How punctual the pictures were so far.
     pub fn punctuality(&self) -> Punctuality {
-        self.playback.punctuality()
+        self.earlier + self.playback.punctuality()
     }
 }
 
@@ -577,6 +585,7 @@ mod tests {
         let longest = trial.watch(Duration::from_millis(1_800));
         assert!(longest < 0.6, "the picture stood still for {longest:.2} s");
         assert!(!trial.screen.is_sharp());
+        assert!(trial.screen.punctuality().due >= 5, "both qualities count");
         video(6..20).for_each(|segment| trial.full.put(segment));
         let longest = trial.watch(Duration::from_millis(600));
         assert!(longest < 0.6, "the picture stood still for {longest:.2} s");
