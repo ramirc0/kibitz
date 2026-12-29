@@ -10,6 +10,10 @@ publish.workspace = true
 name = "kibitz"
 path = "src/main.rs"
 
+[features]
+# Puts FFmpeg into the program, for releases.
+static-ffmpeg = ["ffmpeg-next/static"]
+
 [dependencies]
 anyhow.workspace = true
 chrono = "0.4"

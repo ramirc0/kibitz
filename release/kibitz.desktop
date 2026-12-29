@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Kibitz
+Comment=Watch Twitch
+Exec=kibitz
+Categories=AudioVideo;Video;Network;
+StartupWMClass=kibitz

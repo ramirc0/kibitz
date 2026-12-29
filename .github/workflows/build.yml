@@ -1,0 +1,98 @@
+name: Build
+
+on:
+  push:
+    branches: [main, release-builds]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FFMPEG: ${{ github.workspace }}/target/ffmpeg
+  PKG_CONFIG_PATH: ${{ github.workspace }}/target/ffmpeg/lib/pkgconfig
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ubuntu, because a program needs the glibc that it was built with, or a newer one.
+        os: [ubuntu-22.04, macos-15]
+        task: [check, pack]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install what the build needs
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q
+            sudo apt-get install -qy nasm meson libva-dev libdrm-dev libasound2-dev libxkbcommon-dev \
+              libwayland-dev libfreetype-dev libfontconfig-dev libclang-dev zstd
+          else
+            brew install -q meson pkgconf
+          fi
+          rustup update --no-self-update stable
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.task }}
+      - uses: actions/cache@v6
+        id: ffmpeg
+        with:
+          path: target/ffmpeg
+          key: ffmpeg-${{ matrix.os }}-${{ hashFiles('release/ffmpeg.sh') }}
+      - if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: release/ffmpeg.sh "$FFMPEG"
+      - if: matrix.task == 'check'
+        run: cargo fmt --check
+      - if: matrix.task == 'check'
+        run: cargo clippy --locked --workspace --all-targets --features kibitz-gpui/static-ffmpeg -- -D warnings
+      - if: matrix.task == 'check'
+        run: cargo test --locked --workspace --features kibitz-gpui/static-ffmpeg
+      - if: matrix.task == 'pack'
+        run: cargo build --locked --release -p kibitz-gpui --features static-ffmpeg
+      - name: Pack
+        if: matrix.task == 'pack'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case $RUNNER_OS in Linux) target=x86_64-unknown-linux-musl ;; *) target=aarch64-apple-darwin ;; esac
+          gh release download 0.9.3 -R EmbarkStudios/cargo-about -p "cargo-about-0.9.3-$target.tar.gz" -O about.tar.gz
+          tar -xzf about.tar.gz -C ~/.cargo/bin --strip-components 1 "cargo-about-0.9.3-$target/cargo-about"
+          release/package.sh
+      - if: matrix.task == 'pack'
+        uses: actions/upload-artifact@v7
+        with:
+          name: kibitz-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v heading="## [$version]" 'index($0, "## [") == 1 { shows = index($0, heading) == 1; next } shows' \
+            CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Kibitz $version" --notes-file notes.md dist/*
