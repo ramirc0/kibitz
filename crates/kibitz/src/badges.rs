@@ -42,6 +42,11 @@ impl Badges {
         Self { everywhere, owned: owned.collect(), seventv: HashMap::new() }
     }
 
+    /// Whether Twitch has not said yet which badges there are.
+    pub fn is_empty(&self) -> bool {
+        self.everywhere.is_empty()
+    }
+
     /// The badges that a chatter shows in a channel, whose own ones are `here`.
     pub fn of(&self, chatter: &str, shown: &[BadgeRef], here: Option<&TwitchBadgeMap>) -> Vec<Arc<Badge>> {
         let own = shown.iter().filter_map(|badge| {

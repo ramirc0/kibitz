@@ -25,7 +25,7 @@ use crate::badges::{self, Badges};
 use crate::emoji;
 use crate::filter::Verdict;
 use crate::info::{Info, about, usual_length};
-use crate::live;
+use crate::live::{self, is_unreachable};
 
 /// Time between two questions about what is on.
 const INFO_INTERVAL: Duration = Duration::from_secs(60);
@@ -38,6 +38,9 @@ const MOST_MESSAGES: usize = 19;
 
 /// The time in which that many messages are allowed, with a second to spare.
 const MESSAGE_WINDOW: Duration = Duration::from_secs(31);
+
+/// How long the messages of a channel wait for its emotes and badges.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Messages from before the viewer came that a channel shows.
 const PAST_MESSAGES: u32 = 200;
@@ -229,6 +232,9 @@ type Asked = Arc<Mutex<HashSet<SharedString>>>;
 /// The connection to Twitch's chat, and to what Twitch says about channels.
 pub struct Chat {
     client: ChatClient,
+    /// Speaks to the reader.
+    words: UnboundedSender<Word>,
+    /// Channels that are joined.
     channels: Arc<Mutex<Vec<String>>>,
     /// Channels to look at that may not be joined.
     looked_at: Arc<Mutex<Vec<String>>>,
@@ -256,28 +262,32 @@ impl Chat {
         let (client, arriving) = ChatClient::start(runtime.handle(), None);
         let (sender, receiver) = mpsc::unbounded();
         let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
+        let services = reqwest::Client::builder().timeout(PATIENCE).build()?;
         let asked = Asked::default();
         let past_from = Arc::new(Mutex::new(past_from));
         let (seventv, badges_arriving) = SevenTvEvents::start(runtime.handle());
-        let (loaded, loads) = mpsc::unbounded();
+        let (words, spoken) = mpsc::unbounded();
         let refused = Arc::new(Notify::new());
+        let channels = Arc::new(Mutex::new(Vec::new()));
         let reader = Reader {
             images: Images { http: http.clone(), sender: sender.clone(), asked: asked.clone() },
+            services,
             everywhere: Emotes::new(),
             badges: Badges::default(),
             here: HashMap::new(),
+            joined: channels.clone(),
             past_from: past_from.clone(),
             seventv,
-            loaded,
+            words: words.clone(),
             refused: refused.clone(),
         };
-        runtime.spawn(reader.run(arriving, loads, badges_arriving));
-        let channels = Arc::new(Mutex::new(Vec::new()));
+        runtime.spawn(reader.run(arriving, spoken, badges_arriving));
         let looked_at = Arc::new(Mutex::new(Vec::new()));
         runtime.spawn(ask_again(http.clone(), [channels.clone(), looked_at.clone()], sender.clone()));
         Ok((
             Self {
                 client,
+                words,
                 channels,
                 looked_at,
                 http,
@@ -317,6 +327,7 @@ impl Chat {
     pub fn leave(&self, channel: &str) {
         self.client.part(channel);
         self.channels.lock().unwrap_or_else(PoisonError::into_inner).retain(|joined| joined != channel);
+        let _ = self.words.unbounded_send(Word::Left(channel.to_owned()));
     }
 
     /// From where channels that are joined from now on get what was written before.
@@ -506,7 +517,12 @@ impl Images {
         tokio::spawn(async move {
             match image(&images.http, &url).await {
                 Ok(image) => drop(images.sender.unbounded_send(Event::Image(url, Arc::new(image)))),
-                Err(error) => log::info!("{url}: {error:#}"),
+                Err(error) => {
+                    log::info!("{url}: {error:#}");
+                    if is_unreachable(&error) {
+                        images.asked.lock().unwrap_or_else(PoisonError::into_inner).remove(&url);
+                    }
+                }
             }
         });
     }
@@ -520,6 +536,14 @@ enum Here {
     Loaded { emotes: Emotes, badges: TwitchBadgeMap },
 }
 
+/// What the reader hears besides chat.
+enum Word {
+    /// What belongs to a channel is here.
+    Loaded(Load),
+    /// Nobody reads this channel any more.
+    Left(String),
+}
+
 /// What was fetched for a channel.
 struct Load {
     channel: String,
@@ -531,13 +555,17 @@ struct Load {
 /// Turns what Twitch sends into events, and fetches what belongs to it.
 struct Reader {
     images: Images,
+    /// Asks for emotes and badges. Chat waits for the answers, so it gives up early.
+    services: reqwest::Client,
     /// Emotes that work in every channel.
     everywhere: Emotes,
     badges: Badges,
     here: HashMap<String, Here>,
+    /// The names of the channels that somebody reads.
+    joined: Arc<Mutex<Vec<String>>>,
     past_from: Arc<Mutex<Option<SharedString>>>,
     seventv: SevenTvEvents,
-    loaded: UnboundedSender<Load>,
+    words: UnboundedSender<Word>,
     refused: Arc<Notify>,
 }
 
@@ -545,20 +573,34 @@ impl Reader {
     async fn run(
         mut self,
         mut arriving: UnboundedReceiver<ChatEvent>,
-        mut loads: UnboundedReceiver<Load>,
+        mut spoken: UnboundedReceiver<Word>,
         mut worn: UnboundedReceiver<twitch::badges::SevenTvEvent>,
     ) {
-        let http = self.images.http.clone();
-        (self.everywhere, self.badges) = futures::join!(emotes_everywhere(&http), Badges::load(&http));
-        self.tell(Event::Emotes(None, self.everywhere.values().cloned().collect()));
+        self.load_everywhere().await;
         while !self.images.sender.is_closed() {
             tokio::select! {
-                Some(event) = arriving.next() => self.hear(event),
-                Some(load) = loads.next() => self.settle(load),
+                Some(event) = arriving.next() => {
+                    // The app may have started without a connection.
+                    if matches!(event, ChatEvent::Connected) && (self.everywhere.is_empty() || self.badges.is_empty()) {
+                        self.load_everywhere().await;
+                    }
+                    self.hear(event);
+                }
+                Some(word) = spoken.next() => match word {
+                    Word::Loaded(load) => self.settle(load),
+                    Word::Left(channel) => drop(self.here.remove(&channel)),
+                },
                 Some(event) = worn.next() => self.badges.hear(event),
                 else => return,
             }
         }
+    }
+
+    /// Fetches what works in every channel.
+    async fn load_everywhere(&mut self) {
+        (self.everywhere, self.badges) =
+            futures::join!(emotes_everywhere(&self.services), Badges::load(&self.services));
+        self.tell(Event::Emotes(None, self.everywhere.values().cloned().collect()));
     }
 
     fn tell(&self, event: Event) {
@@ -600,12 +642,17 @@ impl Reader {
 
     /// Fetches what belongs to a channel, unless that has begun.
     fn load(&mut self, channel: &str, room: &str) {
-        if self.here.contains_key(channel) {
+        let is_joined = || {
+            let joined = self.joined.lock().unwrap_or_else(PoisonError::into_inner);
+            joined.iter().any(|joined| joined == channel)
+        };
+        // Messages still arrive for a moment after a channel was left.
+        if self.here.contains_key(channel) || !is_joined() {
             return;
         }
         self.here.insert(channel.to_owned(), Here::Loading(Vec::new()));
         self.seventv.subscribe_channel(room);
-        let (http, loaded) = (self.images.http.clone(), self.loaded.clone());
+        let (http, words) = (self.services.clone(), self.words.clone());
         let (channel, room) = (channel.to_owned(), room.to_owned());
         let past_from = self.past_from.lock().unwrap_or_else(PoisonError::into_inner).clone();
         tokio::spawn(async move {
@@ -619,12 +666,15 @@ impl Reader {
                 futures::join!(emotes_of_channel(&http, &room), badges::of_twitch(&http, Some(&channel)), past);
             let badges = badges.inspect_err(|error| log::info!("badges of {channel}: {error:#}")).unwrap_or_default();
             let past = past.inspect_err(|error| log::info!("the past of {channel}: {error:#}")).unwrap_or_default();
-            let _ = loaded.unbounded_send(Load { channel, emotes, badges, past });
+            let _ = words.unbounded_send(Word::Loaded(Load { channel, emotes, badges, past }));
         });
     }
 
     fn settle(&mut self, load: Load) {
         let Load { channel, emotes, badges, past } = load;
+        if !self.here.contains_key(&channel) {
+            return;
+        }
         self.tell(Event::Emotes(Some(channel.clone()), emotes.values().cloned().collect()));
         let before = self.here.insert(channel.clone(), Here::Loaded { emotes, badges });
         if !past.is_empty() {
@@ -809,9 +859,121 @@ pub fn address(word: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    use std::thread;
+
     use twitch::emotes::EmoteScope;
 
     use super::*;
+
+    /// A chat whose requests all end at a proxy, which notes what they were for.
+    struct Trial {
+        runtime: Runtime,
+        images: Images,
+        arriving: UnboundedSender<ChatEvent>,
+        words: UnboundedSender<Word>,
+        hosts: Arc<Mutex<Vec<String>>>,
+        _events: UnboundedReceiver<Event>,
+        /// 7TV has a connection of its own, which nothing drives.
+        _idle: Runtime,
+    }
+
+    impl Trial {
+        fn start(past_from: &str, joined: &str) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+            let proxy = format!("http://{}", listener.local_addr().expect("an address"));
+            let hosts = Arc::new(Mutex::new(Vec::new()));
+            thread::spawn({
+                let hosts = hosts.clone();
+                move || {
+                    for asking in listener.incoming().flatten() {
+                        let mut line = String::new();
+                        BufReader::new(asking).read_line(&mut line).expect("a line such as CONNECT example.com:443");
+                        let host = line.split([' ', ':']).nth(1).unwrap_or_default().to_owned();
+                        hosts.lock().expect("a list").push(host);
+                    }
+                }
+            });
+            let http = reqwest::Client::builder().proxy(reqwest::Proxy::all(proxy).expect("a proxy"));
+            let http = http.build().expect("a client");
+            let [runtime, idle] =
+                [(); 2].map(|()| Builder::new_current_thread().enable_all().build().expect("a runtime"));
+            let (arriving, arrived) = mpsc::unbounded();
+            let (words, spoken) = mpsc::unbounded();
+            let (seventv, worn) = SevenTvEvents::start(idle.handle());
+            let (sender, events) = mpsc::unbounded();
+            let images = Images { http, sender, asked: Asked::default() };
+            let reader = Reader {
+                images: images.clone(),
+                services: images.http.clone(),
+                everywhere: Emotes::new(),
+                badges: Badges::default(),
+                here: HashMap::new(),
+                joined: Arc::new(Mutex::new(vec![joined.to_owned()])),
+                past_from: Arc::new(Mutex::new(Some(past_from.to_owned().into()))),
+                seventv,
+                words: words.clone(),
+                refused: Arc::default(),
+            };
+            runtime.spawn(reader.run(arrived, spoken, worn));
+            let trial = Self { runtime, images, arriving, words, hosts, _events: events, _idle: idle };
+            trial.wait();
+            trial
+        }
+
+        fn wait(&self) {
+            self.runtime.block_on(async { tokio::time::sleep(Duration::from_millis(100)).await });
+        }
+
+        fn arrive(&self, event: ChatEvent) {
+            self.arriving.unbounded_send(event).expect("a reader");
+            self.wait();
+        }
+
+        /// How often something was asked of a host.
+        fn asked(&self, wanted: &str) -> usize {
+            self.hosts.lock().expect("a list").iter().filter(|host| *host == wanted).count()
+        }
+    }
+
+    #[test]
+    fn what_works_everywhere_is_fetched_once_there_is_a_connection() {
+        let trial = Trial::start("history.example", "a");
+        assert_eq!(trial.asked("7tv.io"), 1);
+        trial.arrive(ChatEvent::Connected);
+        assert_eq!(trial.asked("7tv.io"), 2);
+    }
+
+    #[test]
+    fn a_channel_that_comes_back_starts_over() {
+        let trial = Trial::start("history.example", "a");
+        let join = |channel: &str| {
+            let state = RoomState { room_id: Some("1".to_owned()), ..RoomState::default() };
+            trial.arrive(ChatEvent::RoomState { channel: channel.to_owned(), state });
+        };
+        join("a");
+        join("a");
+        assert_eq!(trial.asked("history.example"), 1);
+        trial.words.unbounded_send(Word::Left("a".to_owned())).expect("a reader");
+        trial.wait();
+        join("a");
+        assert_eq!(trial.asked("history.example"), 2);
+        // Twitch still sends something for a moment after a channel was left.
+        join("left");
+        assert_eq!(trial.asked("history.example"), 2);
+    }
+
+    #[test]
+    fn an_image_that_did_not_arrive_is_fetched_again() {
+        let trial = Trial::start("history.example", "a");
+        for times in 1..3 {
+            let _runtime = trial.runtime.enter();
+            trial.images.fetch(&"https://images.example/1.png".into());
+            trial.wait();
+            assert_eq!(trial.asked("images.example"), times);
+        }
+    }
 
     fn word(text: &str) -> Piece {
         Piece::Word(text.to_owned().into())
