@@ -24,14 +24,14 @@ pub fn apart(word: &str) -> Vec<Piece> {
     let mut pieces = Vec::new();
     let mut text = String::new();
     for sign in word.graphemes(true) {
-        if emojis::get(sign).is_none() {
+        let Some(emoji) = emojis::get(sign) else {
             text.push_str(sign);
             continue;
-        }
+        };
         if !text.is_empty() {
             pieces.push(Piece::Word(std::mem::take(&mut text).into()));
         }
-        pieces.push(Piece::Emoji { text: sign.to_owned().into(), url: address(sign) });
+        pieces.push(Piece::Emoji { text: sign.to_owned().into(), url: address(emoji) });
     }
     if !text.is_empty() {
         pieces.push(Piece::Word(text.into()));
@@ -39,8 +39,9 @@ pub fn apart(word: &str) -> Vec<Piece> {
     pieces
 }
 
-/// The image of an emoji. Its name consists of the code points.
-fn address(emoji: &str) -> SharedString {
+/// The image of an emoji. Its name consists of the code points. Many senders leave some of them out.
+fn address(emoji: &emojis::Emoji) -> SharedString {
+    let emoji = emoji.as_str();
     let is_joined = emoji.contains(JOINER);
     let points = emoji.chars().filter(|sign| is_joined || *sign != COLORFUL).map(|sign| format!("{:x}", sign as u32));
     format!("{TWEMOJI}/{}.png", points.collect::<Vec<_>>().join("-")).into()
@@ -66,9 +67,13 @@ mod tests {
 
     #[test]
     fn an_image_is_named_after_the_code_points() {
-        let name = |emoji| address(emoji).rsplit_once('/').expect("a path").1.to_owned();
+        let name = |sign| {
+            let emoji = emojis::get(sign).expect("an emoji");
+            address(emoji).rsplit_once('/').expect("a path").1.to_owned()
+        };
         assert_eq!(name("❤️"), "2764.png");
         assert_eq!(name("👍🏽"), "1f44d-1f3fd.png");
         assert_eq!(name("❤️‍🔥"), "2764-fe0f-200d-1f525.png");
+        assert_eq!(name("❤\u{200d}🔥"), "2764-fe0f-200d-1f525.png");
     }
 }
