@@ -149,6 +149,7 @@ impl Session {
             archive: Archive::default(),
             wants_best: quality == Quality::Recorded,
             refusals: 0,
+            looks: 0,
             ended,
         }
         .run();
@@ -228,6 +229,8 @@ struct Feed<'a> {
     wants_best: bool,
     /// How many requests in a row were refused.
     refusals: u32,
+    /// How many playlists came since the newest segment.
+    looks: u32,
     ended: &'a AtomicBool,
 }
 
@@ -262,6 +265,7 @@ impl Feed<'_> {
         let asked = Instant::now();
         let playlist = self.playlist()?;
         let listed = asked.elapsed().as_secs_f64();
+        self.looks += 1;
         let from = self.next.map(|next| next + if self.archive.is_used { -DATE_ERROR } else { -self.shift });
         let (mut refused, mut has_arrived) = (None, false);
         for (start, segment) in new_segments(&playlist, from) {
@@ -280,6 +284,7 @@ impl Feed<'_> {
             }
             has_arrived = true;
             self.note_arrival(start + segment.duration, segment.duration, listed, asked.elapsed().as_secs_f64());
+            self.looks = 0;
             if self.archive.is_used {
                 self.archive.taken = Some(segment.url.clone());
             }
@@ -382,15 +387,17 @@ impl Feed<'_> {
         if self.archive.is_used { None } else { trouble_in(&self.blocker.status, is_large) }
     }
 
-    /// Logs how late a segment came, and how long its playlist and the segment itself took to load.
+    /// Logs how late a segment came, and whether its loading or Twitch took the time.
     fn note_arrival(&self, end: Moment, duration: f64, listed: f64, loaded: f64) {
-        let late = Moment(chrono::Utc::now().timestamp_micros()) - end;
-        let level = if listed + loaded > 1.0 { log::Level::Info } else { log::Level::Debug };
+        let late = Moment::now() - end;
+        let was_missing = f64::from(self.looks) * PLAYLIST_INTERVAL > duration + 2.0;
+        let level = if was_missing || listed + loaded > 1.0 { log::Level::Info } else { log::Level::Debug };
         log::log!(
             level,
-            "{} in {}: {duration:.1} s of video came {late:.1} s after their end. Playlist {listed:.2} s, segment {loaded:.2} s",
+            "{} in {}: {duration:.1} s of video came {late:.1} s after their end, in playlist {}. That took {listed:.2} s, the segment {loaded:.2} s",
             self.session.channel,
-            self.variant.name
+            self.variant.name,
+            self.looks
         );
     }
 
@@ -595,6 +602,7 @@ mod tests {
             archive: Archive::default(),
             wants_best: false,
             refusals: 0,
+            looks: 0,
             ended: &ended,
         };
         while feed.refusals < PATIENCE {
