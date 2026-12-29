@@ -704,8 +704,9 @@ impl App {
             .on_click(cx.listener(|app, _, window, cx| app.press_on_library("/", window, cx)));
         let is_low = self.size.height < theme.scaled(LOW);
         let facts = facts.map(|fact| div().flex_none().child(fact));
-        let facts = div().flex().min_w_0().gap_x(theme.scaled(22.0)).text_color(theme.dim).children(facts);
-        let facts = if is_low { facts.overflow_hidden() } else { facts.flex_wrap() };
+        let facts = div().flex().flex_wrap().gap_x(theme.scaled(22.0)).text_color(theme.dim).children(facts);
+        // What does not fit goes to a second line, which does not show then.
+        let facts = if is_low { facts.h(theme.line_height).overflow_hidden() } else { facts };
         let facts = div()
             .flex()
             .items_center()
