@@ -105,9 +105,8 @@ impl App {
     /// Sees keys before the line for text does. Only keys that leave it, or choose from its list, stop here.
     pub(super) fn press_early(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let name = name_of(&event.keystroke);
-        let is_mac_quit = cfg!(target_os = "macos") && event.keystroke.modifiers.platform && name == "q";
         let gets_new_keys = matches!(&self.page, Some(Page::Options(options)) if options.takes_keys());
-        if is_mac_quit || self.setup.keys.quits(&name) && !gets_new_keys {
+        if name == "Cmd-q" || self.setup.keys.quits(&name) && !gets_new_keys {
             cx.stop_propagation();
             return self.quit(window, cx);
         }

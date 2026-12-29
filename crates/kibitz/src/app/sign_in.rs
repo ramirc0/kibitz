@@ -97,8 +97,7 @@ impl App {
         let Some(Page::SignIn(state)) = &mut self.page else { return };
         match (key, state) {
             ("Enter", SignIn::Waiting { code, .. }) => cx.open_url(&code.address),
-            // On a Mac, Cmd-c arrives as "c".
-            ("y" | "c" | "Ctrl-c", SignIn::Waiting { code, is_copied }) => {
+            ("y" | "c" | "Ctrl-c" | "Cmd-c", SignIn::Waiting { code, is_copied }) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(code.letters.to_string()));
                 *is_copied = true;
                 cx.notify();

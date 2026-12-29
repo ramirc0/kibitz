@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use gpui::{Keystroke, SharedString};
+use gpui::{Keystroke, Modifiers, SharedString};
 use kdl::{KdlEntry, KdlNode, KdlValue};
 
 use crate::file::{File, Mistake};
@@ -563,19 +563,27 @@ fn split_count(typed: &[String]) -> (Option<usize>, &[String]) {
 
 /// The name of a key as the file spells it, such as `G`, `Ctrl-d` or `Space`.
 pub fn name_of(key: &Keystroke) -> String {
+    let Modifiers { control, alt, shift, platform, .. } = key.modifiers;
     let typed = key.key_char.as_deref().filter(|typed| typed.chars().count() == 1 && *typed != " " && *typed != "\n");
-    let name = match (typed, key.key.as_str()) {
-        (Some(typed), _) if !key.modifiers.control && !key.modifiers.alt => return typed.to_owned(),
-        (_, "pageup") => "PageUp".to_owned(),
-        (_, "pagedown") => "PageDown".to_owned(),
-        (_, name) if name.len() > 1 => name[..1].to_uppercase() + &name[1..],
-        (_, name) if key.modifiers.shift => name.to_uppercase(),
-        (_, name) => name.to_owned(),
+    if let Some(typed) = typed.filter(|_| !control && !alt && !platform) {
+        return typed.to_owned();
+    }
+    let is_letter = key.key.chars().count() == 1;
+    let name = match key.key.as_str() {
+        "pageup" => "PageUp".to_owned(),
+        "pagedown" => "PageDown".to_owned(),
+        name if is_letter && !shift => name.to_owned(),
+        name if is_letter => name.to_uppercase(),
+        name => {
+            let mut letters = name.chars();
+            letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect()
+        }
     };
     let modifiers = [
-        (key.modifiers.control, "Ctrl-"),
-        (key.modifiers.alt, "Alt-"),
-        (key.modifiers.shift && name.len() > 1, "Shift-"),
+        (control, "Ctrl-"),
+        (alt, "Alt-"),
+        (platform, if cfg!(target_os = "macos") { "Cmd-" } else { "Super-" }),
+        (shift && !is_letter, "Shift-"),
     ];
     modifiers.into_iter().filter(|(is_held, _)| *is_held).map(|(_, name)| name).collect::<String>() + &name
 }
@@ -601,9 +609,6 @@ mod tests {
     fn order(command: Command, count: Option<usize>, copies: bool) -> Reading {
         Reading::Complete(Order { command, count, copies, letter: None })
     }
-
-    #[test]
-    fn a_command_answers_to_its_old_name() {}
 
     #[test]
     fn sequences_wait_until_they_are_complete() {
@@ -706,6 +711,17 @@ mod tests {
         assert_eq!(name("alt-c", Some("c")), "Alt-c");
         assert_eq!(name("shift-left", None), "Shift-Left");
         assert_eq!(name("pageup", None), "PageUp");
+        assert_eq!(name("ctrl-ö", None), "Ctrl-ö");
+        assert_eq!(name("alt-shift-ö", Some("Œ")), "Alt-Ö");
+    }
+
+    #[test]
+    fn a_shortcut_of_the_system_is_no_letter() {
+        let (typed, command) = (Some("f".to_owned()), Keystroke::parse("cmd-f").expect("a key"));
+        for key_char in [typed, None] {
+            let name = name_of(&Keystroke { key_char, ..command.clone() });
+            assert_eq!(name, if cfg!(target_os = "macos") { "Cmd-f" } else { "Super-f" });
+        }
     }
 
     #[test]
