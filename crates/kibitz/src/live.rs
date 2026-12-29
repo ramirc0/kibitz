@@ -82,6 +82,14 @@ fn website_token() -> Option<PlaybackAuth> {
     Some(PlaybackAuth { client_id: access::WEB_CLIENT_ID.to_owned(), token })
 }
 
+/// Whether the viewer sees other copies of a stream during ads. Recordings always have those.
+static BLOCKS_ADS: AtomicBool = AtomicBool::new(true);
+
+/// Shows other copies of all streams during ads from now on, or the ads.
+pub fn block_ads(blocks: bool) {
+    BLOCKS_ADS.store(blocks, Ordering::Relaxed);
+}
+
 /// Asks Twitch over connections of its own.
 fn client() -> Result<Client> {
     Ok(Client::builder().user_agent(access::USER_AGENT).timeout(SILENCE).build()?)
@@ -143,17 +151,24 @@ impl Session {
         Ok(chosen(&variants, Quality::UpTo(lines(variant)), lines).url.clone())
     }
 
+    /// Finds other copies of `variant` during ads.
+    fn blocker(&self, variant: &Variant) -> AdBlocker {
+        let mut blocker = AdBlocker::new(true, &self.channel, self.parameters.clone(), self.device.clone(), Vec::new());
+        blocker.set_target_variant(variant);
+        blocker
+    }
+
     /// Puts the segments of one quality on `shelf` until the stream ends or `ended` is set.
     ///
     /// It begins with the segment that holds `from`, or else with the last ones that the playlist has.
     pub fn follow(&self, quality: Quality, shelf: &Shelf, from: Option<Moment>, ended: &AtomicBool) -> Result<()> {
         let variant = self.variant(quality);
-        let mut blocker = AdBlocker::new(true, &self.channel, self.parameters.clone(), self.device.clone(), Vec::new());
-        blocker.set_target_variant(variant);
         let result = Feed {
             session: self,
             client: self.client.clone(),
-            blocker,
+            blocker: self.blocker(variant),
+            blocks_ads: &BLOCKS_ADS,
+            plays_ads: false,
             variant,
             shelf,
             next: from,
@@ -231,6 +246,9 @@ struct Feed<'a> {
     session: &'a Session,
     client: Client,
     blocker: AdBlocker,
+    blocks_ads: &'a AtomicBool,
+    /// Whether the newest playlist has the ads of Twitch.
+    plays_ads: bool,
     variant: &'a Variant,
     shelf: &'a Shelf,
     /// Where the next segment starts. Segments that end before it are left out.
@@ -323,6 +341,11 @@ impl Feed<'_> {
             if self.archive.is_used {
                 self.archive.taken = Some(segment.url.clone());
             }
+            // Twitch fills an interruption with the segments from before it, under new dates.
+            if segment.is_live_content() && self.shelf.has(&bytes) {
+                self.next = self.next.max(Some(start + segment.duration + self.shift));
+                continue;
+            }
             match Segment::read(bytes, start, segment.duration) {
                 Ok(arrived) => self.take(arrived),
                 // Twitch sends segments without a picture when a stream breaks off.
@@ -345,11 +368,21 @@ impl Feed<'_> {
     /// The playlist as it is now, without ads.
     fn playlist(&mut self) -> Result<MediaPlaylist> {
         let text = String::from_utf8(self.fetch(&self.variant.url)?)?;
+        if !self.wants_best && !self.blocks_ads.load(Ordering::Relaxed) {
+            if !std::mem::replace(&mut self.plays_ads, true) {
+                self.blocker = self.session.blocker(self.variant);
+                self.shelf.forget_long_segments();
+            }
+            self.archive.is_used = false;
+            return Ok(hls::parse_media(&text, &self.variant.url));
+        }
+        self.plays_ads = false;
         let before = self.blocker.status.clone();
         let text = self.blocker.process(&self.client, text);
         self.note_ads(&before);
         self.archive.is_used = false;
         let mut playlist = hls::parse_media(&text, &self.variant.url);
+        playlist.segments.retain(|segment| !segment.fmp4 || segment.is_live_content());
         let is_behind = self.wants_best
             && (self.ad_trouble().is_some() || has_gap(&playlist, self.next.map(|next| next + -self.shift)));
         let is_wanted = self.blocker.status.using_archive || is_behind;
@@ -396,10 +429,7 @@ impl Feed<'_> {
         };
         if let Some(new) = new {
             self.next = Some(new.end());
-            // Twitch fills an interruption with the segments from before it, under new dates.
-            if !self.shelf.has(&new.bytes) {
-                self.shelf.put(new);
-            }
+            self.shelf.put(new);
         }
     }
 
@@ -524,7 +554,7 @@ fn new_segments(playlist: &MediaPlaylist, next: Option<Moment>) -> Vec<(Moment, 
     let complete: Vec<_> = playlist
         .segments
         .iter()
-        .filter(|segment| !segment.prefetch && (!segment.fmp4 || segment.is_live_content()))
+        .filter(|segment| !segment.prefetch)
         .filter_map(|segment| {
             let start = segment.program_date_time?;
             Some((Moment((start * 1e6).round() as i64), segment))
@@ -651,6 +681,8 @@ mod tests {
             session: &session,
             client,
             blocker: AdBlocker::new(true, "test", Vec::new(), String::new(), Vec::new()),
+            blocks_ads: &BLOCKS_ADS,
+            plays_ads: false,
             variant,
             shelf: &shelf,
             next: None,
@@ -684,6 +716,29 @@ mod tests {
             }
             assert!(!feed.look().expect("the segments after it"));
             assert_eq!(arrived(shelf), [0, 2, 6, 8]);
+        });
+    }
+
+    #[test]
+    fn an_ad_break_plays_if_the_viewer_wants_it() {
+        static BLOCKS_THEM: AtomicBool = AtomicBool::new(false);
+        let ads = PLAYLIST
+            .replacen("EXTINF:2.000,live", "EXTINF:2.000,Amazon|1", 3)
+            .replace("#EXTM3U\n", "#EXTM3U\n#EXT-X-DATERANGE:ID=\"stitched-ad-1\",CLASS=\"twitch-stitched-ad\"\n");
+        // The same ad can come twice in a row.
+        let address = serve(move |path, connection| match path {
+            "/playlist" => send(connection, "200 OK", ads.as_bytes(), 1),
+            "/1.ts" => send(connection, "200 OK", &video("/0.ts"), 1),
+            _ => send(connection, "200 OK", &video(path), 1),
+        });
+        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+            shelf.put(Segment::empty(Moment(-10_000_000), 10.0));
+            shelf.begin();
+            feed.blocks_ads = &BLOCKS_THEM;
+            assert!(!feed.look().expect("the segments"));
+            assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
+            assert!(feed.ad_trouble().is_none());
+            assert!(shelf.live(4.0) > Some(Moment(5_000_000)), "no long segment is to be expected");
         });
     }
 

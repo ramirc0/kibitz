@@ -34,12 +34,13 @@ const MENU: [(&str, &str); 7] = [
 ];
 
 /// What the name of an option leaves open.
-const NOTES: [(&str, &str); 7] = [
+const NOTES: [(&str, &str); 8] = [
     ("keys.timeout", "How long a started sequence waits for its next key. With 0, it waits forever."),
     ("channels.width", "Dragging the edge of the list changes it too."),
     ("chat.history", "Asks a service that is not part of Twitch."),
     ("video.preload", "Each one loads at 360p, about 0.7 Mbps."),
-    ("video.low-latency", "4 s behind. Most ad breaks then stop the picture."),
+    ("video.block-ads", "Off shows the ads of Twitch without a stop. Recordings have none either way."),
+    ("video.low-latency", "4 s behind. The first long ad break of a stream stops the picture once."),
     ("recording.min-free", "Counts whoever fills the disk."),
     ("window.keep-running", "Called “Keep running when closed” on a Mac."),
 ];

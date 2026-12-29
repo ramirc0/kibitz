@@ -296,9 +296,6 @@ impl Arrived {
     }
 }
 
-/// Seconds for which a long segment counts. More of them may follow in the same ad break.
-const LATELY: f64 = 20.0;
-
 /// What keeps a stream from going on as usual.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -318,6 +315,8 @@ pub struct Shelf {
     arrival: Condvar,
     /// When the newest segment arrived.
     arrived: Mutex<Instant>,
+    /// The length of its longest segment so far in seconds. The next ad break is likely to have some as long.
+    longest: Mutex<f64>,
     /// How many seconds it keeps in memory.
     kept: f64,
     /// What is on disk, in order.
@@ -342,6 +341,7 @@ impl Shelf {
             segments: Mutex::default(),
             arrival: Condvar::new(),
             arrived: Mutex::new(Instant::now()),
+            longest: Mutex::default(),
             kept,
             on_disk: Mutex::default(),
             rewind: Mutex::new(rewind.map(|rewind| (rewind, Problem::default()))),
@@ -432,6 +432,11 @@ impl Shelf {
         self.has_begun.store(true, Ordering::Relaxed);
     }
 
+    /// Expects no more segments as long as those that came.
+    pub fn forget_long_segments(&self) {
+        *self.longest.lock().unwrap_or_else(PoisonError::into_inner) = 0.0;
+    }
+
     /// Whether a segment in memory has exactly these bytes.
     pub fn has(&self, bytes: &[u8]) -> bool {
         self.segments().iter().any(|segment| segment.bytes == bytes)
@@ -447,6 +452,9 @@ impl Shelf {
             segments.pop_front();
         }
         *self.arrived.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        let mut longest = self.longest.lock().unwrap_or_else(PoisonError::into_inner);
+        *longest = longest.max(segment.duration);
+        drop(longest);
         drop(segments);
         self.arrival.notify_all();
 
@@ -461,14 +469,13 @@ impl Shelf {
 
     /// A clock that stays `delay` seconds behind the stream, once the first segments are here.
     ///
-    /// While segments are too long for that, it stays as far behind as they need.
+    /// Once a segment was too long for that, it stays as far behind as such a segment needs.
     /// The delay counts from the arrival of the newest segment, so it is the same whenever this is called.
     pub fn clock(&self, delay: f64) -> Option<Clock> {
         let segments = self.segments();
         let arrived = *self.arrived.lock().unwrap_or_else(PoisonError::into_inner);
         let newest = segments.back().filter(|_| self.has_begun.load(Ordering::Relaxed))?;
-        let lately = segments.iter().filter(|segment| newest.end() - segment.end() < LATELY);
-        let longest = lately.map(|segment| segment.duration).fold(0.0, f64::max);
+        let longest = *self.longest.lock().unwrap_or_else(PoisonError::into_inner);
         Some(Clock::new(arrived, newest.end() + -delay.max(longest + RESERVE)))
     }
 
@@ -609,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn live_is_further_behind_while_segments_are_long() {
+    fn live_stays_further_behind_once_segments_were_long() {
         let shelf = Shelf::new(60.0, None, String::new());
         shelf.begin();
         let mut end = 0.0;
@@ -622,7 +629,7 @@ mod tests {
         };
         assert_eq!(behind_after(&[2.0; 3]), 4.0);
         assert_eq!(behind_after(&[10.0]), 12.0);
-        assert_eq!(behind_after(&[2.0; 5]), 12.0);
-        assert_eq!(behind_after(&[2.0; 5]), 4.0);
+        // The next ad break would only stop the picture again.
+        assert_eq!(behind_after(&[2.0; 40]), 12.0);
     }
 }

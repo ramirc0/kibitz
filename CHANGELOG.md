@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Chat with emotes and badges of Twitch, 7TV, BetterTTV and FrankerFaceZ. Badges of Chatterino show too.
 - Signing in to Twitch with a code, to write messages and see which followed channels are live.
 - Filters that highlight or hide messages, notes about chatters, and a page with all mentions.
+- Ad breaks without ads, which can be switched off.
 - Rewinding a live stream, clips, a second picture and low latency.
 - Recording with chat, also without a window. It stops or deletes the oldest recordings before the disk is full.
 - A page with all recordings, search in their chat, and export to MP4.

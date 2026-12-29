@@ -49,6 +49,7 @@ use crate::filter::Verdict;
 use crate::info::Info;
 use crate::instance::Call;
 use crate::layout::{Layout, Shape};
+use crate::live::block_ads;
 use crate::measure::Measurements;
 use crate::media::MediaKeys;
 use crate::memory::Memory;
@@ -59,8 +60,8 @@ use crate::room::{Click, Images, Kind, Room, drop_decoded, kept_messages};
 use crate::scheme::Scheme;
 use crate::script::warm_up;
 use crate::settings::{
-    self, ALWAYS, AUTOSTART, DELAY, FLOOR, KEEP_RUNNING, LAYOUT, LIMIT, LOW_LATENCY, NIGHT_THEME, NONE, PALETTE,
-    QUALITY, REMEMBER_TABS, REWIND, SHARED_LIMIT, SHARPEN_AFTER, Setting, THEME, VOLUME, WARM, WHEN_FULL,
+    self, ALWAYS, AUTOSTART, BLOCK_ADS, DELAY, FLOOR, KEEP_RUNNING, LAYOUT, LIMIT, LOW_LATENCY, NIGHT_THEME, NONE,
+    PALETTE, QUALITY, REMEMBER_TABS, REWIND, SHARED_LIMIT, SHARPEN_AFTER, Setting, THEME, VOLUME, WARM, WHEN_FULL,
 };
 use crate::setup::Setup;
 use crate::sound::Sound;
@@ -737,6 +738,7 @@ impl App {
         self.follow_sound_settings();
         self.follow_media_keys(window, cx);
         self.choose_warm();
+        block_ads(self.setup.settings.is_on(&BLOCK_ADS));
         let delay = self.delay();
         self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.stay_behind(delay));
         let (floor, seconds) = rewind_limits(&self.setup.settings);
