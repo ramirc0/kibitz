@@ -53,6 +53,8 @@ pub struct Options {
     wanted: String,
     scroll: gpui::ScrollHandle,
     new_keys: Option<NewKeys>,
+    /// The row that another `d` deletes.
+    deleting: Option<usize>,
     /// What the next filter does, and the place of what it is about.
     new_filter: (usize, usize),
 }
@@ -214,6 +216,15 @@ impl Options {
         self.scroll.scroll_to_item(self.row);
     }
 
+    /// Whether this key deletes what is picked. A single `d` only asks for another one.
+    fn deletes(&mut self, key: &str) -> bool {
+        let is_second = self.deleting.take() == Some(self.row);
+        if key == "d" && !is_second {
+            self.deleting = Some(self.row);
+        }
+        key == "Delete" || key == "d" && is_second
+    }
+
     /// Goes to another page if this key does that. The pages are one below another.
     fn turn(&mut self, key: &str, filters: usize) -> bool {
         match key {
@@ -228,6 +239,7 @@ impl Options {
         self.page = page % PAGES.len();
         self.wanted.clear();
         self.new_keys = None;
+        self.deleting = None;
         self.go_to_first(filters);
     }
 
@@ -257,6 +269,7 @@ impl App {
         let Some(Page::Options(options)) = &mut self.page else { return };
         let rows = options.rows(filters);
         let row = rows.get(options.row).copied();
+        let deletes = options.deletes(key);
         match key {
             "j" | "Down" => options.step(true, &rows),
             "k" | "Up" => options.step(false, &rows),
@@ -284,7 +297,12 @@ impl App {
                 _ => {}
             },
             "o" if let Some(Row::Key(command)) = row => self.take_new_keys(command, true),
-            "d" | "x" | "Delete" => {
+            "d" if !deletes => {
+                if let Some(Row::Key(_) | Row::Filter(_)) = row {
+                    self.say("Press d again", cx);
+                }
+            }
+            "d" | "Delete" => {
                 if let Some(Row::Key(command)) = row {
                     self.give_keys(command, &[], window, cx);
                 }
@@ -434,6 +452,7 @@ impl App {
                 cx.stop_propagation();
                 match typed {
                     "Enter" | "Escape" => app.press_new_key(typed, window, cx),
+                    "d d" => app.press_on_options("Delete", window, cx),
                     _ => app.press_on_options(typed, window, cx),
                 }
                 cx.notify();
@@ -467,7 +486,7 @@ impl App {
             return row;
         }
         let reset = is_changed.then(|| push(Icon::Restore, "r", "Reset", cx));
-        let remove = has_keys.then(|| push(Icon::Delete, "d", "Remove", cx));
+        let remove = has_keys.then(|| push(Icon::Delete, "d d", "Remove", cx));
         row.children(reset).children(remove).child(push(Icon::Add, "o", "Add", cx))
     }
 
@@ -947,6 +966,16 @@ mod tests {
         assert!(options.turn("K", 0) && options.turn("K", 0));
         assert_eq!(options.page, PAGES.len() - 1);
         assert!(!options.turn("L", 0) && !options.turn("H", 0));
+    }
+
+    #[test]
+    fn one_slip_deletes_nothing() {
+        let mut options = Options::default();
+        assert!(!options.deletes("d") && options.deletes("d"));
+        assert!(!options.deletes("d") && !options.deletes("j") && !options.deletes("d"));
+        options.row += 1;
+        assert!(!options.deletes("d"), "another row");
+        assert!(!options.deletes("x") && options.deletes("Delete"));
     }
 
     #[test]
