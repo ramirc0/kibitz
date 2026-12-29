@@ -42,7 +42,8 @@ pub const CLIP: &str = " clip";
 
 /// Everything that is recorded.
 pub struct Desk {
-    library: Option<Arc<Library>>,
+    /// All libraries that were in use, by their folders. After another folder is chosen, the last one can still have work.
+    libraries: BTreeMap<PathBuf, Arc<Library>>,
     running: BTreeMap<String, Running>,
     /// Recordings that have ended, while their last bytes are written.
     ending: Vec<Recorder>,
@@ -105,7 +106,7 @@ impl Desk {
     pub fn new() -> Self {
         let now = Instant::now();
         Self {
-            library: None,
+            libraries: BTreeMap::new(),
             running: BTreeMap::new(),
             ending: Vec::new(),
             saving: 0,
@@ -221,20 +222,20 @@ impl Desk {
 impl App {
     /// The library in the folder that the settings name. The folder is made if it lies in the home folder.
     pub(super) fn library(&mut self) -> Result<Arc<Library>> {
-        if let Some(library) = &self.desk.library {
-            return Ok(library.clone());
-        }
         let folder = expanded(&self.setup.settings.text(&RECORDINGS));
         // Elsewhere, a folder that is missing can mean a disk that is not there.
         if !folder.exists() && std::env::home_dir().is_some_and(|home| folder.starts_with(home)) {
             std::fs::create_dir_all(&folder).with_context(|| folder.display().to_string())?;
+        }
+        if let Some(library) = self.desk.libraries.get(&folder) {
+            return Ok(library.clone());
         }
         let library = Library::open(&folder, rules(&self.setup.settings));
         let library = library.with_context(|| format!("no folder {}", folder.display()))?;
         if let Err(error) = mp4::delete_unfinished(&library) {
             log::warn!("an unfinished MP4 stays: {error}");
         }
-        self.desk.library = Some(library.clone());
+        self.desk.libraries.insert(folder, library.clone());
         Ok(library)
     }
 
@@ -243,13 +244,8 @@ impl App {
         if let Err(error) = start_with_computer(self.setup.settings.is_on(&AUTOSTART)) {
             self.say(format!("Starting with the computer: {error}"), cx);
         }
-        if let Some(library) = &self.desk.library {
-            library.follow(rules(&self.setup.settings));
-        }
-        // Recordings that run stay where they are.
-        if self.desk.running.is_empty() {
-            self.desk.library = None;
-        }
+        let rules = rules(&self.setup.settings);
+        self.desk.libraries.values().for_each(|library| library.follow(rules));
         self.desk.has_warned = false;
         self.desk.looked_at_room -= ROOM_INTERVAL;
         self.look_at_channels();
@@ -559,4 +555,48 @@ fn write_clip(library: &Arc<Library>, name: &str, segments: Vec<Arrived>, about:
     // Somebody wanted exactly this, so it does not make room for others.
     library.keep(clip.folder())?;
     Ok(clip.folder().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::app::trial::Trial;
+    use crate::settings::{KEY_MENU, Setting, Value};
+
+    fn library_after(setting: &Setting, value: Value, trial: &mut Trial) -> Arc<Library> {
+        trial.app(|app, window, cx| {
+            app.choose(setting, Some(value), window, cx);
+            app.library().expect("a library")
+        })
+    }
+
+    /// It knows what plays, and which MP4 files are not whole yet.
+    #[gpui::test]
+    fn a_library_outlasts_a_change_of_the_settings(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &[], cx);
+        let library = trial.app(|app, _, _| app.library().expect("a library"));
+        let after = library_after(&KEY_MENU, Value::Switch(false), &mut trial);
+        assert!(Arc::ptr_eq(&library, &after));
+    }
+
+    #[gpui::test]
+    fn another_folder_counts_at_once(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        let folders = ["recordings", "elsewhere"].map(|name| {
+            let folder = trial.folder.join(name);
+            std::fs::create_dir_all(&folder).expect("a folder");
+            Value::Text(folder.display().to_string().into())
+        });
+        let library = trial.app(|app, _, cx| {
+            app.record("ferry", cx).expect("a recording");
+            app.library().expect("a library")
+        });
+        let elsewhere = library_after(&RECORDINGS, folders[1].clone(), &mut trial);
+        assert!(!Arc::ptr_eq(&library, &elsewhere));
+        // The recording there still runs.
+        let again = library_after(&RECORDINGS, folders[0].clone(), &mut trial);
+        assert!(Arc::ptr_eq(&library, &again));
+    }
 }
