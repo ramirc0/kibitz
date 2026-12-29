@@ -51,9 +51,10 @@ mod windowless;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::thread;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use clap::Parser;
 use futures::StreamExt;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -164,10 +165,18 @@ fn start(arguments: Arguments) -> Result<()> {
         None
     } else {
         let file = state_folder().join("socket");
-        if let Some(answer) = instance::ask(&file, &arguments.request())? {
-            return answer.map(drop).map_err(anyhow::Error::msg);
+        let mut tries = 0..200;
+        loop {
+            if let Some(answer) = instance::ask(&file, &arguments.request())? {
+                return answer.map(drop).map_err(anyhow::Error::msg);
+            }
+            if let Some(socket) = Socket::open(&file, sender.clone())? {
+                break Some(socket);
+            }
+            // Another app starts in this very moment.
+            tries.next().context("Another app runs, and does not answer")?;
+            thread::sleep(Duration::from_millis(50));
         }
-        Some(Socket::open(&file, sender.clone())?)
     };
     let setup = Setup::open(&config_folder(), script::fallback_fonts())?;
     if !arguments.is_measurement() {

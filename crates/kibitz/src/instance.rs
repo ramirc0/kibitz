@@ -1,11 +1,12 @@
 //! One app at a time. Another start, or a command from a shell, asks the one that runs, which may have no window.
 
+use std::fs::{self, File, TryLockError};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::{fs, io, thread};
+use std::{io, thread};
 
 use futures::channel::mpsc::UnboundedSender;
 use futures::channel::oneshot;
@@ -58,23 +59,32 @@ impl Call {
 }
 
 /// Where the app listens. The file goes away when this is dropped.
-pub struct Socket(PathBuf);
+pub struct Socket {
+    file: PathBuf,
+    /// Only one app can hold this, even if several start at once. The system lets go of it after a crash.
+    _lock: File,
+}
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = fs::remove_file(&self.file);
     }
 }
 
 impl Socket {
-    /// Listens at `file`, where nobody else does.
+    /// Listens at `file`, unless another app does or is about to.
     ///
     /// # Errors
     ///
     /// Fails if the socket cannot be made.
-    pub fn open(file: &Path, calls: UnboundedSender<Call>) -> io::Result<Self> {
+    pub fn open(file: &Path, calls: UnboundedSender<Call>) -> io::Result<Option<Self>> {
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
+        }
+        let lock = File::create(file.with_extension("lock"))?;
+        // Some network drives know no locks.
+        if let Err(TryLockError::WouldBlock) = lock.try_lock() {
+            return Ok(None);
         }
         // An app that crashed has left it.
         let _ = fs::remove_file(file);
@@ -91,7 +101,7 @@ impl Socket {
                 });
             }
         });
-        Ok(Self(file.to_owned()))
+        Ok(Some(Self { file: file.to_owned(), _lock: lock }))
     }
 }
 
@@ -133,6 +143,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_one_of_several_starts_listens() {
+        let folder = std::env::temp_dir().join(format!("starts-{}", std::process::id()));
+        let file = folder.join("socket");
+        let starts = || {
+            let start = || Socket::open(&file, unbounded().0).expect("a folder");
+            thread::scope(|scope| {
+                let starts: Vec<_> = (0..8).map(|_| scope.spawn(start)).collect();
+                starts.into_iter().filter_map(|start| start.join().expect("no panic")).collect::<Vec<_>>()
+            })
+        };
+        for _ in 0..20 {
+            let sockets = starts();
+            assert_eq!(sockets.len(), 1);
+            assert!(UnixStream::connect(&file).is_ok());
+        }
+        fs::remove_dir_all(folder).expect("cleaned up");
+    }
+
+    #[test]
     fn the_running_app_answers_and_leaves_no_socket() {
         let file = std::env::temp_dir().join(format!("instance-{}/socket", std::process::id()));
         assert!(matches!(ask(&file, &Request::Status), Ok(None)));
@@ -142,7 +171,7 @@ mod tests {
         assert!(matches!(ask(&file, &Request::Status), Ok(None)));
 
         let (sender, mut calls) = unbounded();
-        let socket = Socket::open(&file, sender).expect("a socket");
+        let socket = Socket::open(&file, sender).expect("a folder").expect("a socket");
         assert_eq!(fs::metadata(&file).expect("a socket").permissions().mode() & 0o777, 0o600);
         thread::spawn(move || {
             while let Some(call) = block_on(calls.next()) {
