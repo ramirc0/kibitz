@@ -30,7 +30,6 @@ mod picture;
 mod playback;
 mod record;
 mod recording;
-mod renamed;
 mod room;
 mod saved;
 mod scheme;

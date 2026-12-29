@@ -8,7 +8,6 @@ use gpui::{Global, SharedString};
 use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
 
 use crate::file::{File, Mistake, entry, number, text_of};
-use crate::renamed;
 
 /// An option.
 #[derive(PartialEq)]
@@ -258,7 +257,7 @@ impl Setting {
 
     fn read(&self, values: &[&KdlValue]) -> Result<Value, String> {
         let first = values.first().copied();
-        let word = || first.and_then(KdlValue::as_string).map(renamed::word);
+        let word = || first.and_then(KdlValue::as_string);
         match self.kind {
             Kind::Switch(_) => first.and_then(KdlValue::as_bool).map(Value::Switch).ok_or("is #true or #false".into()),
             Kind::Amount(_, unit, [least, most, _]) => first
@@ -311,8 +310,8 @@ impl Settings {
     pub fn read(text: &str) -> Result<Self, Mistake> {
         let file = File::read(text)?;
         let mut chosen = HashMap::new();
-        for node in file.document.nodes().iter().filter(|node| !renamed::is_gone(node.name().value())) {
-            let path = renamed::setting(node.name().value());
+        for node in file.document.nodes() {
+            let path = node.name().value();
             let setting = all().find(|setting| setting.path == path);
             let setting = setting.ok_or_else(|| file.mistake(node, format!("there is no setting {path}")))?;
             let values: Vec<&KdlValue> = node.entries().iter().map(KdlEntry::value).collect();
@@ -394,7 +393,7 @@ pub fn write(file: &Path, setting: &Setting, value: Option<&Value>) -> anyhow::R
 }
 
 fn write_into(document: &mut KdlDocument, setting: &Setting, value: Option<&Value>) {
-    let is_about_it = |node: &KdlNode| renamed::setting(node.name().value()) == setting.path;
+    let is_about_it = |node: &KdlNode| node.name().value() == setting.path;
     let nodes = document.nodes_mut();
     let Some(value) = value else { return nodes.retain(|node| !is_about_it(node)) };
     let mut new = node(setting, value);
@@ -433,19 +432,6 @@ pub fn replace(file: &Path, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_file_with_old_names_still_counts() {
-        let old = "look.name \"paper\"\nkeys.set \"familiar\"\nrecording.when-full \"delete the oldest\"\n";
-        let settings = Settings::read(old).expect("settings");
-        assert_eq!(settings.text(&THEME), "paper");
-        assert_eq!(settings.text(&KEY_SET), "twitch");
-        assert_eq!(settings.text(&WHEN_FULL), "delete oldest");
-        let mut document = File::read(old).expect("a file").document;
-        write_into(&mut document, &THEME, Some(&Value::Text("quiet".into())));
-        assert_eq!(document.to_string().lines().next(), Some("theme.name quiet"));
-        assert_eq!(document.nodes().len(), 3);
-    }
 
     #[test]
     fn every_option_has_a_name_of_its_own_and_can_be_read_back() {
@@ -488,12 +474,6 @@ mod tests {
         for text in ["", "many", "3 min", "150 TB", "5"] {
             assert!(LIMIT.typed_amount(text).is_err(), "{text}");
         }
-    }
-
-    #[test]
-    fn settings_that_are_gone_do_no_harm() {
-        let text = "layout.wide \"rail\"\nlayout.tall \"the same\"\nlayout.small \"tile\"";
-        assert_eq!(Settings::read(text).expect("settings").text(&LAYOUT), "rail");
     }
 
     #[test]

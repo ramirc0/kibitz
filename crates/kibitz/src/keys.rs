@@ -6,7 +6,6 @@ use gpui::{Keystroke, Modifiers, SharedString};
 use kdl::{KdlEntry, KdlNode, KdlValue};
 
 use crate::file::{File, Mistake};
-use crate::renamed;
 
 /// What a sequence of keys does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -300,7 +299,6 @@ pub const GROUPS: [(&str, &[Command]); 4] = [
 impl Command {
     /// The command with this name, such as `record`, `layout rail` or `channel 3`.
     pub fn named(name: &str) -> Option<Self> {
-        let name = renamed::command(name);
         match name.split_once(' ') {
             Some(("layout", layout)) => return Some(Self::Layout(layout.to_owned().into())),
             Some(("channel", number)) => return number.parse().ok().map(Self::Channel),
