@@ -260,7 +260,7 @@ pub fn read_recording(path: &Path, start: Moment) -> Result<Vec<Segment>> {
 }
 
 /// Seconds without video that a viewer notices.
-const NOTICEABLE: f64 = 0.5;
+pub const NOTICEABLE: f64 = 0.5;
 
 /// A segment as it arrived, in memory or on disk.
 pub enum Arrived {
@@ -420,10 +420,11 @@ impl Shelf {
         self.past.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(theme)
     }
 
-    /// Whether the segment that holds `moment` is here.
+    /// Whether the picture of `moment` is here, or one so soon after it that nobody notices.
     pub fn holds(&self, moment: Moment) -> bool {
-        self.segments().iter().any(|segment| segment.start <= moment && moment < segment.end())
-            || self.on_disk(moment).is_some_and(|piece| piece.key <= moment)
+        let is_soon = |start: Moment| start - moment < NOTICEABLE;
+        self.segments().iter().any(|segment| is_soon(segment.start) && moment < segment.end())
+            || self.on_disk(moment).is_some_and(|piece| is_soon(piece.key))
     }
 
     /// The first piece on disk that ends after `moment`.

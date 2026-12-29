@@ -63,6 +63,8 @@ impl Queue {
 
 /// Plays one stream in one quality.
 pub struct Playback {
+    /// The segments that it plays.
+    pub shelf: Arc<Shelf>,
     clock: Arc<Clock>,
     queue: Arc<Queue>,
     current: Option<Picture>,
@@ -70,13 +72,14 @@ pub struct Playback {
 }
 
 impl Playback {
-    /// Starts to decode what is due on `clock`, from the segments on `shelf`.
-    pub fn start(shelf: Arc<Shelf>, clock: Arc<Clock>) -> Self {
-        let queue = Arc::new(Queue::default());
-        let playback =
-            Self { clock: clock.clone(), queue: queue.clone(), current: None, punctuality: Punctuality::default() };
-        thread::spawn(move || decode(&shelf, &clock, &queue));
-        playback
+    /// Starts to decode the segments on `shelf`: what is due on `clock`, or what follows after the picture `stopped`.
+    pub fn start(shelf: Arc<Shelf>, clock: Arc<Clock>, stopped: Option<Moment>) -> Self {
+        let queue = Arc::new(Queue { showing: AtomicBool::new(stopped.is_some()), ..Queue::default() });
+        thread::spawn({
+            let (shelf, clock, queue) = (shelf.clone(), clock.clone(), queue.clone());
+            move || decode(&shelf, &clock, &queue, stopped)
+        });
+        Self { shelf, clock, queue, current: None, punctuality: Punctuality::default() }
     }
 
     /// Whether another picture is due at `now`.
@@ -169,10 +172,10 @@ fn needed_from(packets: &[Packet], moment: Moment) -> &[Packet] {
 }
 
 /// Decodes the segments one after the other until the playback is dropped.
-fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) {
+fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue, stopped: Option<Moment>) {
     let mut decoding = Decoding { clock, queue, decoder: None, newest: Moment(i64::MIN) };
-    let mut next: Option<Moment> = None;
-    let (mut has_waited, mut problem) = (false, Problem::default());
+    let (mut next, mut has_waited) = (stopped, stopped.is_some());
+    let mut problem = Problem::default();
     while !queue.stopped() {
         let is_showing = queue.showing.load(Ordering::Relaxed);
         let Some((segment, follows)) = segment_after(next, shelf, clock, is_showing, &mut has_waited) else { continue };
@@ -262,7 +265,7 @@ mod tests {
     fn first_pictures(count: usize, segments: Vec<Segment>) -> Vec<i64> {
         let shelf = Arc::new(Shelf::new(1_000.0, None, "test".to_owned()));
         segments.into_iter().for_each(|segment| shelf.put(segment));
-        let playback = Playback::start(shelf, Arc::new(clock(0)));
+        let playback = Playback::start(shelf, Arc::new(clock(0)), None);
         let (start, mut moments) = (Instant::now(), Vec::new());
         while moments.len() < count && start.elapsed() < Duration::from_secs(5) {
             moments.extend(playback.queue.pictures().drain(..).map(|picture| (picture.moment.0 + 50_000) / 100_000));
@@ -299,7 +302,7 @@ mod tests {
     fn a_picture_knows_in_which_form_it_was_sent() {
         let shelf = Arc::new(Shelf::new(1_000.0, None, "test".to_owned()));
         video("stage/ferry/three-keyframes.ts", 0).into_iter().for_each(|segment| shelf.put(segment));
-        let mut playback = Playback::start(shelf, Arc::new(clock(0)));
+        let mut playback = Playback::start(shelf, Arc::new(clock(0)), None);
         let picture = iter::repeat_with(|| playback.picture(Instant::now(), 0.02)).take(5_000).find_map(|picture| {
             thread::sleep(Duration::from_millis(1));
             picture

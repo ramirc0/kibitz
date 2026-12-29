@@ -1096,10 +1096,7 @@ impl App {
                 }
             }
         }
-        self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| {
-            screen.skip_gaps();
-            screen.catch_up(now);
-        });
+        self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.keep_going(now));
         let screen = self.tabs.get_mut(watched).and_then(|tab| tab.screen.as_mut());
         if let Some(sound) = &self.sound {
             sound.follow(screen.as_ref().map(|screen| screen.sound()));

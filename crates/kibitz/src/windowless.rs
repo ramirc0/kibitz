@@ -46,6 +46,7 @@ pub fn measure(names: &[String], seconds: f64, changes: u32) -> Result<()> {
     let mut results = Measurements { refresh: REFRESH, ..Measurements::default() };
     watch(seconds, |now| {
         for screen in screens.iter_mut().flatten() {
+            screen.keep_going(now);
             screen.picture(now, REFRESH);
         }
         false

@@ -16,7 +16,7 @@ use crate::log_file::Problem;
 use crate::moment::{Clock, Moment};
 use crate::picture::Picture;
 use crate::playback::{Playback, Punctuality};
-use crate::segment::{Arrived, Segment, Shelf, Trouble};
+use crate::segment::{Arrived, NOTICEABLE, Segment, Shelf, Trouble};
 use crate::source::{Quality, Source};
 
 /// Seconds between the newest segment and the picture. Copies without ads come in pieces of ten seconds.
@@ -39,6 +39,12 @@ const HEAD_START: f64 = 0.75;
 
 /// How long an offline channel is left alone.
 const RETRY: Duration = Duration::from_secs(30);
+
+/// Seconds that a quality still has when the other one gets ready to step in.
+const SPARE: f64 = 0.25;
+
+/// Seconds by which a segment may be later than in the other quality before that one steps in.
+const GRACE: f64 = 1.0;
 
 /// The folder in which open channels keep their past.
 pub struct PastFolder {
@@ -107,8 +113,10 @@ impl Drop for EndOnDrop {
 
 /// A stream that runs right now, with its warm quality in memory.
 pub struct Stream {
+    /// The name of its channel.
+    name: String,
     /// Where its segments come from.
-    pub source: Source,
+    source: Source,
     warm: Arc<Shelf>,
     past: Arc<PastFolder>,
 }
@@ -122,6 +130,28 @@ impl Stream {
     /// The oldest segment in warm quality.
     pub fn warm_segment(&self) -> Option<Arc<Segment>> {
         self.warm.at(Moment(0), Duration::ZERO)
+    }
+
+    /// Loads another quality from what is due on `clock`, until `ended` is set or the stream is over.
+    fn load(&self, quality: Quality, shelf: &Shelf, clock: &Clock, ended: &AtomicBool) {
+        let (mut again, mut problem) = (None, Problem::default());
+        loop {
+            let due = clock.due(Instant::now()) + HEAD_START;
+            let from = shelf.newest().map_or(due, |newest| newest.max(due));
+            let followed = again.as_ref().unwrap_or(&self.source).follow(quality, shelf, Some(from), ended);
+            if let Some(problem) = problem.if_new(&followed) {
+                log::warn!("{}: {problem}", shelf.name);
+            }
+            let retry = Instant::now() + RETRY;
+            while Instant::now() < retry {
+                if ended.load(Ordering::Relaxed) || self.warm.trouble() == Some(Trouble::Over) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(500));
+            }
+            // Twitch gives new addresses then.
+            again = Source::open(&self.name).ok();
+        }
     }
 }
 
@@ -168,7 +198,7 @@ impl Channel {
     /// Opens a recording, whose pieces are in order.
     pub fn saved(name: &str, pieces: Vec<Piece<Moment>>, past: &Arc<PastFolder>) -> Self {
         let warm = Arc::new(Shelf::saved(pieces, name.to_owned()));
-        let stream = Stream { source: Source::Saved, warm, past: past.clone() };
+        let stream = Stream { name: name.to_owned(), source: Source::Saved, warm, past: past.clone() };
         Self {
             name: name.to_owned(),
             stream: Arc::new(Mutex::new(Some(Arc::new(stream)))),
@@ -205,7 +235,7 @@ impl Drop for Channel {
 fn keep_warm(name: &str, past: &Arc<PastFolder>, slot: &Mutex<Option<Arc<Stream>>>, ended: &AtomicBool) -> Result<()> {
     let source = Source::open(name)?;
     let warm = Arc::new(Shelf::new(KEPT, past.rewind(), format!("{name}, warm,")));
-    let stream = Arc::new(Stream { source, warm, past: past.clone() });
+    let stream = Arc::new(Stream { name: name.to_owned(), source, warm, past: past.clone() });
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(stream.clone());
     let result = stream.source.follow(Quality::Warm, &stream.warm, None, ended);
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -222,10 +252,9 @@ pub struct Screen {
     stream: Arc<Stream>,
     clock: Arc<Clock>,
     playback: Playback,
-    /// The playback in full quality, until its first picture is due.
-    sharper: Option<Playback>,
+    /// The playback in another quality, until its first picture is due.
+    next: Option<Playback>,
     full: Option<Full>,
-    is_sharp: bool,
     /// Seconds between the newest segment and the picture.
     delay: f64,
     /// Whether the viewer wants what is live, and did not pause or go back.
@@ -249,17 +278,8 @@ impl Screen {
         };
         let clock = Arc::new(clock);
         clock.shift((stream.warm.oldest()? - clock.due(Instant::now())).max(0.0));
-        let playback = Playback::start(stream.warm.clone(), clock.clone());
-        Some(Self {
-            stream,
-            clock,
-            playback,
-            sharper: None,
-            full: None,
-            is_sharp: is_saved,
-            delay,
-            wants_live: !is_saved,
-        })
+        let playback = Playback::start(stream.warm.clone(), clock.clone(), None);
+        Some(Self { stream, clock, playback, next: None, full: None, delay, wants_live: !is_saved })
     }
 
     /// Notes what a recording that still runs has by now.
@@ -284,8 +304,36 @@ impl Screen {
         Some(end - start)
     }
 
+    /// Keeps the picture going, whatever is missing or late. This belongs to every refresh.
+    pub fn keep_going(&mut self, now: Instant) {
+        self.skip_gaps();
+        self.choose_quality(now);
+        self.catch_up(now);
+    }
+
+    /// Lets the small stream step in where full quality is missing, and full quality where it goes on.
+    fn choose_quality(&mut self, now: Instant) {
+        let Some(full) = self.full.as_ref().map(|full| &full.shelf) else { return };
+        let (warm, playing) = (&self.stream.warm, &self.playback.shelf);
+        let due = self.clock.due(now);
+        let soon = due + SPARE;
+        let best = if full.holds(soon) {
+            full
+        } else if !playing.holds(soon) && warm.holds(soon) && (playing.holds(due) || !playing.holds(due + -GRACE)) {
+            warm
+        } else {
+            return;
+        };
+        if Arc::ptr_eq(best, playing) {
+            self.next = None;
+        } else if self.next.as_ref().is_none_or(|next| !Arc::ptr_eq(best, &next.shelf)) {
+            let stopped = playing.newest().filter(|end| *end < due);
+            self.next = Some(Playback::start(best.clone(), self.clock.clone(), stopped));
+        }
+    }
+
     /// Skips what is missing in a recording, and stops at its end.
-    pub fn skip_gaps(&mut self) {
+    fn skip_gaps(&mut self) {
         let Some(end) = self.stream.warm.saved_until().filter(|_| !self.is_paused()) else { return };
         if self.moment() >= end {
             self.go_to(end + -0.1);
@@ -309,18 +357,18 @@ impl Screen {
     }
 
     /// Goes back to what is live if the picture stopped for a late segment and has run well at `now` for a while.
-    pub fn catch_up(&mut self, now: Instant) {
+    fn catch_up(&mut self, now: Instant) {
         if self.wants_live && !self.is_live() && self.clock.has_run(now) > CALM {
             log::info!("{} catches up", self.stream.warm.name);
             self.go_live();
         }
     }
 
-    /// What counts as live in every quality that it shows.
+    /// What counts as live in every quality that it shows. Full quality that stopped before that does not count.
     fn live(&self) -> Option<Moment> {
         let warm = self.stream.live(self.delay)?;
-        let full = self.full.as_ref().and_then(|full| full.shelf.live(self.delay));
-        Some(full.map_or(warm, |full| full.min(warm)))
+        let full = self.full.as_ref().map(|full| &full.shelf).filter(|shelf| shelf.newest() > Some(warm));
+        Some(full.and_then(|shelf| shelf.live(self.delay)).map_or(warm, |full| full.min(warm)))
     }
 
     /// Whether it shows the newest picture that it can.
@@ -338,31 +386,27 @@ impl Screen {
         if self.full.as_ref().is_some_and(|full| full.quality == quality) || self.is_saved() {
             return;
         }
-        let shelf =
-            Arc::new(Shelf::new(KEPT, self.stream.past.rewind(), self.stream.warm.name.replace("warm", "full")));
+        let name = format!("{}, full,", self.stream.name);
+        let shelf = Arc::new(Shelf::new(KEPT, self.stream.past.rewind(), name));
         let end = EndOnDrop::default();
-        let from = self.clock.due(Instant::now()) + HEAD_START;
-        let (stream, ended) = (self.stream.clone(), end.0.clone());
-        self.sharper = Some(Playback::start(shelf.clone(), self.clock.clone()));
-        self.full = Some(Full { quality, shelf: shelf.clone(), _end: end });
-        thread::spawn(move || {
-            if let Err(error) = stream.source.follow(quality, &shelf, Some(from), &ended) {
-                log::warn!("full quality ended: {error:#}");
-            }
+        thread::spawn({
+            let (stream, shelf, clock) = (self.stream.clone(), shelf.clone(), self.clock.clone());
+            let ended = end.0.clone();
+            move || stream.load(quality, &shelf, &clock, &ended)
         });
+        self.full = Some(Full { quality, shelf, _end: end });
     }
 
     /// Whether another picture is due at `now`.
     pub fn is_due(&self, now: Instant) -> bool {
-        self.playback.is_due(now) || self.sharper.as_ref().is_some_and(|sharper| sharper.is_due(now))
+        self.playback.is_due(now) || self.next.as_ref().is_some_and(|next| next.is_due(now))
     }
 
     /// The picture that is due at `now`. The display refreshes every `refresh` seconds.
     pub fn picture(&mut self, now: Instant, refresh: f64) -> Option<Picture> {
-        // Both qualities run on one clock. What is due in full quality is the picture that would have come next.
-        if let Some(sharper) = self.sharper.take_if(|sharper| sharper.is_due(now)) {
-            self.playback = sharper;
-            self.is_sharp = true;
+        // Every quality runs on one clock. What is due in the next one is the picture that would have come anyway.
+        if let Some(next) = self.next.take_if(|next| next.is_due(now)) {
+            self.playback = next;
         }
         self.playback.picture(now, refresh)
     }
@@ -381,12 +425,9 @@ impl Screen {
         let moment = moment.min(live).max(oldest);
         self.clock.shift(moment - self.clock.due(now));
         self.wants_live = !self.is_saved() && self.is_live();
-        let full = self.full.as_ref().map(|full| &full.shelf);
-        let sharp = full.filter(|shelf| shelf.holds(moment));
-        self.playback = Playback::start(sharp.unwrap_or(&self.stream.warm).clone(), self.clock.clone());
-        self.is_sharp = sharp.is_some() || self.is_saved();
-        // Full quality comes back where its part in memory begins.
-        self.sharper = full.filter(|_| sharp.is_none()).map(|shelf| Playback::start(shelf.clone(), self.clock.clone()));
+        let full = self.full.as_ref().map(|full| &full.shelf).filter(|shelf| shelf.holds(moment));
+        self.playback = Playback::start(full.unwrap_or(&self.stream.warm).clone(), self.clock.clone(), None);
+        self.next = None;
     }
 
     /// Goes to the oldest moment in memory.
@@ -415,10 +456,14 @@ impl Screen {
         (Moment::now() - self.moment()).max(0.0)
     }
 
-    /// What keeps the stream from going on as usual.
+    /// What keeps the stream from going on as usual. The small stream steps in where full quality is missing.
     pub fn trouble(&self) -> Option<Trouble> {
-        let full = self.full.as_ref().and_then(|full| full.shelf.trouble());
-        full.or_else(|| self.stream.warm.trouble())
+        let warm = self.stream.warm.trouble();
+        match self.full.as_ref().and_then(|full| full.shelf.trouble()) {
+            Some(Trouble::NoCopy) if warm.is_none() => Some(Trouble::SmallCopy),
+            Some(Trouble::Lost(_) | Trouble::Over) if warm.is_none() => None,
+            full => full.or(warm),
+        }
     }
 
     /// The moment that shows.
@@ -433,13 +478,17 @@ impl Screen {
 
     /// What arrived between two moments, in the best quality that is there for all of it.
     pub fn stretch(&self, from: Moment, to: Moment) -> Vec<Arrived> {
-        let full = self.full.as_ref().map(|full| &full.shelf).filter(|shelf| shelf.holds(from));
-        full.unwrap_or(&self.stream.warm).stretch(from, to)
+        let warm = self.stream.warm.stretch(from, to);
+        let Some(full) = self.full.as_ref().map(|full| full.shelf.stretch(from, to)) else { return warm };
+        let seconds = |stretch: &[Arrived]| -> f64 {
+            stretch.iter().map(|piece| (piece.start() + piece.duration()).min(to) - piece.start().max(from)).sum()
+        };
+        if seconds(&full) + NOTICEABLE < seconds(&warm) { warm } else { full }
     }
 
     /// Whether the picture has the best quality.
     pub fn is_sharp(&self) -> bool {
-        self.is_sharp
+        self.is_saved() || !Arc::ptr_eq(&self.playback.shelf, &self.stream.warm)
     }
 
     /// How punctual the pictures were so far.
@@ -450,8 +499,113 @@ impl Screen {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+
     use super::*;
-    use crate::segment::Track;
+    use crate::segment::{Track, read_recording};
+
+    /// A stream that has these seconds of video in the background, and a screen that shows `moment` in full quality.
+    struct Trial {
+        cache: PathBuf,
+        warm: Arc<Shelf>,
+        full: Arc<Shelf>,
+        screen: Screen,
+    }
+
+    impl Trial {
+        fn start(warm: Range<i64>, full: Range<i64>, moment: f64) -> Self {
+            static COUNT: AtomicU32 = AtomicU32::new(0);
+            let number = COUNT.fetch_add(1, Ordering::Relaxed);
+            let cache = std::env::temp_dir().join(format!("screen-{}-{number}", std::process::id()));
+            let past = Arc::new(PastFolder::open(&cache, 0, 60.0).expect("a folder"));
+            let shelf = |seconds: Range<i64>| {
+                let shelf = Arc::new(Shelf::new(KEPT, None, "test".to_owned()));
+                video(seconds).for_each(|segment| shelf.put(segment));
+                shelf.begin();
+                shelf
+            };
+            let (warm, full) = (shelf(warm), shelf(full));
+            let stream = Arc::new(Stream { name: String::new(), source: Source::Saved, warm: warm.clone(), past });
+            let mut screen = Screen::open(stream, SHORT_DELAY).expect("a screen");
+            screen.full = Some(Full { quality: Quality::BEST, shelf: full.clone(), _end: EndOnDrop::default() });
+            screen.clock.shift(Moment(0) + moment - screen.moment());
+            screen.playback = Playback::start(full.clone(), screen.clock.clone(), None);
+            Self { cache, warm, full, screen }
+        }
+
+        /// Shows what is due for this long. Returns the longest time between two new pictures in seconds.
+        fn watch(&mut self, time: Duration) -> f64 {
+            let (start, mut last, mut longest) = (Instant::now(), Instant::now(), 0.0_f64);
+            let mut shown = self.screen.picture(start, 0.02).map(|picture| picture.moment);
+            while start.elapsed() < time {
+                thread::sleep(Duration::from_millis(5));
+                let now = Instant::now();
+                self.screen.keep_going(now);
+                let moment = self.screen.picture(now, 0.02).map(|picture| picture.moment);
+                if moment != shown {
+                    (shown, last) = (moment, now);
+                }
+                longest = longest.max((now - last).as_secs_f64());
+            }
+            longest
+        }
+    }
+
+    impl Drop for Trial {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.cache);
+        }
+    }
+
+    /// Segments of two seconds with five pictures per second. The seconds are even.
+    fn video(seconds: Range<i64>) -> impl Iterator<Item = Segment> {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/stage/ferry/three-keyframes.ts");
+        let segment = read_recording(&file, Moment(0)).expect("a file with video").remove(0);
+        seconds.step_by(2).map(move |second| segment.moved(second as f64))
+    }
+
+    #[test]
+    fn the_small_stream_steps_in_where_full_quality_is_missing() {
+        let mut trial = Trial::start(0..20, 0..6, 5.0);
+        assert!(trial.screen.is_sharp());
+        let longest = trial.watch(Duration::from_millis(1_800));
+        assert!(longest < 0.6, "the picture stood still for {longest:.2} s");
+        assert!(!trial.screen.is_sharp());
+        video(6..20).for_each(|segment| trial.full.put(segment));
+        let longest = trial.watch(Duration::from_millis(600));
+        assert!(longest < 0.6, "the picture stood still for {longest:.2} s");
+        assert!(trial.screen.is_sharp());
+    }
+
+    #[test]
+    fn a_stream_that_comes_late_in_every_quality_stays_in_full_quality() {
+        let mut trial = Trial::start(0..6, 0..6, 5.0);
+        trial.watch(Duration::from_millis(1_200));
+        video(6..8).for_each(|segment| trial.warm.put(segment));
+        trial.watch(Duration::from_millis(300));
+        assert!(trial.screen.is_sharp());
+        video(6..8).for_each(|segment| trial.full.put(segment));
+        trial.watch(Duration::from_millis(100));
+        assert!(trial.screen.is_sharp() && trial.screen.clock.stands_still(Instant::now()));
+        assert!((trial.screen.moment() - Moment(6_000_000)).abs() < 0.01, "nothing is left out");
+    }
+
+    #[test]
+    fn a_clip_has_the_quality_that_is_there_for_all_of_it() {
+        let trial = Trial::start(0..20, 0..12, 11.0);
+        let clip = |from: i64, to: i64| {
+            let pieces = trial.screen.stretch(Moment(from * 1_000_000), Moment(to * 1_000_000));
+            let is_full = |piece: &Arrived| match piece {
+                Arrived::Here(segment) => {
+                    trial.full.at(segment.start, Duration::ZERO).is_some_and(|other| Arc::ptr_eq(segment, &other))
+                }
+                Arrived::OnDisk(_) => false,
+            };
+            (pieces.len(), pieces.iter().all(is_full))
+        };
+        assert_eq!(clip(4, 12), (4, true));
+        assert_eq!(clip(4, 16), (6, false));
+    }
 
     #[test]
     fn a_channel_loads_only_while_it_is_warm() {
@@ -494,7 +648,7 @@ mod tests {
             warm.put(Segment { start, duration: 2.0, video, audio: None, bytes: Vec::new(), origin: Moment(0) });
         }
         warm.begin();
-        let stream = Arc::new(Stream { source: Source::Saved, warm, past });
+        let stream = Arc::new(Stream { name: String::new(), source: Source::Saved, warm, past });
         let mut screen = Screen::open(stream, SHORT_DELAY).expect("a screen");
         let now = Instant::now();
 
