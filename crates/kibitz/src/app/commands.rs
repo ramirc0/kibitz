@@ -37,17 +37,22 @@ impl App {
         self.previous = Some(left);
         self.tabs[self.current].room.update(cx, |room, _| room.leave());
         self.tabs[self.current].visited = Instant::now();
+        self.make_current(index, is_pinned, window, cx);
+        cx.notify();
+    }
+
+    /// Lets the viewer go on in the channel at `index`. A pinned picture stays.
+    fn make_current(&mut self, index: usize, is_pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.focused = ChatPane::Current;
         self.current = index;
-        self.tabs[index].visited = Instant::now();
+        let tab = &mut self.tabs[index];
+        (tab.visited, tab.mentions) = (Instant::now(), 0);
+        let draft = tab.draft.clone();
         self.choose_warm();
-        self.tabs[index].mentions = 0;
         self.arrive(is_pinned);
         if self.mode == Mode::Writing {
-            let draft = self.tabs[index].draft.clone();
             self.input().clone().update(cx, |input, cx| input.set_value(draft, window, cx));
         }
-        cx.notify();
     }
 
     /// Notes that the viewer sees something else from now on.
@@ -618,13 +623,11 @@ impl App {
         let place = self.current;
         let note = format!("{} is closed", self.tabs[place].name);
         self.forget_tab(place);
-        self.current = place.min(self.tabs.len().saturating_sub(1));
-        self.choose_warm();
         if self.tabs.is_empty() {
-            self.last = None;
+            (self.current, self.last) = (0, None);
             self.ask_for_channel(window, cx);
         } else {
-            self.arrive(self.pinned.is_some());
+            self.make_current(place.min(self.tabs.len() - 1), self.pinned.is_some(), window, cx);
         }
         self.say(note, cx);
     }
@@ -829,6 +832,20 @@ mod tests {
         trial.press(&["Down"; 20].join(" "));
         trial.press("Up");
         assert_eq!(trial.app(|app, _, _| app.picked), count - 2);
+    }
+
+    #[gpui::test]
+    fn a_channel_that_comes_after_a_closed_one_counts_as_visited(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry", "offline"], cx);
+        let left = trial.app(|app, window, cx| {
+            app.tabs[1].mentions = 2;
+            app.tabs[1].draft = "for the other".into();
+            app.enter(Mode::Writing, window, cx);
+            app.input().clone().update(cx, |input, cx| input.set_value("for the first", window, cx));
+            app.do_now(Command::CloseChannel, window, cx);
+            (app.tabs[0].mentions, app.input().read(cx).value())
+        });
+        assert_eq!(left, (0, "for the other".into()));
     }
 
     #[test]
