@@ -145,14 +145,19 @@ impl Channel {
             let (name, past, stream) = (name.to_owned(), past.clone(), Arc::clone(&stream));
             let (is_cold, is_closed) = (is_cold.clone(), is_closed.clone());
             move || {
+                let mut problem = String::new();
                 while !is_closed.load(Ordering::Relaxed) {
                     if is_cold.load(Ordering::Relaxed) {
                         thread::park();
                         continue;
                     }
-                    if let Err(error) = keep_warm(&name, &past, &stream, &is_cold) {
-                        log::warn!("{name}: {error:#}");
+                    let ended = keep_warm(&name, &past, &stream, &is_cold);
+                    let now = ended.map_or_else(|error| format!("{error:#}"), |()| String::new());
+                    // While a channel is offline, every try fails in the same way.
+                    if now != problem && !now.is_empty() {
+                        log::warn!("{name}: {now}");
                     }
+                    problem = now;
                     if !is_cold.load(Ordering::Relaxed) {
                         thread::park_timeout(RETRY);
                     }
