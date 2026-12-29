@@ -9,7 +9,7 @@ use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{FontFallbacks, SharedString};
 use notify::{RecursiveMode, Watcher};
 
-use crate::file::Mistake;
+use crate::file::{Mistake, text_of};
 use crate::filter::{self, Filters, USUAL};
 use crate::keys::{Command, Keys};
 use crate::layout::Layout;
@@ -148,10 +148,7 @@ impl Setup {
     /// Lets exactly these keys lead to a command, and writes that down.
     pub fn give_keys(&mut self, command: &Command, wanted: &[String]) -> Result<()> {
         let file = self.folder.join(KEYS);
-        let text = match fs::read_to_string(&file) {
-            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
-            text => text.context(KEYS)?,
-        };
+        let text = text_of(&file, "").context(KEYS)?;
         let text = self.usual_keys.give(&text, command, wanted).map_err(|mistake| anyhow!(mistake.problem))?;
         self.own_keys = Keys::read(&text)?;
         self.follow_settings();
@@ -185,7 +182,7 @@ impl Setup {
     /// Adds a rule for messages and writes it down.
     pub fn add_filter(&mut self, line: &str) -> Result<()> {
         Filters::read(line).map_err(|mistake| anyhow!(mistake.problem))?;
-        let mut text = self.filters_text();
+        let mut text = self.filters_text()?;
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
@@ -194,12 +191,12 @@ impl Setup {
 
     /// Removes the rule at `place` and writes it down.
     pub fn remove_filter(&mut self, place: usize) -> Result<()> {
-        let text = filter::without(&self.filters_text(), place)?;
+        let text = filter::without(&self.filters_text()?, place)?;
         self.write_filters(&text)
     }
 
-    fn filters_text(&self) -> String {
-        fs::read_to_string(self.folder.join(FILTERS)).unwrap_or_else(|_| USUAL.to_owned())
+    fn filters_text(&self) -> Result<String> {
+        text_of(&self.folder.join(FILTERS), USUAL).context(FILTERS)
     }
 
     fn write_filters(&mut self, text: &str) -> Result<()> {
@@ -251,11 +248,7 @@ fn reread_one<T>(
     read: impl Fn(&str) -> Result<T, Mistake>,
     mistakes: &mut Vec<SharedString>,
 ) {
-    let text = match fs::read_to_string(folder.join(name)) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(usual.to_owned()),
-        text => text,
-    };
-    match text.map(|text| read(&text)) {
+    match text_of(&folder.join(name), usual).map(|text| read(&text)) {
         Ok(Ok(one)) => *value = one,
         Ok(Err(mistake)) => mistakes.push(format!("{name}, {mistake}").into()),
         Err(error) => mistakes.push(format!("{name}: {error}").into()),
@@ -333,6 +326,20 @@ mod tests {
         setup.reload();
         assert_eq!(setup.keys.key_for(&crate::keys::Command::MessageUp).as_deref(), Some("k"));
         assert_eq!((setup.settings, setup.fullscreen), (usual.settings, usual.fullscreen));
+        fs::remove_dir_all(folder).expect("cleaned up");
+    }
+
+
+    #[test]
+    fn a_new_rule_never_replaces_a_file_that_cannot_be_read() {
+        let folder = std::env::temp_dir().join(format!("unreadable-{}", std::process::id()));
+        let mut setup = setup_in(&folder);
+        let file = folder.join(FILTERS);
+        fs::create_dir_all(&folder).expect("a folder");
+        fs::write(&file, b"hide word \"\xff\"\n").expect("a file");
+        assert!(setup.add_filter("hide chatter bot").is_err());
+        assert!(setup.remove_filter(0).is_err());
+        assert_eq!(fs::read(&file).expect("a file"), b"hide word \"\xff\"\n");
         fs::remove_dir_all(folder).expect("cleaned up");
     }
 
