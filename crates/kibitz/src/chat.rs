@@ -844,7 +844,13 @@ pub fn address(word: &str) -> Option<String> {
         "com", "net", "org", "tv", "gg", "io", "co", "me", "dev", "app", "be", "ly", "uk", "de", "fr", "ca", "au",
         "jp", "eu", "nl", "se", "wiki",
     ];
-    let word = word.trim_end_matches(['.', ',', '!', '?', ')', '"']).trim_start_matches(['(', '"']);
+    let mut word = word.trim_start_matches(['(', '"']);
+    // A parenthesis that opens in the address closes there too.
+    while let Some(rest) = word.strip_suffix(['.', ',', '!', '?', ')', '"'])
+        && (!word.ends_with(')') || word.matches(')').count() > word.matches('(').count())
+    {
+        word = rest;
+    }
     if word.starts_with("https://") || word.starts_with("http://") {
         return Some(word.to_owned());
     }
@@ -994,6 +1000,10 @@ mod tests {
     fn an_address_is_told_from_a_sentence() {
         assert_eq!(address("https://example.com/a?b=c").as_deref(), Some("https://example.com/a?b=c"));
         assert_eq!(address("(clips.twitch.tv/Some-Clip)").as_deref(), Some("https://clips.twitch.tv/Some-Clip"));
+        let wiki = "https://en.wikipedia.org/wiki/Rust_(programming_language)";
+        for text in [wiki.to_owned(), format!("({wiki})"), format!("{wiki},"), format!("{wiki}).")] {
+            assert_eq!(address(&text).as_deref(), Some(wiki), "{text}");
+        }
         for word in ["ok.so", "3.5", "wait...what", ".com", "and/or", "a@b.com"] {
             assert_eq!(address(word), None, "{word}");
         }
