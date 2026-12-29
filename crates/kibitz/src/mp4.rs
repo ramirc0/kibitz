@@ -35,13 +35,15 @@ pub fn saved_in(folder: &Path) -> Option<PathBuf> {
     files_with(folder, "mp4").next()
 }
 
-/// Deletes the MP4 files that were not whole yet when the app last ended.
+/// Deletes the MP4 files that are not whole, and that nobody has written to since `start`.
 ///
 /// # Errors
 ///
 /// Fails if the recordings cannot be read, or if a file cannot be deleted.
-pub fn delete_unfinished(library: &Library) -> io::Result<()> {
-    library.saved()?.iter().flat_map(|saved| files_with(&saved.folder, UNFINISHED)).try_for_each(fs::remove_file)
+pub fn delete_unfinished(library: &Library, start: SystemTime) -> io::Result<()> {
+    let is_old = |path: &PathBuf| path.metadata().and_then(|file| file.modified()).is_ok_and(|written| written < start);
+    let saved = library.saved()?;
+    saved.iter().flat_map(|saved| files_with(&saved.folder, UNFINISHED)).filter(is_old).try_for_each(fs::remove_file)
 }
 
 /// The files with this ending that lie beside the video of a recording.
@@ -184,7 +186,32 @@ impl Lane {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use recorder::Rules;
+
     use super::*;
+
+    #[test]
+    fn what_a_crash_left_goes_and_what_is_being_saved_stays() {
+        let folder = std::env::temp_dir().join(format!("unfinished-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("a folder");
+        let library = Library::open(&folder, Rules { floor: 0, ..Rules::default() }).expect("a library");
+        let mut recording = library.record("channel", 1.0);
+        recording.write(&[0; 10], 0, 2.0).expect("a disk");
+        let start = SystemTime::now();
+        let [left, saved] = ["left", "saved"].map(|name| {
+            let (path, _) =
+                library.add_file(recording.folder(), &format!("{name}.part"), 10).expect("a disk").expect("room");
+            path
+        });
+        let file = fs::File::options().write(true).open(&left).expect("a file");
+        file.set_modified(start - Duration::from_secs(60)).expect("a date");
+        fs::File::options().write(true).open(&saved).expect("a file").set_modified(start).expect("a date");
+        delete_unfinished(&library, start).expect("a disk");
+        assert_eq!([left, saved].map(|path| path.exists()), [false, true]);
+        fs::remove_dir_all(folder).expect("cleaned up");
+    }
 
     #[test]
     fn a_segment_ends_where_the_next_one_begins() {

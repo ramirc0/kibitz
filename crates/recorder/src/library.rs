@@ -161,13 +161,11 @@ pub(crate) struct Part {
 }
 
 impl Library {
-    /// Opens the folder `folder`, which must exist. Room that a crash left booked there comes back.
-    ///
-    /// Nothing else may record there at the time.
+    /// Opens the folder `folder`, which must exist. Nothing else may record there at the time.
     ///
     /// # Errors
     ///
-    /// Fails if the folder is missing or cannot be read.
+    /// Fails if the folder is missing.
     ///
     /// # Examples
     ///
@@ -183,11 +181,34 @@ impl Library {
         let folder = folder.canonicalize()?;
         let device = disk::device_of(&folder)?.into();
         let rules = Mutex::new(rules);
-        let library = Arc::new(Self { folder, device, rules, unpaid: Mutex::default(), in_use: Mutex::default() });
-        for file in library.recordings()?.iter().flat_map(|recording| files_of(recording)).flatten() {
-            give_back_unused(&file)?;
+        Ok(Arc::new(Self { folder, device, rules, unpaid: Mutex::default(), in_use: Mutex::default() }))
+    }
+
+    /// Gives back the room that a crash left booked. This looks at every file, which can take a while.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a file cannot be read or changed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use recorder::{Library, Rules};
+    /// let library = Library::open(&std::env::temp_dir(), Rules::default())?;
+    /// std::thread::spawn(move || library.recover());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn recover(&self) -> io::Result<()> {
+        for recording in self.recordings()? {
+            for file in files_of(&recording)? {
+                // Nobody can begin to write to it meanwhile.
+                let in_use = self.in_use();
+                if !in_use.has(&recording) {
+                    give_back_unused(&file)?;
+                }
+            }
         }
-        Ok(library)
+        Ok(())
     }
 
     /// Uses other rules from now on.

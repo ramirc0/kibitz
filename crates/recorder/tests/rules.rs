@@ -295,10 +295,12 @@ fn room_that_a_crash_left_booked_comes_back() {
     let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
     let mut recording = library.record("channel", 2048.0);
     fill(&mut recording, 2);
-    assert_eq!(library.size().expect("a size"), (10 + 1) * 4096);
+    library.recover().expect("a disk");
+    assert_eq!(library.size().expect("a size"), (10 + 1) * 4096, "it still runs");
     // Nothing tidies up after a process that was killed.
     std::mem::forget(recording);
     let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
+    library.recover().expect("a disk");
     assert_eq!(library.size().expect("a size"), (2 + 1) * 4096);
     fs::remove_dir_all(folder).expect("cleaned up");
 }

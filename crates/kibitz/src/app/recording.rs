@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
@@ -53,10 +54,10 @@ pub struct Desk {
     has_worked: bool,
     /// Channels that the viewer stopped by hand. They are not recorded again before their next stream.
     stopped: Vec<String>,
+    looked: Instant,
     /// How much room there was at the last look.
     pub room: Option<Room>,
-    looked: Instant,
-    looked_at_room: Instant,
+    looked_at_room: Option<Instant>,
     /// Whether the viewer was told that the room ends soon.
     has_warned: bool,
     awake: Option<Awake>,
@@ -104,7 +105,6 @@ impl Running {
 impl Desk {
     /// A desk without recordings.
     pub fn new() -> Self {
-        let now = Instant::now();
         Self {
             libraries: BTreeMap::new(),
             running: BTreeMap::new(),
@@ -112,9 +112,9 @@ impl Desk {
             saving: 0,
             has_worked: false,
             stopped: Vec::new(),
+            looked: Instant::now(),
             room: None,
-            looked: now,
-            looked_at_room: now,
+            looked_at_room: None,
             has_warned: false,
             awake: None,
             showing: None,
@@ -232,9 +232,14 @@ impl App {
         }
         let library = Library::open(&folder, rules(&self.setup.settings));
         let library = library.with_context(|| format!("no folder {}", folder.display()))?;
-        if let Err(error) = mp4::delete_unfinished(&library) {
-            log::warn!("an unfinished MP4 stays: {error}");
-        }
+        thread::spawn({
+            let (library, start) = (library.clone(), SystemTime::now());
+            move || {
+                if let Err(error) = library.recover().and_then(|()| mp4::delete_unfinished(&library, start)) {
+                    log::warn!("something that a crash left stays: {error}");
+                }
+            }
+        });
         self.desk.libraries.insert(folder, library.clone());
         Ok(library)
     }
@@ -247,7 +252,7 @@ impl App {
         let rules = rules(&self.setup.settings);
         self.desk.libraries.values().for_each(|library| library.follow(rules));
         self.desk.has_warned = false;
-        self.desk.looked_at_room -= ROOM_INTERVAL;
+        self.desk.looked_at_room = None;
         self.look_at_channels();
     }
 
@@ -410,8 +415,8 @@ impl App {
             _ => {}
         }
         let shows_library = matches!(self.page, Some(Page::Recordings(_)));
-        if now - self.desk.looked_at_room >= ROOM_INTERVAL {
-            self.desk.looked_at_room = now;
+        if self.desk.looked_at_room.is_none_or(|looked| now - looked >= ROOM_INTERVAL) {
+            self.desk.looked_at_room = Some(now);
             self.look_at_room(cx);
             if shows_library {
                 self.look_at_library(cx);
@@ -564,6 +569,16 @@ mod tests {
     use super::*;
     use crate::app::trial::Trial;
     use crate::settings::{KEY_MENU, Setting, Value};
+
+    #[gpui::test]
+    fn the_status_does_not_wait_for_the_disk(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &[], cx);
+        let status = trial.app(|app, _, _| {
+            app.desk.room = Some(Room { used: 1, free: 2, left: 3 });
+            app.answer_status().expect("an answer")
+        });
+        assert_eq!(status["room"], serde_json::json!({ "used": 1, "free": 2, "left": 3 }));
+    }
 
     fn library_after(setting: &Setting, value: Value, trial: &mut Trial) -> Arc<Library> {
         trial.app(|app, window, cx| {

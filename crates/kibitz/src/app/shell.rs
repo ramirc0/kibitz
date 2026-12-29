@@ -1,6 +1,8 @@
 //! What the app answers to commands from a shell.
 
-use gpui::{Context, Window};
+use std::collections::HashMap;
+
+use gpui::{Context, Task, Window};
 
 use super::App;
 use crate::instance::Answer;
@@ -27,20 +29,25 @@ impl App {
     }
 
     /// Lists the recordings.
-    pub fn answer_recordings(&mut self) -> Answer {
-        let library = self.library().map_err(|error| format!("{error:#}"))?;
-        let mut recordings = recordings_in(&library).map_err(|error| error.to_string())?;
-        for recording in recordings.iter_mut().filter(|recording| recording.running) {
-            // The library counts the room that a running one has booked.
-            recording.bytes =
-                self.desk.figures(&recording.channel).map_or(recording.bytes, |so_far| so_far.bytes as u64);
-        }
-        serde_json::to_value(recordings).map_err(|error| error.to_string())
+    pub fn answer_recordings(&mut self, cx: &mut Context<Self>) -> Task<Answer> {
+        let library = match self.library() {
+            Ok(library) => library,
+            Err(error) => return Task::ready(Err(format!("{error:#}"))),
+        };
+        let written = self.desk.running().map(|(name, so_far)| (name.to_owned(), so_far.bytes as u64));
+        let written: HashMap<String, u64> = written.collect();
+        cx.background_executor().spawn(async move {
+            let mut recordings = recordings_in(&library).map_err(|error| error.to_string())?;
+            for recording in recordings.iter_mut().filter(|recording| recording.running) {
+                // The library counts the room that a running one has booked.
+                recording.bytes = written.get(&recording.channel).copied().unwrap_or(recording.bytes);
+            }
+            serde_json::to_value(recordings).map_err(|error| error.to_string())
+        })
     }
 
     /// Says what goes on.
-    pub fn answer_status(&mut self) -> Answer {
-        let room = self.library().ok().and_then(|library| library.room_left().ok());
+    pub fn answer_status(&self) -> Answer {
         let tabs = self.tabs.iter().map(|tab| {
             let info = tab.info.as_ref();
             OpenTab {
@@ -66,7 +73,7 @@ impl App {
             watching: watched.map(|tab| tab.channel_name().to_owned()),
             tabs: tabs.collect(),
             recording: recording.collect(),
-            room: room.map(Into::into),
+            room: self.desk.room.map(Into::into),
         };
         serde_json::to_value(status).map_err(|error| error.to_string())
     }

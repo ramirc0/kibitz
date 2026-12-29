@@ -256,7 +256,7 @@ async fn answer(
         }
         Request::Record(name) => app.update(cx, |app, cx| app.answer_record(name, cx)),
         Request::Stop(name) => app.update(cx, |app, cx| app.answer_stop(name.clone(), cx)),
-        Request::Recordings => app.update(cx, |app, _| app.answer_recordings()),
+        Request::Recordings => app.update(cx, |app, cx| app.answer_recordings(cx)).await,
         Request::Status => app.update(cx, |app, _| app.answer_status()),
         Request::Run(line) if window.is_none_or(|open| open.update(cx, |_, _, _| ()).is_err()) => {
             let has_work = app.update(cx, |app, _| app.has_work());
