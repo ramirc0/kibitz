@@ -487,7 +487,9 @@ impl Library {
         Ok(Room { used, free, left })
     }
 
-    /// The recordings that [`Library::trim`] would delete, the oldest first.
+    /// The oldest recordings, which have to go until the rest fits below the limit.
+    ///
+    /// Those that were marked as deleted go before them, and are not on this list.
     ///
     /// # Errors
     ///
@@ -495,31 +497,12 @@ impl Library {
     ///
     /// # Examples
     ///
-    /// ```
-    /// # use recorder::{Library, Rules};
-    /// # let library = Library::open(&std::env::temp_dir(), Rules::default())?;
-    /// for recording in library.beyond_limit()? {
-    ///     println!("{} would go", recording.display());
-    /// }
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
+    /// See [`Library::trim`].
     pub fn beyond_limit(&self) -> io::Result<Vec<PathBuf>> {
-        let shared = self.shared();
-        let mut surplus = self.size()?.saturating_sub(self.rules().limit);
-        let mut goes = Vec::new();
-        for recording in self.recordings()? {
-            if surplus == 0 {
-                break;
-            }
-            if !shared.is_in_use(&recording) && !recording.join(KEPT).exists() {
-                surplus = surplus.saturating_sub(size_of(&recording)?);
-                goes.push(recording);
-            }
-        }
-        Ok(goes)
+        self.surplus(&self.shared())
     }
 
-    /// Deletes the oldest recordings until the rest fits below the limit.
+    /// Deletes the recordings on the list `named`, if they are still beyond the limit.
     ///
     /// # Errors
     ///
@@ -531,11 +514,32 @@ impl Library {
     /// # use recorder::{Library, Rules};
     /// # let library = Library::open(std::path::Path::new("."), Rules::default())?;
     /// library.follow(Rules { limit: 50_000_000_000, ..Rules::default() });
-    /// library.trim()?;
+    /// let named = library.beyond_limit()?;
+    /// println!("{} recordings go", named.len());
+    /// library.trim(&named)?;
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn trim(&self) -> io::Result<()> {
-        self.beyond_limit()?.iter().try_for_each(|recording| delete(recording))
+    pub fn trim(&self, named: &[PathBuf]) -> io::Result<()> {
+        let shared = self.shared();
+        self.free_discarded(&shared)?;
+        self.surplus(&shared)?.iter().filter(|recording| named.contains(recording)).try_for_each(|gone| delete(gone))
+    }
+
+    fn surplus(&self, shared: &Shared) -> io::Result<Vec<PathBuf>> {
+        let unused = self.recordings()?.into_iter().filter(|recording| !shared.is_in_use(recording));
+        let (discarded, others): (Vec<_>, Vec<_>) = unused.partition(|recording| recording.join(DISCARDED).exists());
+        let mut surplus = self.size()?.saturating_sub(self.rules().limit);
+        for recording in discarded {
+            surplus = surplus.saturating_sub(size_of(&recording)?);
+        }
+        let mut goes = Vec::new();
+        for recording in others {
+            if surplus > 0 && !recording.join(KEPT).exists() {
+                surplus = surplus.saturating_sub(size_of(&recording)?);
+                goes.push(recording);
+            }
+        }
+        Ok(goes)
     }
 
     /// Whether the disk is still the one on which the library was opened.

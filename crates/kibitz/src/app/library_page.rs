@@ -281,7 +281,10 @@ impl App {
                 page.deleted.clear();
                 self.change_library(cx, Library::delete_discarded);
             }
-            "X" if !page.beyond.is_empty() => self.change_library(cx, Library::trim),
+            "X" if !page.beyond.is_empty() => {
+                let named = page.beyond.clone();
+                self.change_library(cx, move |library| library.trim(&named));
+            }
             _ => {
                 let Some(saved) = picked else { return };
                 return self.do_with_recording(key, is_deleting, saved, window, cx);
@@ -650,7 +653,8 @@ impl App {
             .gap(theme.scaled(16.0))
             .child(facts)
             .child(search.flex_none());
-        let beyond = (room.used > rules.limit).then(|| {
+        // Deleted ones make room by themselves.
+        let beyond = (room.used.saturating_sub(deleted) > rules.limit).then(|| {
             let count = page.beyond.len();
             let delete = (count > 0).then(|| {
                 let delete = choice(format!("Delete the oldest {count}"), true, theme).id("delete-oldest");

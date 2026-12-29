@@ -188,8 +188,30 @@ fn a_lower_limit_deletes_nothing_until_somebody_says_so() {
     let playing = library.play(&oldest);
     assert_eq!(library.beyond_limit().expect("a list"), std::slice::from_ref(&newer));
     drop(playing);
-    library.trim().expect("deleted");
+    library.trim(std::slice::from_ref(&oldest)).expect("deleted");
     assert!(!oldest.exists() && newer.exists());
+    fs::remove_dir_all(folder).expect("cleaned up");
+}
+
+#[test]
+fn what_was_deleted_goes_before_the_oldest() {
+    let folder = folder("deleted-first");
+    let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
+    let recordings = ["oldest", "deleted", "newest"].map(|name| {
+        let mut recording = library.record(name, 2048.0);
+        fill(&mut recording, 10);
+        recording.folder().to_owned()
+    });
+    library.discard(&recordings[1]).expect("a mark");
+
+    library.follow(Rules { limit: 22 * 4096, ..rules(WhenFull::Stop) });
+    assert!(library.beyond_limit().expect("a list").is_empty());
+    library.follow(Rules { limit: 11 * 4096, ..rules(WhenFull::Stop) });
+    assert_eq!(library.beyond_limit().expect("a list"), recordings[..1]);
+
+    library.follow(Rules { limit: 0, ..rules(WhenFull::Stop) });
+    library.trim(&recordings[..1]).expect("deleted");
+    assert_eq!(recordings.map(|recording| recording.exists()), [false, false, true], "nobody named the newest");
     fs::remove_dir_all(folder).expect("cleaned up");
 }
 
