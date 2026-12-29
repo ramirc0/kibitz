@@ -296,40 +296,6 @@ impl Arrived {
     }
 }
 
-/// What a shelf has on disk.
-enum Past {
-    /// The last minutes of a live stream.
-    Rolling(Rewind<Moment>),
-    /// A recording, in order.
-    Saved(Vec<Piece<Moment>>),
-}
-
-impl Past {
-    /// The first piece that ends after `moment`.
-    fn first_after(&self, moment: Moment) -> Option<&Piece<Moment>> {
-        let ends_after = |piece: &Piece<Moment>| piece.key + piece.seconds > moment;
-        match self {
-            Self::Rolling(rewind) => rewind.pieces().find(|piece| ends_after(piece)),
-            Self::Saved(pieces) => pieces.get(pieces.partition_point(|piece| !ends_after(piece))),
-        }
-    }
-
-    fn oldest(&self) -> Option<&Piece<Moment>> {
-        match self {
-            Self::Rolling(rewind) => rewind.pieces().next(),
-            Self::Saved(pieces) => pieces.first(),
-        }
-    }
-
-    fn between(&self, from: Moment, to: Moment) -> Vec<Piece<Moment>> {
-        let is_wanted = |piece: &&Piece<Moment>| piece.key + piece.seconds > from && piece.key < to;
-        match self {
-            Self::Rolling(rewind) => rewind.pieces().filter(is_wanted).cloned().collect(),
-            Self::Saved(pieces) => pieces.iter().filter(is_wanted).cloned().collect(),
-        }
-    }
-}
-
 /// Seconds for which a long segment counts. More of them may follow in the same ad break.
 const LATELY: f64 = 20.0;
 
@@ -354,25 +320,32 @@ pub struct Shelf {
     arrived: Mutex<Instant>,
     /// How many seconds it keeps in memory.
     kept: f64,
-    past: Mutex<Option<Past>>,
+    /// What is on disk, in order.
+    on_disk: Mutex<Vec<Piece<Moment>>>,
+    /// Keeps the last minutes of a live stream there, with what went wrong the last time.
+    rewind: Mutex<Option<(Rewind<Moment>, Problem)>>,
+    /// Whether it has a recording, all of which is on disk.
+    is_saved: bool,
     /// Whether everything that was there when it began to load has arrived.
     has_begun: AtomicBool,
     trouble: Mutex<Option<Trouble>>,
-    /// What is wrong with the disk.
+    /// Why something on disk could not be read.
     problem: Mutex<Problem>,
     /// The channel and quality, for the log.
     pub name: String,
 }
 
 impl Shelf {
-    /// An empty shelf that keeps the last `kept` seconds in memory, and more of them in `past`. The log calls it `name`.
-    pub fn new(kept: f64, past: Option<Rewind<Moment>>, name: String) -> Self {
+    /// An empty shelf that keeps the last `kept` seconds in memory, and more in `rewind`. The log calls it `name`.
+    pub fn new(kept: f64, rewind: Option<Rewind<Moment>>, name: String) -> Self {
         Self {
             segments: Mutex::default(),
             arrival: Condvar::new(),
             arrived: Mutex::new(Instant::now()),
             kept,
-            past: Mutex::new(past.map(Past::Rolling)),
+            on_disk: Mutex::default(),
+            rewind: Mutex::new(rewind.map(|rewind| (rewind, Problem::default()))),
+            is_saved: false,
             has_begun: AtomicBool::new(false),
             trouble: Mutex::default(),
             problem: Mutex::default(),
@@ -382,27 +355,25 @@ impl Shelf {
 
     /// A shelf with a recording, which stays on disk. Its pieces are in order.
     pub fn saved(pieces: Vec<Piece<Moment>>, name: String) -> Self {
-        let shelf = Self::new(0.0, None, name);
+        let mut shelf = Self::new(0.0, None, name);
+        shelf.is_saved = true;
         shelf.grow(pieces);
         shelf
     }
 
     /// Notes what a recording that still runs has by now.
     pub fn grow(&self, pieces: Vec<Piece<Moment>>) {
-        *self.past.lock().unwrap_or_else(PoisonError::into_inner) = Some(Past::Saved(pieces));
+        *self.on_disk() = pieces;
     }
 
     /// The moment at which a recording ends, or nothing if this is a live stream.
     pub fn saved_until(&self) -> Option<Moment> {
-        self.past(|past| match past {
-            Past::Saved(pieces) => pieces.last().map(|piece| piece.key + piece.seconds),
-            Past::Rolling(_) => None,
-        })
+        self.on_disk().last().filter(|_| self.is_saved).map(|piece| piece.key + piece.seconds)
     }
 
     /// Seconds from `moment` until something of a recording is there. Nothing if it is there already, or if it ends.
     pub fn gap_at(&self, moment: Moment) -> Option<f64> {
-        let next = self.on_disk(moment)?;
+        let next = self.first_on_disk(moment)?;
         Some(next.key - moment).filter(|gap| *gap > NOTICEABLE)
     }
 
@@ -415,26 +386,26 @@ impl Shelf {
         self.segments.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Looks at what is on disk.
-    fn past<T>(&self, theme: impl FnOnce(&Past) -> Option<T>) -> Option<T> {
-        self.past.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(theme)
+    fn on_disk(&self) -> MutexGuard<'_, Vec<Piece<Moment>>> {
+        self.on_disk.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether the picture of `moment` is here, or one so soon after it that nobody notices.
     pub fn holds(&self, moment: Moment) -> bool {
         let is_soon = |start: Moment| start - moment < NOTICEABLE;
         self.segments().iter().any(|segment| is_soon(segment.start) && moment < segment.end())
-            || self.on_disk(moment).is_some_and(|piece| is_soon(piece.key))
+            || self.first_on_disk(moment).is_some_and(|piece| is_soon(piece.key))
     }
 
     /// The first piece on disk that ends after `moment`.
-    fn on_disk(&self, moment: Moment) -> Option<Piece<Moment>> {
-        self.past(|past| past.first_after(moment).cloned())
+    fn first_on_disk(&self, moment: Moment) -> Option<Piece<Moment>> {
+        let pieces = self.on_disk();
+        pieces.get(pieces.partition_point(|piece| piece.key + piece.seconds <= moment)).cloned()
     }
 
     /// The moment at which its oldest segment starts.
     pub fn oldest(&self) -> Option<Moment> {
-        let on_disk = self.past(|past| past.oldest().map(|piece| piece.key));
+        let on_disk = self.on_disk().first().map(|piece| piece.key);
         on_disk.or_else(|| self.segments().front().map(|segment| segment.start))
     }
 
@@ -444,8 +415,9 @@ impl Shelf {
         let in_memory: Vec<Arc<Segment>> =
             self.segments().iter().filter(|segment| is_wanted(segment.start, segment.duration)).cloned().collect();
         let before = in_memory.first().map_or(to, |segment| segment.start);
-        let on_disk = self.past(|past| Some(past.between(from, before))).unwrap_or_default();
-        on_disk.into_iter().map(Arrived::OnDisk).chain(in_memory.into_iter().map(Arrived::Here)).collect()
+        let pieces = self.on_disk();
+        let on_disk = pieces.iter().filter(|piece| piece.key + piece.seconds > from && piece.key < before).cloned();
+        on_disk.map(Arrived::OnDisk).chain(in_memory.into_iter().map(Arrived::Here)).collect()
     }
 
     /// Notes that everything that was there when it began to load has arrived.
@@ -453,21 +425,26 @@ impl Shelf {
         self.has_begun.store(true, Ordering::Relaxed);
     }
 
-    /// Adds the newest segment and drops those that are too old.
+    /// Adds the newest segment and drops those that are too old. This can take as long as the disk does.
     pub fn put(&self, segment: Segment) {
-        if let Some(Past::Rolling(past)) = self.past.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
-            && let Err(error) = past.put(segment.start, &segment.bytes, segment.duration)
-        {
-            log::warn!("{} cannot be kept on disk: {error}", self.name);
-        }
+        let segment = Arc::new(segment);
         let mut segments = self.segments();
         let oldest = segment.end() + -self.kept;
-        segments.push_back(Arc::new(segment));
+        segments.push_back(segment.clone());
         while segments.front().is_some_and(|segment| segment.end() < oldest) {
             segments.pop_front();
         }
         *self.arrived.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        drop(segments);
         self.arrival.notify_all();
+
+        if let Some((rewind, problem)) = self.rewind.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            let kept = rewind.put(segment.start, &segment.bytes, segment.duration).map_err(Into::into);
+            if let Some(problem) = problem.if_new(&kept) {
+                log::warn!("{} cannot be kept on disk: {problem}", self.name);
+            }
+            *self.on_disk() = rewind.pieces().cloned().collect();
+        }
     }
 
     /// A clock that stays `delay` seconds behind the stream, once the first segments are here.
@@ -517,7 +494,7 @@ impl Shelf {
     /// The first segment on disk that ends after `moment` and is not damaged, unless memory begins before it.
     fn read(&self, mut moment: Moment) -> Option<Segment> {
         loop {
-            let piece = self.on_disk(moment)?;
+            let piece = self.first_on_disk(moment)?;
             if self.segments().front().is_some_and(|oldest| oldest.start <= moment.max(piece.key)) {
                 return None;
             }
@@ -539,13 +516,16 @@ impl Shelf {
 impl Drop for Shelf {
     fn drop(&mut self) {
         // Deleting many files takes a moment, and the window may be waiting.
-        let past = self.past.lock().unwrap_or_else(PoisonError::into_inner).take();
-        thread::spawn(move || drop(past));
+        let rewind = self.rewind.lock().unwrap_or_else(PoisonError::into_inner).take();
+        thread::spawn(move || drop(rewind));
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+    use std::sync::mpsc;
+
     use super::*;
 
     #[test]
@@ -566,6 +546,26 @@ mod tests {
             assert!((read().starting_at(Moment(13_000_000)).start - Moment(12_000_000)).abs() < 0.01);
             assert_eq!(read().starting_at(Moment(11_000_000)).start, whole.start);
         }
+    }
+
+    #[test]
+    fn nobody_waits_for_a_slow_disk() {
+        let folder = std::env::temp_dir().join(format!("slow-{}", std::process::id()));
+        let disk = Rewind::open(&folder, 0, 60.0).expect("a folder");
+        // Writing to a pipe takes until somebody reads it.
+        let pipe = folder.join("00000000");
+        assert!(Command::new("mkfifo").arg(&pipe).status().expect("a pipe").success());
+        let shelf = Shelf::new(60.0, Some(disk), "test".to_owned());
+        thread::scope(|scope| {
+            scope.spawn(|| shelf.put(Segment { bytes: vec![1; 10], ..Segment::empty(Moment(0), 2.0) }));
+            thread::sleep(Duration::from_millis(50));
+            let (answer, answered) = mpsc::channel();
+            let shelf = &shelf;
+            scope.spawn(move || answer.send((shelf.oldest(), shelf.saved_until())));
+            let answered = answered.recv_timeout(Duration::from_millis(500));
+            assert_eq!(std::fs::read(&pipe).expect("a segment"), [1; 10]);
+            assert_eq!(answered, Ok((Some(Moment(0)), None)));
+        });
     }
 
     #[test]
