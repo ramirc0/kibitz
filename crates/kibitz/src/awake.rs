@@ -1,5 +1,6 @@
 //! Keeps the computer awake while it records on mains power, also with its lid closed, and the screen on while a picture plays.
 
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 /// Keeps the computer awake until it is dropped.
@@ -9,8 +10,9 @@ impl Awake {
     /// Asks the system to stay awake. Nothing happens where the system has no such tool.
     ///
     /// Linux handles the lid apart from other reasons to sleep. A Mac sleeps with its lid closed, unless it has a screen.
+    /// It also sleeps on battery power.
     pub fn stay() -> Option<Self> {
-        Self::ask(&["-i", "-s"], "sleep:idle:handle-lid-switch", "A recording runs")
+        Self::ask(&["-s"], "sleep:idle:handle-lid-switch", "A recording runs")
     }
 
     /// Asks the system to leave the screen on. Nothing happens where the system has no such tool.
@@ -48,8 +50,41 @@ impl Drop for Awake {
 
 /// Whether the computer runs on mains power. Without a battery it does.
 pub fn has_mains() -> bool {
-    let Ok(supplies) = std::fs::read_dir("/sys/class/power_supply") else { return true };
-    let states = supplies.flatten().filter_map(|supply| std::fs::read_to_string(supply.path().join("online")).ok());
-    let states: Vec<String> = states.collect();
+    has_mains_among(Path::new("/sys/class/power_supply"))
+}
+
+fn has_mains_among(supplies: &Path) -> bool {
+    let Ok(supplies) = std::fs::read_dir(supplies) else { return true };
+    let says = |supply: &Path, name: &str| std::fs::read_to_string(supply.join(name)).ok();
+    let supplies = supplies.flatten().map(|supply| supply.path());
+    // The battery of a mouse is online too.
+    let chargers = supplies.filter(|supply| says(supply, "type").is_none_or(|kind| kind.trim() != "Battery"));
+    let states: Vec<String> = chargers.filter_map(|supply| says(&supply, "online")).collect();
     states.is_empty() || states.iter().any(|state| state.trim() == "1")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{env, fs, process};
+
+    use super::*;
+
+    #[test]
+    fn a_mouse_with_a_battery_is_no_mains_power() {
+        let folder = env::temp_dir().join(format!("supplies-{}", process::id()));
+        assert!(has_mains_among(&folder), "a computer without a battery");
+        let supply = |name: &str, kind: &str, online: Option<&str>| {
+            let supply = folder.join(name);
+            fs::create_dir_all(&supply).expect("a folder");
+            fs::write(supply.join("type"), kind).expect("a file");
+            online.map_or(Ok(()), |online| fs::write(supply.join("online"), online)).expect("a file");
+        };
+        supply("BAT0", "Battery\n", None);
+        supply("hidpp_battery_1", "Battery\n", Some("1\n"));
+        supply("AC", "Mains\n", Some("0\n"));
+        assert!(!has_mains_among(&folder));
+        supply("ucsi-source-psy-USBC000:001", "USB\n", Some("1\n"));
+        assert!(has_mains_among(&folder));
+        fs::remove_dir_all(folder).expect("cleaned up");
+    }
 }
