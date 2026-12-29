@@ -615,7 +615,7 @@ mod tests {
 
     #[gpui::test]
     fn the_end_of_the_app_waits_for_a_clip(cx: &mut TestAppContext) {
-        let mut trial = Trial::start("", &["ferry"], cx);
+        let mut trial = Trial::start("recording.min-free 5", &["ferry"], cx);
         let has_video = |app: &App| {
             app.tabs[0].screen.as_ref().is_some_and(|screen| !screen.stretch(Moment(0), Moment::now()).is_empty())
         };
