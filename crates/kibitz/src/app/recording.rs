@@ -554,7 +554,7 @@ fn write_clip(library: &Arc<Library>, name: &str, segments: Vec<Arrived>, about:
     for segment in segments {
         let outcome = clip.write(&segment.bytes()?, segment.start().0, segment.duration())?;
         if outcome != Outcome::Saved {
-            bail!("{outcome:?}");
+            bail!(State::from(outcome).label());
         }
     }
     clip.write_note(ABOUT, about.as_bytes())?;
@@ -569,7 +569,10 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+    use recorder::Rules;
+
     use crate::app::trial::Trial;
+    use crate::segment::Segment;
     use crate::settings::{KEY_MENU, Setting, Value};
 
     #[gpui::test]
@@ -586,6 +589,15 @@ mod tests {
         assert_eq!([hear(), hear()], [(false, 1); 2], "one note is enough");
         std::fs::create_dir(&recordings).expect("a folder");
         assert_eq!(hear(), (true, 2));
+    }
+
+    #[gpui::test]
+    fn a_clip_without_room_says_so(cx: &mut TestAppContext) {
+        let trial = Trial::start("", &[], cx);
+        let full = Library::open(&trial.folder.join("recordings"), Rules { limit: 0, ..Rules::default() });
+        let segment = Arrived::Here(Arc::new(Segment::empty(Moment(0), 2.0)));
+        let written = write_clip(&full.expect("a library"), "ferry clip", vec![segment], "", "");
+        assert_eq!(written.expect_err("no room").to_string(), "Disk full");
     }
 
     #[gpui::test]

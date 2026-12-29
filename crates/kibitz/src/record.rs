@@ -70,6 +70,17 @@ impl State {
     }
 }
 
+impl From<Outcome> for State {
+    fn from(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Saved => Self::Running,
+            Outcome::NoRoom => Self::NoRoom,
+            Outcome::Refused => Self::Refused,
+            Outcome::DiskMissing => Self::DiskMissing,
+        }
+    }
+}
+
 /// What a recording has done so far.
 #[derive(Clone, Debug)]
 pub struct Progress {
@@ -254,10 +265,7 @@ impl Writer {
         let mut progress = lock(&self.progress);
         let before = progress.state;
         progress.state = match outcome {
-            Ok(Outcome::Saved) => State::Running,
-            Ok(Outcome::NoRoom) => State::NoRoom,
-            Ok(Outcome::Refused) => State::Refused,
-            Ok(Outcome::DiskMissing) => State::DiskMissing,
+            Ok(outcome) => outcome.into(),
             Err(error) => {
                 if before != State::Refused {
                     log::warn!("the disk refuses to write: {error}");
