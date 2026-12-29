@@ -65,8 +65,8 @@ impl App {
     /// Does what the line says, or what was picked at `place`. An option without a value asks for one.
     pub(super) fn use_command_line(&mut self, place: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.input().read(cx).value();
-        // The first value is picked from the start, but a command can be typed that is not in the list.
-        let place = place.or((self.picked > 0 || setting_in(&typed).is_some()).then_some(self.picked));
+        // The first entry is highlighted from the start, but an empty line asks for nothing.
+        let place = place.or((self.picked > 0 || !typed.trim().is_empty()).then_some(self.picked));
         let offers = self.offers(&typed);
         let picked = place.and_then(|place| offers.get(place.min(offers.len().saturating_sub(1))));
         let line = picked.map_or(typed.to_string(), |offer| offer.line.clone());
@@ -235,7 +235,18 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
     use super::*;
+    use crate::app::trial::Trial;
+
+    #[gpui::test]
+    fn enter_takes_what_is_highlighted(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.press(": g . l i m i t Enter");
+        let after = trial.app(|app, _, cx| (app.mode, app.input().read(cx).value()));
+        assert_eq!(after, (Mode::Commanding, "recording.limit ".into()));
+    }
 
     #[test]
     fn commands_are_found_by_their_start_first() {
