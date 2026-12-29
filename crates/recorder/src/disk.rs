@@ -79,7 +79,10 @@ pub fn book(file: &File, before: u64, wanted: u64, step: u64) -> io::Result<Book
             Ok(()) => booked += size,
             Err(Errno::INTR) => {}
             Err(Errno::NOSPC | Errno::DQUOT) => break,
-            Err(Errno::OPNOTSUPP) if booked == 0 => return Ok(Booked::Impossible),
+            // Linux has one number for both of these. A Mac has two, and answers with the first.
+            Err(error) if booked == 0 && [Errno::NOTSUP, Errno::OPNOTSUPP].contains(&error) => {
+                return Ok(Booked::Impossible);
+            }
             Err(error) => return Err(error.into()),
         }
     }
@@ -117,5 +120,17 @@ fn book_step(file: &File, _: u64, size: u64) -> rustix::io::Result<()> {
     match unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PREALLOCATE, &mut request) } {
         -1 => Err(Errno::from_io_error(&io::Error::last_os_error()).unwrap_or(Errno::IO)),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_cannot_book_room_says_so() {
+        let path = if cfg!(target_os = "macos") { "/dev/null" } else { "/proc/self/comm" };
+        let file = File::options().write(true).open(path).expect("a file");
+        assert!(matches!(book(&file, 0, 4096, 4096), Ok(Booked::Impossible)));
     }
 }
