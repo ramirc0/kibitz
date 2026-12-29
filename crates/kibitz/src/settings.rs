@@ -11,6 +11,7 @@ use crate::file::{File, Mistake, entry, number, text_of};
 use crate::renamed;
 
 /// An option.
+#[derive(PartialEq)]
 pub struct Setting {
     /// Its name in the file.
     pub path: &'static str,
@@ -23,7 +24,7 @@ pub struct Setting {
 }
 
 /// What can be chosen, and what counts until somebody does.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     /// On or off.
     Switch(bool),

@@ -68,7 +68,7 @@ struct NewKeys {
 }
 
 /// Something on the page.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Row {
     Heading(&'static str),
     Setting(&'static Setting),
@@ -216,6 +216,21 @@ impl Options {
         self.scroll.scroll_to_item(self.row);
     }
 
+    /// Shows rare options too, or only the others. The cursor keeps its option, or takes the closest one above it.
+    fn turn_advanced(&mut self, filters: usize) {
+        let before = self.rows(filters);
+        self.shows_all = !self.shows_all;
+        let now = self.rows(filters);
+        let picked = before.iter().take(self.row + 1).rev().filter(|row| !matches!(row, Row::Heading(_)));
+        match picked.filter_map(|row| now.iter().position(|one| one == row)).next() {
+            Some(row) => {
+                self.row = row;
+                self.scroll.scroll_to_item(row);
+            }
+            None => self.go_to_first(filters),
+        }
+    }
+
     /// Whether this key deletes what is picked. A single `d` only asks for another one.
     fn deletes(&mut self, key: &str) -> bool {
         let is_second = self.deleting.take() == Some(self.row);
@@ -274,10 +289,7 @@ impl App {
             "j" | "Down" => options.step(true, &rows),
             "k" | "Up" => options.step(false, &rows),
             _ if options.turn(key, filters) => {}
-            "a" => {
-                options.shows_all = !options.shows_all;
-                options.row = options.row.min(options.rows(filters).len().saturating_sub(1));
-            }
+            "a" => options.turn_advanced(filters),
             "h" | "Left" | "l" | "Right" => {
                 if let Some(Row::Setting(setting)) = row {
                     self.step_option(setting, matches!(key, "l" | "Right"), window, cx);
@@ -977,6 +989,34 @@ mod tests {
         options.row += 1;
         assert!(!options.deletes("d"), "another row");
         assert!(!options.deletes("x") && options.deletes("Delete"));
+    }
+
+    #[gpui::test]
+    fn the_cursor_keeps_its_option_when_rare_ones_show(cx: &mut gpui::TestAppContext) {
+        let mut trial = crate::app::trial::Trial::start("", &[], cx);
+        trial.app(|app, _, _| app.show_options());
+        let page = PAGES.iter().position(|(name, _)| *name == "Video").expect("a page");
+        let picked = |trial: &mut crate::app::trial::Trial| {
+            trial.app(|app, _, _| {
+                let Some(Page::Options(options)) = &app.page else { panic!("the options") };
+                match options.rows(0)[options.row] {
+                    Row::Setting(setting) => setting.path,
+                    _ => panic!("an option"),
+                }
+            })
+        };
+        (0..page).for_each(|_| trial.press("J"));
+        loop {
+            let before = picked(&mut trial);
+            trial.press("a");
+            assert_eq!(picked(&mut trial), before);
+            trial.press("a");
+            assert_eq!(picked(&mut trial), before);
+            trial.press("j");
+            if picked(&mut trial) == before {
+                break;
+            }
+        }
     }
 
     #[test]
