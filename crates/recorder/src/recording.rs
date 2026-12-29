@@ -31,7 +31,7 @@ struct Beside {
 
 impl Beside {
     fn create(path: &Path) -> io::Result<Self> {
-        Ok(Self { file: File::create_new(path)?, written: 0, booked: 0 })
+        Ok(Self { file: File::options().append(true).create_new(true).open(path)?, written: 0, booked: 0 })
     }
 
     /// Books room for `size` more bytes. Says whether there was any.
@@ -49,14 +49,15 @@ impl Beside {
         if !self.make_room(text.len() as u64, library)? {
             return Ok(false);
         }
-        match self.file.write_all(text) {
-            Ok(()) => {
-                self.written += text.len() as u64;
-                Ok(true)
-            }
-            Err(error) if is_full(&error) => Ok(false),
-            Err(error) => Err(error),
+        let written = self.file.write_all(text);
+        if written.is_ok() {
+            self.written += text.len() as u64;
+        } else {
+            // Half of a line would spoil the next one.
+            disk::give_back(&self.file, self.written)?;
+            self.booked = self.written;
         }
+        unless_full(written)
     }
 }
 
@@ -67,8 +68,12 @@ impl Drop for Beside {
     }
 }
 
-fn is_full(error: &io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded)
+/// Whether something was written. A full disk is no error.
+fn unless_full(written: io::Result<()>) -> io::Result<bool> {
+    match written {
+        Err(error) if matches!(error.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => Ok(false),
+        written => written.map(|()| true),
+    }
 }
 
 /// A recording that runs. It ends when it is dropped, and gives back the room that it did not use.
@@ -117,7 +122,8 @@ impl Recording {
     ///
     /// # Errors
     ///
-    /// Fails if the disk has a problem other than being full or missing.
+    /// Fails if the disk has a problem other than being full or missing. The segment is then missing in the recording,
+    /// as with [`Outcome::Refused`], and the next one can still be added.
     ///
     /// # Examples
     ///
@@ -128,38 +134,36 @@ impl Recording {
             self.has_gap = true;
             return Ok(Outcome::DiskMissing);
         }
+        self.seen = (self.seen.0 + segment.len() as f64, self.seen.1 + seconds);
+        let outcome = self.add(segment, key, seconds);
+        if !matches!(outcome, Ok(Outcome::Saved)) {
+            self.has_gap = true;
+            self.close_part()?;
+        }
+        outcome
+    }
+
+    fn add(&mut self, segment: &[u8], key: i64, seconds: f64) -> io::Result<Outcome> {
         let size = segment.len() as u64;
-        self.seen = (self.seen.0 + size as f64, self.seen.1 + seconds);
         if self.part.as_ref().is_none_or(|part| part.room < size) {
             self.close_part()?;
-            self.part = self.next_part(size)?;
+            self.open_part(size)?;
         }
-        let (Some(part), Some(index)) = (&mut self.part, &mut self.index) else {
-            self.has_gap = true;
+        let (Some(part), Some(index)) = (&mut self.part, &mut self.index) else { return Ok(Outcome::NoRoom) };
+        if !part.is_booked && self.library.room()? < size {
             return Ok(Outcome::NoRoom);
-        };
-        let fits = part.is_booked || self.library.room()? >= size;
-        let written = if fits { part.file.write_all(segment) } else { Err(ErrorKind::StorageFull.into()) };
-        match written {
-            Ok(()) => {
-                let place = format!("{key}\t{seconds}\t{}\t{}\t{size}\n", part.name, part.written);
-                if !index.append(place.as_bytes(), &self.library)? {
-                    // Nobody could find the segment again.
-                    self.close_part()?;
-                    self.has_gap = true;
-                    return Ok(Outcome::NoRoom);
-                }
-                part.written += size;
-                part.room -= size;
-                Ok(Outcome::Saved)
-            }
-            Err(error) if is_full(&error) => {
-                self.close_part()?;
-                self.has_gap = true;
-                Ok(if fits { Outcome::Refused } else { Outcome::NoRoom })
-            }
-            Err(error) => Err(error),
         }
+        if !unless_full(part.file.write_all(segment))? {
+            return Ok(Outcome::Refused);
+        }
+        let place = format!("{key}\t{seconds}\t{}\t{}\t{size}\n", part.name, part.written);
+        if !index.append(place.as_bytes(), &self.library)? {
+            // Nobody could find the segment again.
+            return Ok(Outcome::NoRoom);
+        }
+        part.written += size;
+        part.room -= size;
+        Ok(Outcome::Saved)
     }
 
     /// Adds something small to a file beside the video, such as chat. Says whether there was room for it.
@@ -196,21 +200,26 @@ impl Recording {
         self.notes.get_mut(name).map_or(Ok(false), |note| note.append(text, &self.library))
     }
 
-    /// Books the next part. After a stop, a whole part has to fit.
-    fn next_part(&mut self, segment: u64) -> io::Result<Option<Part>> {
+    /// Books the next part, if there is room. After a stop, a whole part has to fit.
+    fn open_part(&mut self, segment: u64) -> io::Result<()> {
         let rules = self.library.rules();
         let rate = if self.seen.1 > rules.least { self.seen.0 / self.seen.1 } else { self.announced };
         let wanted = ((rate * rules.part) as u64).max(segment);
         let least = if self.has_gap { wanted } else { ((rate * rules.least) as u64).max(segment) };
         let mark = if self.has_gap { "-after-gap" } else { "" };
         let name = format!("{:05}{mark}.ts", self.parts);
-        let Some(part) = self.library.book(&self.folder, &name, wanted, least)? else { return Ok(None) };
-        if self.index.is_none() {
-            self.index = Some(Beside::create(&self.folder.join(INDEX))?);
+        self.part = self.library.book(&self.folder, &name, wanted, least)?;
+        if self.part.is_some() {
+            self.parts += 1;
+            self.has_gap = false;
+            let index = self.folder.join(INDEX);
+            // Somebody may have deleted the folder, and everything in it.
+            if self.index.is_none() || !index.exists() {
+                self.notes.clear();
+                self.index = Some(Beside::create(&index)?);
+            }
         }
-        self.parts += 1;
-        self.has_gap = false;
-        Ok(Some(part))
+        Ok(())
     }
 
     /// Gives back the room that the current part did not use, and drops a segment that is not complete.

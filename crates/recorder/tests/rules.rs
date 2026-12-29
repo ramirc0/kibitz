@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 
@@ -112,6 +112,44 @@ fn nothing_is_written_where_the_disk_was() {
     fs::remove_dir(&folder).expect("no longer there");
     assert_eq!(recording.write(&[1; 4096], 0, 2.0).expect("no error"), Outcome::DiskMissing);
     assert!(!folder.exists());
+}
+
+#[test]
+fn a_recording_goes_on_after_an_error_with_a_marked_gap() {
+    let folder = folder("error");
+    let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
+    let mut recording = library.record("channel", 2048.0);
+    // Its index cannot be made, because something else has the name.
+    let in_the_way = recording.folder().join("index.tsv");
+    fs::create_dir_all(&in_the_way).expect("a folder");
+    recording.write(&[1; 4096], 0, 2.0).expect_err("no index");
+    fs::remove_dir(&in_the_way).expect("no longer there");
+    assert_eq!(fill(&mut recording, 10), 10);
+
+    let path = recording.folder().to_owned();
+    let allow = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("allowed");
+    allow(0o500);
+    recording.write(&[1; 4096], 0, 2.0).expect_err("no new part");
+    allow(0o700);
+    assert_eq!(fill(&mut recording, 1), 1);
+    assert!(path.join("00002-after-gap.ts").exists());
+    assert_eq!(library.saved().expect("a list")[0].seconds, 22.0);
+    fs::remove_dir_all(folder).expect("cleaned up");
+}
+
+#[test]
+fn a_running_recording_starts_over_when_its_folder_is_deleted() {
+    let folder = folder("started-over");
+    let library = Library::open(&folder, rules(WhenFull::Stop)).expect("a folder");
+    let mut recording = library.record("channel", 2048.0);
+    fill(&mut recording, 10);
+    recording.write_note("chat", b"before").expect("a disk");
+    fs::remove_dir_all(recording.folder()).expect("deleted by hand");
+    assert_eq!(fill(&mut recording, 10), 10);
+    assert!(recording.write_note("chat", b"after").expect("a disk"));
+    assert_eq!(library.saved().expect("a list")[0].seconds, 20.0);
+    assert_eq!(fs::read(recording.folder().join("notes/chat")).expect("a file"), b"after");
+    fs::remove_dir_all(folder).expect("cleaned up");
 }
 
 #[test]

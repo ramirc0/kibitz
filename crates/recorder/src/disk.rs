@@ -1,6 +1,6 @@
 //! What the operating system says about a disk, and booking room on it.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -66,6 +66,19 @@ pub enum Booked {
     Bytes(u64),
     /// This disk cannot book room.
     Impossible,
+}
+
+/// Creates a file with up to `wanted` booked bytes. There is none if fewer than `least` fit.
+pub fn create_booked(path: &Path, wanted: u64, least: u64, step: u64) -> io::Result<Option<(File, Booked)>> {
+    let file = File::create_new(path)?;
+    let booked = match book(&file, 0, wanted, step) {
+        Ok(Booked::Bytes(booked)) if booked < least => Ok(None),
+        booked => booked.map(Some),
+    };
+    if !matches!(booked, Ok(Some(_))) {
+        fs::remove_file(path)?;
+    }
+    Ok(booked?.map(|booked| (file, booked)))
 }
 
 /// Books up to `wanted` bytes behind the first `before` ones of a file, in steps of `step`.

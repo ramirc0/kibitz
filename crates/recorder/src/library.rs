@@ -331,14 +331,8 @@ impl Library {
         let notes = recording.join(NOTES);
         fs::create_dir_all(&notes)?;
         let path = notes.join(name);
-        let file = File::create_new(&path)?;
-        match disk::book(&file, 0, wanted, rules.step)? {
-            Booked::Bytes(booked) if booked < wanted => {
-                fs::remove_file(path)?;
-                Ok(None)
-            }
-            _ => Ok(Some((path, Added::new(file, size)))),
-        }
+        let file = disk::create_booked(&path, wanted, wanted, rules.step)?;
+        Ok(file.map(|(file, _)| (path, Added::new(file, size))))
     }
 
     /// Marks a recording as deleted. It takes its room until [`Library::delete_discarded`], or until the room is needed.
@@ -581,18 +575,15 @@ impl Library {
         }
         if !recording.exists() {
             fs::create_dir(recording)?;
-            File::create(recording.join(MARK))?;
         }
-        let path = recording.join(name);
-        let file = File::create_new(&path)?;
-        let (room, is_booked) = match disk::book(&file, 0, fitting, rules.step)? {
+        File::create(recording.join(MARK))?;
+        let Some((file, booked)) = disk::create_booked(&recording.join(name), fitting, least, rules.step)? else {
+            return Ok(None);
+        };
+        let (room, is_booked) = match booked {
             Booked::Bytes(booked) => (booked, true),
             Booked::Impossible => (fitting, false),
         };
-        if room < least {
-            fs::remove_file(path)?;
-            return Ok(None);
-        }
         shared.unpaid = shared.unpaid.saturating_sub(room);
         Ok(Some(Part { file, name: name.to_owned(), written: 0, room, is_booked }))
     }
