@@ -240,7 +240,7 @@ fn json(value: &impl serde::Serialize) -> String {
 fn recordings_json() -> String {
     json(&[Recording {
         channel: "nightferry".to_owned(),
-        started: "2026-12-27T20:04:00-05:00".parse::<chrono::DateTime<chrono::Utc>>().expect("a time").into(),
+        started: "2026-12-27T20:04:00-05:00".parse().expect("a time"),
         seconds: 5421.0,
         bytes: 5_640_000_000,
         title: "Seahorse valley, the long way".to_owned(),

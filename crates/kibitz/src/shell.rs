@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use std::{env, thread};
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Local};
+use chrono::{DateTime, FixedOffset, Local};
 use clap::Subcommand;
 use gpui::FontFallbacks;
 use recorder::{Library, Room};
@@ -75,7 +75,7 @@ pub struct Recording {
     /// The channel.
     pub channel: String,
     /// When it began.
-    pub started: DateTime<Local>,
+    pub started: DateTime<FixedOffset>,
     /// Its length.
     pub seconds: f64,
     /// The room that it takes.
@@ -170,7 +170,7 @@ pub fn recordings_in(library: &Library) -> io::Result<Vec<Recording>> {
         let about = read_about(&saved.folder);
         Recording {
             channel: saved.name,
-            started: saved.started.into(),
+            started: DateTime::<Local>::from(saved.started).fixed_offset(),
             seconds: saved.seconds,
             bytes: saved.size,
             title: about.title.to_string(),
