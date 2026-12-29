@@ -214,16 +214,17 @@ impl App {
     }
 
     fn press_media_key(&mut self, event: &MediaControlEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(self.watched()) else { return };
-        let is_paused = is_paused(tab);
+        let paused = self.tabs.get(self.watched()).map(is_paused);
         match event {
             MediaControlEvent::Toggle => self.do_now(Command::Pause, window, cx),
-            MediaControlEvent::Play if is_paused => self.do_now(Command::Pause, window, cx),
-            MediaControlEvent::Pause | MediaControlEvent::Stop if !is_paused => self.do_now(Command::Pause, window, cx),
+            MediaControlEvent::Play if paused == Some(true) => self.do_now(Command::Pause, window, cx),
+            MediaControlEvent::Pause | MediaControlEvent::Stop if paused == Some(false) => {
+                self.do_now(Command::Pause, window, cx);
+            }
             MediaControlEvent::Next => self.do_now(Command::NextChannel, window, cx),
             MediaControlEvent::Previous => self.do_now(Command::PreviousChannel, window, cx),
             MediaControlEvent::Raise => window.activate_window(),
-            MediaControlEvent::Quit => cx.quit(),
+            MediaControlEvent::Quit => self.quit(window, cx),
             _ => {}
         }
     }
@@ -790,4 +791,23 @@ impl App {
 
 fn is_paused(tab: &Tab) -> bool {
     tab.screen.as_ref().is_some_and(|screen| screen.is_paused())
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::app::trial::Trial;
+
+    #[gpui::test]
+    fn a_recording_goes_on_when_the_desktop_ends_the_player(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &[], cx);
+        let app = trial.app(|app, window, cx| {
+            app.record("ferry", cx).expect("a recording");
+            app.press_media_key(&MediaControlEvent::Quit, window, cx);
+            cx.entity()
+        });
+        assert!(app.read_with(&trial.cx, |app, _| !app.has_window && app.desk.records("ferry")));
+    }
 }
