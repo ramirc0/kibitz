@@ -14,6 +14,9 @@ use recorder::free_space_lately;
 /// Bytes after which a new file begins. The one before it stays, so the log takes twice as much at most.
 const FULL: u64 = 5_000_000;
 
+/// What is logged: all that the app notes, and warnings of everything else.
+const LOGGED: &str = concat!("warn,", env!("CARGO_PKG_NAME"), "=info");
+
 /// The log of this run.
 #[derive(Clone, Default)]
 pub struct Log(Arc<Mutex<Option<LogFile>>>);
@@ -23,7 +26,7 @@ impl Log {
     pub fn start() -> Self {
         let log = Self::default();
         let target = Target::Pipe(Box::new(log.clone()));
-        Builder::from_env(Env::default().default_filter_or("warn,app=info")).target(target).init();
+        Builder::from_env(Env::default().default_filter_or(LOGGED)).target(target).init();
         panic::set_hook(Box::new(|crash| log::error!("{crash}\n{}", Backtrace::force_capture())));
         log
     }
@@ -95,6 +98,16 @@ mod tests {
 
     fn folder(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("log-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn what_the_app_notes_is_logged() {
+        let logger = Builder::new().parse_filters(LOGGED).build();
+        let is_logged = |target| {
+            log::Log::enabled(&logger, &log::Metadata::builder().level(log::Level::Info).target(target).build())
+        };
+        assert!(is_logged(module_path!()));
+        assert!(!is_logged("zbus::proxy"));
     }
 
     #[test]
