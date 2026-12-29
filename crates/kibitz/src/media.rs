@@ -23,7 +23,7 @@ pub struct MediaKeys {
 impl MediaKeys {
     /// Listens to the media keys, if the system has them.
     pub fn listen() -> Option<(Self, UnboundedReceiver<MediaControlEvent>)> {
-        let config = PlatformConfig { display_name: "Kibitz", dbus_name: env!("CARGO_PKG_NAME"), hwnd: None };
+        let config = PlatformConfig { display_name: "Kibitz", dbus_name: env!("CARGO_BIN_NAME"), hwnd: None };
         let (sender, events) = unbounded();
         let listen = || {
             let mut controls = MediaControls::new(config)?;

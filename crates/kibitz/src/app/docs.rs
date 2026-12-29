@@ -1,6 +1,6 @@
 //! Writes the docs in `docs`, and checks that they say what the program does.
 //!
-//! The pages are in `crates/kibitz/docs/pages`. `UPDATE_DOCS=1 cargo test -p kibitz docs` writes them again.
+//! The pages are in `crates/kibitz/docs/pages`. `UPDATE_DOCS=1 cargo test -p kibitz-gpui docs` writes them again.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -210,7 +210,7 @@ fn shell_tables() -> String {
             .collect();
         if rows.is_empty() { String::new() } else { table(&["", ""], rows) }
     };
-    let name = env!("CARGO_PKG_NAME");
+    let name = env!("CARGO_BIN_NAME");
     let mut text = format!("<h2 id=\"app\"><code>{name} [CHANNELS]</code></h2>\n{}", options(&app));
     for command in app.get_subcommands().filter(|command| command.get_name() != "help") {
         let about = prose(&command.get_about().map(ToString::to_string).unwrap_or_default());
@@ -295,7 +295,7 @@ fn page(file: &str, title: &str) -> String {
         let _ = write!(menu, "<a href=\"{other}.html\"{current}>{name}</a>");
     }
     let made: [Made; 11] = [
-        ("app", || env!("CARGO_PKG_NAME").to_owned()),
+        ("app", || env!("CARGO_BIN_NAME").to_owned()),
         ("settings", settings_tables),
         ("keys", command_tables),
         ("words", words),
@@ -340,7 +340,7 @@ fn the_docs_are_up_to_date() {
             fs::write(&path, text).expect("a page");
         } else {
             let is_same = fs::read_to_string(&path).is_ok_and(|written| written == text);
-            assert!(is_same, "{} is old: UPDATE_DOCS=1 cargo test -p kibitz docs", path.display());
+            assert!(is_same, "{} is old: UPDATE_DOCS=1 cargo test -p kibitz-gpui docs", path.display());
         }
     }
 }

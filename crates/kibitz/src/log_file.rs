@@ -15,7 +15,7 @@ use recorder::free_space_lately;
 const FULL: u64 = 5_000_000;
 
 /// What is logged: all that the app notes, and warnings of everything else.
-const LOGGED: &str = concat!("warn,", env!("CARGO_PKG_NAME"), "=info");
+const LOGGED: &str = concat!("warn,", env!("CARGO_BIN_NAME"), "=info");
 
 /// The log of this run.
 #[derive(Clone, Default)]

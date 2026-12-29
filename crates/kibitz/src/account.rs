@@ -33,7 +33,7 @@ pub struct Code {
 
 /// Keeps a text in the system keyring, or deletes it. This can wait for the viewer to unlock the keyring.
 fn keep(name: &str, text: Option<&str>) -> Result<()> {
-    let entry = keyring::Entry::new(env!("CARGO_PKG_NAME"), name)?;
+    let entry = keyring::Entry::new(env!("CARGO_BIN_NAME"), name)?;
     match text {
         Some(text) => entry.set_password(text)?,
         None => match entry.delete_credential() {
@@ -45,7 +45,7 @@ fn keep(name: &str, text: Option<&str>) -> Result<()> {
 }
 
 fn kept(name: &str) -> Result<String> {
-    Ok(keyring::Entry::new(env!("CARGO_PKG_NAME"), name)?.get_password()?)
+    Ok(keyring::Entry::new(env!("CARGO_BIN_NAME"), name)?.get_password()?)
 }
 
 /// Runs work that can wait for a long time beside everything else.

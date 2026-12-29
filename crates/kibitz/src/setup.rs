@@ -59,7 +59,7 @@ pub fn config_folder() -> PathBuf {
 /// The folder of this app inside the one that `variable` names, or else inside `usual` in the home folder.
 fn system_folder(variable: &str, usual: &str) -> PathBuf {
     let set = env::var_os(variable).map(PathBuf::from).filter(|folder| folder.is_absolute());
-    set.unwrap_or_else(|| env::home_dir().unwrap_or_default().join(usual)).join(env!("CARGO_PKG_NAME"))
+    set.unwrap_or_else(|| env::home_dir().unwrap_or_default().join(usual)).join(env!("CARGO_BIN_NAME"))
 }
 
 /// The path that `~/` begins in the home folder.
