@@ -10,6 +10,7 @@ use anyhow::Result;
 use ffmpeg_next::Packet;
 
 use crate::decoder::Decoder;
+use crate::log_file::Problem;
 use crate::moment::{Clock, Moment};
 use crate::picture::Picture;
 use crate::segment::{Facts, Segment, Shelf};
@@ -171,16 +172,13 @@ fn needed_from(packets: &[Packet], moment: Moment) -> &[Packet] {
 fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue) {
     let mut decoding = Decoding { clock, queue, decoder: None, newest: Moment(i64::MIN) };
     let mut next: Option<Moment> = None;
-    let (mut has_waited, mut problem) = (false, String::new());
+    let (mut has_waited, mut problem) = (false, Problem::default());
     while !queue.stopped() {
         let is_showing = queue.showing.load(Ordering::Relaxed);
         let Some((segment, follows)) = segment_after(next, shelf, clock, is_showing, &mut has_waited) else { continue };
-        let now = decoding.play(&segment, follows).map_or_else(|error| format!("{error:#}"), |()| String::new());
-        // What keeps one segment from being decoded can be the same for all of them.
-        if now != problem && !now.is_empty() {
-            log::error!("{} cannot be decoded: {now}", shelf.name);
+        if let Some(problem) = problem.if_new(&decoding.play(&segment, follows)) {
+            log::error!("{} cannot be decoded: {problem}", shelf.name);
         }
-        problem = now;
         next = Some(segment.end());
     }
 }

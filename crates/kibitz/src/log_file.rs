@@ -59,6 +59,20 @@ impl Write for Log {
     }
 }
 
+/// Why something failed the last time, to log it only once while it fails in the same way.
+#[derive(Default)]
+pub struct Problem(String);
+
+impl Problem {
+    /// Why this try failed, unless the one before it failed for the same reason.
+    pub fn if_new<T>(&mut self, tried: &anyhow::Result<T>) -> Option<String> {
+        let now = tried.as_ref().map_or_else(|error| format!("{error:#}"), |_| String::new());
+        let is_new = !now.is_empty() && now != self.0;
+        self.0.clone_from(&now);
+        is_new.then_some(now)
+    }
+}
+
 struct LogFile {
     path: PathBuf,
     file: File,
@@ -108,6 +122,16 @@ mod tests {
         };
         assert!(is_logged(module_path!()));
         assert!(!is_logged("zbus::proxy"));
+    }
+
+    #[test]
+    fn the_same_problem_is_logged_once_in_a_row() {
+        let mut problem = Problem::default();
+        let mut is_logged = |tried: anyhow::Result<()>| problem.if_new(&tried).is_some();
+        let offline = || Err(anyhow::anyhow!("offline"));
+        assert!(is_logged(offline()) && !is_logged(offline()));
+        assert!(is_logged(Err(anyhow::anyhow!("no network"))) && is_logged(offline()));
+        assert!(!is_logged(Ok(())) && is_logged(offline()));
     }
 
     #[test]
