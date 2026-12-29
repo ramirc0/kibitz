@@ -1,5 +1,6 @@
 //! Live channels on Twitch: which qualities they offer, and following one of them.
 
+use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
@@ -9,8 +10,9 @@ use anyhow::{Context, Result, bail};
 use player::access::{self, PlaybackAuth};
 use player::adblock::{AdBlocker, AdStatus};
 use player::hls::{self, MediaPlaylist, Variant};
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, Response};
 
+use crate::log_file::Problem;
 use crate::moment::Moment;
 use crate::segment::{Segment, Shelf, Trouble};
 use crate::source::Quality;
@@ -18,8 +20,14 @@ use crate::source::Quality;
 /// Seconds between two looks at a playlist. Twitch adds a segment every two seconds.
 const PLAYLIST_INTERVAL: f64 = 1.0;
 
-/// Refused requests in a row after which a stream counts as over.
+/// Refused requests in a row that a stream survives.
 const PATIENCE: u32 = 5;
+
+/// How long Twitch may be silent before a request starts over. The picture is further behind than that.
+const SILENCE: Duration = Duration::from_secs(6);
+
+/// Bytes after which a download looks whether it is still wanted.
+const PIECE: u64 = 1 << 16;
 
 /// How long the archive of a channel is left alone after it did not help.
 const ARCHIVE_RETRY: Duration = Duration::from_secs(60);
@@ -74,6 +82,11 @@ fn website_token() -> Option<PlaybackAuth> {
     Some(PlaybackAuth { client_id: access::WEB_CLIENT_ID.to_owned(), token })
 }
 
+/// Asks Twitch over connections of its own.
+fn client() -> Result<Client> {
+    Ok(Client::builder().user_agent(access::USER_AGENT).timeout(SILENCE).build()?)
+}
+
 /// A session that Twitch opened for one channel.
 pub struct Session {
     channel: String,
@@ -87,7 +100,7 @@ pub struct Session {
 impl Session {
     /// Asks Twitch for the stream of `channel`.
     pub fn open(channel: &str) -> Result<Self> {
-        let client = access::http_client();
+        let client = client()?;
         let mut parameters = access::usher_params();
         // More than 1080p comes only in the newer formats.
         parameters.retain(|(name, _)| name != "supported_codecs");
@@ -116,11 +129,11 @@ impl Session {
     }
 
     /// The archive of the stream that runs now, in the quality of `variant` or the closest one.
-    fn archive_url(&self, variant: &Variant) -> Result<String> {
-        let id = access::live_recording_archive_id(&self.client, &self.channel)?.context("the channel keeps none")?;
-        let token = access::vod_access_token(&self.client, &self.device, &id, website_token().as_slice())?;
+    fn archive_url(&self, client: &Client, variant: &Variant) -> Result<String> {
+        let id = access::live_recording_archive_id(client, &self.channel)?.context("the channel keeps none")?;
+        let token = access::vod_access_token(client, &self.device, &id, website_token().as_slice())?;
         let master = access::vod_master_url(&id, &self.parameters, &token);
-        let answer = self.client.get(&master).send().and_then(reqwest::blocking::Response::error_for_status);
+        let answer = client.get(&master).send().and_then(Response::error_for_status);
         let mut variants = hls::parse_master(&answer.map_err(reqwest::Error::without_url)?.text()?, &master);
         variants.retain(|variant| !variant.is_audio_only());
         let lines = |variant: &Variant| variant.resolution.map_or(0, |(_, height)| height);
@@ -139,6 +152,7 @@ impl Session {
         blocker.set_target_variant(variant);
         let result = Feed {
             session: self,
+            client: self.client.clone(),
             blocker,
             variant,
             shelf,
@@ -149,6 +163,7 @@ impl Session {
             archive: Archive::default(),
             wants_best: quality == Quality::Recorded,
             refusals: 0,
+            lost: None,
             looks: 0,
             ended,
         }
@@ -214,6 +229,7 @@ impl Archive {
 /// Brings the segments of one quality from Twitch to a shelf.
 struct Feed<'a> {
     session: &'a Session,
+    client: Client,
     blocker: AdBlocker,
     variant: &'a Variant,
     shelf: &'a Shelf,
@@ -229,6 +245,8 @@ struct Feed<'a> {
     wants_best: bool,
     /// How many requests in a row were refused.
     refusals: u32,
+    /// Since when no request works.
+    lost: Option<Instant>,
     /// How many playlists came since the newest segment.
     looks: u32,
     ended: &'a AtomicBool,
@@ -236,28 +254,45 @@ struct Feed<'a> {
 
 impl Feed<'_> {
     fn run(mut self) -> Result<()> {
-        let mut lost = None;
+        let mut problem = Problem::default();
         while !self.ended.load(Ordering::Relaxed) {
             let started = Instant::now();
-            match self.catch_up() {
+            let result = self.look();
+            if let Some(problem) = problem.if_new(&result) {
+                log::info!("{} in {}: {problem}", self.session.channel, self.variant.name);
+            }
+            match result {
                 Ok(true) => return Ok(()),
                 Ok(false) => {
-                    (self.refusals, lost) = (0, None);
                     self.shelf.note_trouble(self.ad_trouble());
                     self.shelf.begin();
                 }
-                Err(error) if self.refusals == PATIENCE => return Err(error),
-                Err(error) => {
-                    // Without a connection, the stream may well go on.
-                    self.refusals += u32::from(!is_unreachable(&error));
-                    self.shelf.note_trouble(Some(Trouble::Lost(*lost.get_or_insert(started))));
-                    log::info!("{} in {}: {error:#}", self.session.channel, self.variant.name);
-                }
+                Err(error) if self.refusals > PATIENCE => return Err(error),
+                Err(_) => self.shelf.note_trouble(self.lost.map(Trouble::Lost)),
             }
             let rest = PLAYLIST_INTERVAL - started.elapsed().as_secs_f64();
             thread::sleep(Duration::from_secs_f64(rest.max(0.0)));
         }
         Ok(())
+    }
+
+    /// Catches up, and notes how that went.
+    fn look(&mut self) -> Result<bool> {
+        let started = Instant::now();
+        let result = self.catch_up();
+        match &result {
+            Ok(_) => (self.refusals, self.lost) = (0, None),
+            Err(error) => {
+                if !is_unreachable(error) {
+                    self.refusals += 1;
+                } else if self.lost.is_none() {
+                    // The other connections are likely to be silent too.
+                    self.client = client()?;
+                }
+                self.lost.get_or_insert(started);
+            }
+        }
+        result
     }
 
     /// Fetches the segments that are new in the playlist. Says whether the stream is over.
@@ -311,7 +346,7 @@ impl Feed<'_> {
     fn playlist(&mut self) -> Result<MediaPlaylist> {
         let text = String::from_utf8(self.fetch(&self.variant.url)?)?;
         let before = self.blocker.status.clone();
-        let text = self.blocker.process(&self.session.client, text);
+        let text = self.blocker.process(&self.client, text);
         self.note_ads(&before);
         self.archive.is_used = false;
         let mut playlist = hls::parse_media(&text, &self.variant.url);
@@ -369,7 +404,7 @@ impl Feed<'_> {
     fn archived(&mut self) -> Result<MediaPlaylist> {
         let url = match &self.archive.url {
             Some(url) => url.clone(),
-            None => self.session.archive_url(self.variant)?,
+            None => self.session.archive_url(&self.client, self.variant)?,
         };
         let text = String::from_utf8(self.fetch(&url)?)?;
         let mut playlist = hls::parse_media(&text, &url);
@@ -422,10 +457,14 @@ impl Feed<'_> {
         Ok(self.head.as_ref().map(|head| head.bytes.clone()).unwrap_or_default())
     }
 
+    /// Downloads this. It takes as long as something comes and somebody wants it.
     fn fetch(&self, url: &str) -> Result<Vec<u8>> {
-        let answer = self.session.client.get(url).send().and_then(|answer| answer.error_for_status()?.bytes());
+        let answer = self.client.get(url).send().and_then(Response::error_for_status);
         // The addresses are signed, so they stay out of the log.
-        Ok(answer.map_err(reqwest::Error::without_url)?.to_vec())
+        let mut answer = answer.map_err(reqwest::Error::without_url)?;
+        let mut bytes = Vec::new();
+        while answer.by_ref().take(PIECE).read_to_end(&mut bytes)? > 0 && !self.ended.load(Ordering::Relaxed) {}
+        Ok(bytes)
     }
 }
 
@@ -440,9 +479,9 @@ fn trouble_in(status: &AdStatus, is_large: bool) -> Option<Trouble> {
     }
 }
 
-/// Whether a request got no answer at all.
+/// Whether a request got no answer, or only a part of one.
 pub fn is_unreachable(error: &anyhow::Error) -> bool {
-    error.downcast_ref::<reqwest::Error>().is_some_and(|error| error.status().is_none())
+    error.is::<io::Error>() || error.downcast_ref::<reqwest::Error>().is_some_and(|error| error.status().is_none())
 }
 
 /// Whether something is missing between `next` and what a playlist still has.
@@ -513,7 +552,9 @@ fn new_segments(playlist: &MediaPlaylist, next: Option<Moment>) -> Vec<(Moment, 
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU32;
 
     use super::*;
     use crate::segment::Arrived;
@@ -558,40 +599,46 @@ mod tests {
         hls::parse_media(PLAYLIST, "https://example.com/")
     }
 
-    /// Serves a playlist with five segments, of which one is not there. Returns the address of the playlist.
-    fn serve_without(missing: &'static str) -> String {
+    /// Answers requests on a port of its own. Returns its address.
+    fn serve(answer: impl Fn(&str, &mut TcpStream) + Send + Sync + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-        let address = format!("http://{}/playlist", listener.local_addr().expect("an address"));
+        let address = format!("http://{}", listener.local_addr().expect("an address"));
+        let answer = Arc::new(answer);
         thread::spawn(move || {
             for mut connection in listener.incoming().flatten() {
-                let request = BufReader::new(&connection).lines().next().expect("a request").expect("text");
-                let (status, answer) = match request.split(' ').nth(1).expect("a path") {
-                    "/playlist" => ("200 OK", PLAYLIST.as_bytes()),
-                    path if path == missing => ("404 Not Found", &[][..]),
-                    _ => ("200 OK", &include_bytes!("../tests/files/stage/ferry/three-keyframes.ts")[..]),
-                };
-                let head =
-                    format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len());
-                connection.write_all(&[head.as_bytes(), answer].concat()).expect("somebody who listens");
+                let answer = answer.clone();
+                thread::spawn(move || {
+                    let mut lines = BufReader::new(connection.try_clone().expect("a connection")).lines();
+                    while let Some(Ok(request)) = lines.next() {
+                        lines.by_ref().take_while(|line| line.as_ref().is_ok_and(|line| !line.is_empty())).count();
+                        answer(request.split(' ').nth(1).expect("a path"), &mut connection);
+                    }
+                });
             }
         });
         address
     }
 
-    #[test]
-    fn a_segment_that_twitch_refuses_is_left_out() {
-        let url = serve_without("/2.ts");
-        let variant = &hls::parse_master(&format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n{url}\n"), &url)[0];
-        let session = Session {
-            channel: "test".to_owned(),
-            client: access::http_client(),
-            device: String::new(),
-            parameters: Vec::new(),
-            variants: Vec::new(),
-        };
+    /// Sends an answer in this many pieces, with a pause before each.
+    fn send(connection: &mut TcpStream, status: &str, bytes: &[u8], pieces: usize) {
+        let _ = write!(connection, "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n", bytes.len());
+        for piece in bytes.chunks(bytes.len().div_ceil(pieces).max(1)) {
+            thread::sleep(Duration::from_millis(if pieces > 1 { 40 } else { 0 }));
+            let _ = connection.write_all(piece);
+        }
+    }
+
+    const VIDEO: &[u8] = include_bytes!("../tests/files/stage/ferry/three-keyframes.ts");
+
+    /// Follows the playlist at `url` until the test is over.
+    fn follow(url: &str, client: Client, test: impl FnOnce(&Shelf, &mut Feed)) {
+        let variant = &hls::parse_master(&format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n{url}\n"), url)[0];
+        let (device, parameters, variants) = (String::new(), Vec::new(), Vec::new());
+        let session = Session { channel: "test".to_owned(), client: client.clone(), device, parameters, variants };
         let (shelf, ended) = (Shelf::new(60.0, None, String::new()), AtomicBool::new(false));
         let mut feed = Feed {
             session: &session,
+            client,
             blocker: AdBlocker::new(true, "test", Vec::new(), String::new(), Vec::new()),
             variant,
             shelf: &shelf,
@@ -602,17 +649,78 @@ mod tests {
             archive: Archive::default(),
             wants_best: false,
             refusals: 0,
+            lost: None,
             looks: 0,
             ended: &ended,
         };
-        while feed.refusals < PATIENCE {
-            assert!(feed.catch_up().is_err(), "it may come after all");
-            feed.refusals += 1;
-        }
-        assert!(!feed.catch_up().expect("the segments after it"));
-        let starts: Vec<i64> =
-            shelf.stretch(Moment(0), Moment(i64::MAX)).iter().map(|segment| segment.start().0 / 1_000_000).collect();
-        assert_eq!(starts, [0, 2, 6, 8]);
+        test(&shelf, &mut feed);
+    }
+
+    fn arrived(shelf: &Shelf) -> Vec<i64> {
+        shelf.stretch(Moment(0), Moment(i64::MAX)).iter().map(|segment| segment.start().0 / 1_000_000).collect()
+    }
+
+    #[test]
+    fn a_segment_that_twitch_refuses_is_left_out() {
+        let address = serve(|path, connection| match path {
+            "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
+            "/2.ts" => send(connection, "404 Not Found", b"", 1),
+            _ => send(connection, "200 OK", VIDEO, 1),
+        });
+        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+            while feed.refusals < PATIENCE {
+                assert!(feed.look().is_err(), "it may come after all");
+            }
+            assert!(!feed.look().expect("the segments after it"));
+            assert_eq!(arrived(shelf), [0, 2, 6, 8]);
+        });
+    }
+
+    #[test]
+    fn after_a_silent_connection_no_other_one_is_trusted() {
+        // Like after a change of networks: nothing comes from the connections that were open before.
+        static UNANSWERED: AtomicU32 = AtomicU32::new(0);
+        static NETWORK: AtomicU32 = AtomicU32::new(0);
+        thread_local!(static OPENED_IN: u32 = NETWORK.load(Ordering::Relaxed));
+        let is_silent = || OPENED_IN.with(|network| *network) != NETWORK.load(Ordering::Relaxed);
+        let segments = serve(move |_, connection| {
+            if is_silent() {
+                UNANSWERED.fetch_add(1, Ordering::Relaxed);
+            } else {
+                send(connection, "200 OK", VIDEO, 1);
+            }
+        });
+        let first: String = PLAYLIST.lines().take(4).map(|line| format!("{line}\n")).collect();
+        let playlists = serve(move |_, connection| {
+            let text = if NETWORK.load(Ordering::Relaxed) == 0 { &first } else { PLAYLIST };
+            if is_silent() {
+                UNANSWERED.fetch_add(1, Ordering::Relaxed);
+            } else {
+                send(connection, "200 OK", text.replace("live\n", &format!("live\n{segments}/")).as_bytes(), 1);
+            }
+        });
+        let client = Client::builder().timeout(Duration::from_millis(200)).build().expect("a client");
+        follow(&format!("{playlists}/playlist"), client, |shelf, feed| {
+            feed.look().expect("the first network");
+            assert_eq!(arrived(shelf), [0]);
+            NETWORK.store(1, Ordering::Relaxed);
+            while feed.look().is_err() {}
+            assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
+            assert_eq!(UNANSWERED.load(Ordering::Relaxed), 1);
+        });
+    }
+
+    #[test]
+    fn a_segment_that_comes_slowly_is_not_given_up() {
+        let address = serve(|path, connection| match path {
+            "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
+            _ => send(connection, "200 OK", VIDEO, 6),
+        });
+        let client = Client::builder().timeout(Duration::from_millis(150)).build().expect("a client");
+        follow(&format!("{address}/playlist"), client, |shelf, feed| {
+            assert!(feed.look().is_ok(), "something always comes");
+            assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
+        });
     }
 
     fn starts(next: Option<Moment>) -> Vec<i64> {
