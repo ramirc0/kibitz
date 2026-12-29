@@ -90,7 +90,10 @@ impl Trial {
 impl Drop for Trial {
     fn drop(&mut self) {
         // The threads of the channels go on for a moment, and would create folders again.
-        let _ = self.window.update(&mut self.cx, |app, _, _| app.past.delete());
+        let _ = self.window.update(&mut self.cx, |app, window, _| {
+            app.past.delete();
+            window.remove_window();
+        });
         let _ = fs::remove_dir_all(&self.folder).or_else(|_| fs::remove_dir_all(&self.folder));
     }
 }

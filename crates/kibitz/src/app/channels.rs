@@ -1,9 +1,11 @@
 //! The open channels on screen: as tabs, as a list, as stills, as a wall, and what is on.
 
+use std::cell::Cell;
+
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, ScrollEvent, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Window, black, div, img,
-    prelude::FluentBuilder, px, relative,
+    AnyElement, Context, Div, EntityId, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, ScrollEvent, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement, Styled,
+    Window, black, div, img, prelude::FluentBuilder, px, relative,
 };
 
 use super::elements::{
@@ -34,6 +36,21 @@ const NARROW_HEADER: f32 = 620.0;
 
 /// Parts that a row of stills is divided into at least.
 const STILLS: usize = 6;
+
+/// How far the list of open channels is scrolled.
+#[derive(Default)]
+pub(super) struct Switcher {
+    scroll: ScrollHandle,
+    /// The channel that it was scrolled to last, and the size of the window at that time.
+    shown: Cell<(Option<EntityId>, Size<Pixels>)>,
+}
+
+impl Switcher {
+    /// Lets the next drawing bring the current channel into sight, wherever it is now.
+    pub(super) fn follow(&self) {
+        self.shown.take();
+    }
+}
 
 /// The cells of a wall. The large picture covers `large` of them along both sides.
 #[derive(Debug, PartialEq)]
@@ -94,8 +111,20 @@ impl App {
         marks
     }
 
-    pub(super) fn tabs(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let mut row = div().size_full().flex().overflow_hidden().text_size(theme.size).line_height(theme.line_height);
+    /// Lets a list of the open channels scroll, and brings the current one into sight when the viewer goes there or the
+    /// window gets another size. There are as many parts in front of the first channel as `before` says.
+    fn follow_current(&self, list: Stateful<Div>, before: usize) -> Stateful<Div> {
+        let Switcher { scroll, shown } = &self.switcher;
+        let now = (self.tabs.get(self.current).map(|tab| tab.room.entity_id()), self.size);
+        if shown.replace(now) != now {
+            scroll.scroll_to_item(before + self.current);
+        }
+        list.track_scroll(scroll)
+    }
+
+    pub(super) fn tabs(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let row = div().id("tabs").size_full().flex().overflow_x_scroll();
+        let mut row = self.follow_current(row, 0).text_size(theme.size).line_height(theme.line_height);
         if theme.radius > px(0.0) {
             row = row.p(theme.scaled(6.0)).gap(theme.scaled(4.0));
         }
@@ -129,6 +158,7 @@ impl App {
                     cx.listener(move |app, _, window, cx| app.close_at(index, window, cx)),
                 );
             if is_current {
+                one = one.debug_selector(|| "current channel".to_owned());
                 one = match theme.current_tab {
                     CurrentTab::Picked => one.bg(theme.picked).text_color(theme.text),
                     CurrentTab::Filled => one.bg(theme.current).text_color(theme.on_current),
@@ -213,10 +243,7 @@ impl App {
             .child(quiet_key(self.key_of(&Command::PickChannel), theme));
         let more =
             self.button("more-channels", more, Command::PickChannel, cx).hover(|more| more.text_color(theme.text));
-        div()
-            .id("channels")
-            .size_full()
-            .overflow_y_scroll()
+        self.follow_current(div().id("channels").size_full().overflow_y_scroll(), 1)
             .text_size(theme.size)
             .line_height(theme.scaled(18.0))
             .px(if theme.radius > px(0.0) { theme.scaled(8.0) } else { px(0.0) })
@@ -234,6 +261,7 @@ impl App {
             || div().absolute().left_0().top(theme.scaled(6.0)).bottom(theme.scaled(6.0)).w(px(3.0)).bg(theme.current);
         let faces = self.tabs.iter().enumerate().map(|(index, tab)| {
             let row = row().id(("face", index)).cursor_pointer().hover(|row| row.bg(theme.picked));
+            let row = row.when(index == self.current, |row| row.debug_selector(|| "current channel".to_owned()));
             row.child(clickable(&self.areas.clickable, Target::Channel(index)))
                 .children((index == self.current).then(mark))
                 .child(self.face_of(tab, theme.scaled(30.0), theme, cx))
@@ -248,7 +276,8 @@ impl App {
             theme,
             cx,
         ));
-        div().id("channel-faces").size_full().overflow_y_scroll().py(theme.scaled(4.0)).children(faces).child(more)
+        let list = self.follow_current(div().id("channel-faces").size_full().overflow_y_scroll(), 0);
+        list.py(theme.scaled(4.0)).children(faces).child(more)
     }
 
     /// A channel with its face, its name, what it does and how many watch.
@@ -317,7 +346,7 @@ impl App {
         } else if is_current {
             row = row.bg(theme.picked);
         }
-        row
+        row.when(is_current, |row| row.debug_selector(|| "current channel".to_owned()))
     }
 
     /// The name of a channel over its picture.
@@ -421,8 +450,8 @@ impl App {
     pub(super) fn stills(&self, width: f32, height: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let is_column = height > width;
         let count = self.tabs.len();
-        let fitting =
-            if is_column { count } else { ((px(width) / theme.scaled(STILL)) as usize).clamp(1, count.max(1)) };
+        let fitting = if is_column { height * ASPECT / width } else { px(width) / theme.scaled(STILL) };
+        let fitting = (fitting as usize).clamp(1, count.max(1));
         let first = self.current.saturating_sub(fitting / 2).min(count - fitting.min(count));
         let mut area = div().size_full().flex().overflow_hidden().text_size(theme.size);
         if is_column {
@@ -434,6 +463,7 @@ impl App {
             let shade = div().absolute().inset_0().bg(black().opacity(0.25));
             if is_column {
                 let picture = picture.w_full().aspect_ratio(ASPECT).child(self.label_over(index, None, theme));
+                let picture = picture.when(is_current, |one| one.debug_selector(|| "current channel".to_owned()));
                 area = area.child(picture);
                 continue;
             }
@@ -712,7 +742,49 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+
+    use std::time::Duration;
+
+    use gpui::{TestAppContext, size};
+
     use super::*;
+    use crate::app::trial::Trial;
+    use crate::layout::Layout;
+
+    #[gpui::test]
+    fn the_current_channel_is_in_sight_among_many(cx: &mut TestAppContext) {
+        fn check(trial: &mut Trial, after: &str) {
+            for _ in 0..2 {
+                trial.app(|_, _, cx| cx.notify());
+                trial.pass(Duration::from_millis(20));
+            }
+            let current = trial.cx.debug_bounds("current channel").expect("the current channel");
+            let size = trial.app(|app, _, _| app.size);
+            assert!(current.left() >= px(0.0) && current.right() <= size.width, "{after}: {current:?}");
+            assert!(current.top() >= px(0.0) && current.bottom() <= size.height, "{after}: {current:?}");
+        }
+
+        let names: Vec<String> = (1..=60).map(|number| format!("channel_{number}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let list = include_str!("../../files/layouts/rail.kdl");
+        let tabs = include_str!("../../tests/files/layouts/strip.kdl");
+        let stills = "panes { row { picture; stills width=\"18%\" }; status }";
+        for (font, layout) in [("9", list), ("28", list), ("13", tabs), ("13", stills)] {
+            let mut trial = Trial::start(&format!("theme.font-size {font}"), &names, cx);
+            trial.app(|app, _, cx| {
+                app.setup.layouts = vec![("this".into(), Layout::read(layout).expect("a layout"))];
+                cx.notify();
+            });
+            for keys in ["6 0 g t", "5 0 < <", "3 g t", "5 0 > >", "1 g t", "5 0 g t"] {
+                trial.press(keys);
+                check(&mut trial, keys);
+            }
+            trial.app(|app, _, _| app.switcher = Switcher::default());
+            check(&mut trial, "a new start");
+            trial.cx.simulate_resize(size(px(1280.0), px(400.0)));
+            check(&mut trial, "a lower window");
+        }
+    }
 
     #[test]
     fn a_wall_has_a_cell_for_every_channel() {

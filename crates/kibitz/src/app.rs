@@ -68,6 +68,7 @@ use crate::source::Quality;
 use crate::theme::Theme;
 use crate::tray::{Tray, Wish};
 use card::Card;
+use channels::Switcher;
 use labels::Labels;
 use library_page::{LibraryPage, Replay};
 use options::Options;
@@ -279,6 +280,7 @@ pub struct App {
     second: Option<SharedString>,
     floating: Floating,
     areas: Areas,
+    switcher: Switcher,
     held: Option<Held>,
     /// Until when the controls show.
     mouse_until: Option<Instant>,
@@ -399,6 +401,7 @@ impl App {
             second: None,
             floating: Floating::default(),
             areas: Areas::default(),
+            switcher: Switcher::default(),
             held: None,
             mouse_until: None,
             is_mouse_on_picture: false,

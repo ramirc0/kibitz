@@ -671,6 +671,7 @@ impl App {
         let tab = self.tabs.remove(self.current);
         self.tabs.insert(place, tab);
         self.current = place;
+        self.switcher.follow();
     }
 
     fn reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
