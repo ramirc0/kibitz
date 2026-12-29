@@ -17,6 +17,7 @@ use crate::autostart::start_with_computer;
 use crate::awake::{Awake, has_mains};
 use crate::chat::Line;
 use crate::info::{Info, duration};
+use crate::log_file::Problem;
 use crate::moment::Moment;
 use crate::mp4;
 use crate::record::{Progress, RATE, Recorder, State};
@@ -54,6 +55,8 @@ pub struct Desk {
     has_worked: bool,
     /// Channels that the viewer stopped by hand. They are not recorded again before their next stream.
     stopped: Vec<String>,
+    /// Why channels are not recorded although the viewer wants that. It is tried again and again.
+    problems: BTreeMap<String, Problem>,
     looked: Instant,
     /// How much room there was at the last look.
     pub room: Option<Room>,
@@ -112,6 +115,7 @@ impl Desk {
             saving: 0,
             has_worked: false,
             stopped: Vec::new(),
+            problems: BTreeMap::new(),
             looked: Instant::now(),
             room: None,
             looked_at_room: None,
@@ -171,6 +175,7 @@ impl Desk {
     pub fn note_about(&mut self, channel: &str, info: &Info) {
         if info.since.is_none() {
             self.stopped.retain(|name| name != channel);
+            self.problems.remove(channel);
         } else if let Some(running) = self.running.get_mut(channel) {
             running.since = info.since;
             let about = Some((info.title.clone(), info.category.clone()));
@@ -341,16 +346,13 @@ impl App {
         if !is_wanted || info.since.is_none() || self.desk.records(name) || self.is_stopped(name) {
             return;
         }
-        match self.start_to_record(name, cx) {
-            Ok(()) => {
-                let title = format!("{} is recorded", info.name);
-                self.tell(Alert { title, text: info.title.to_string(), channel: Some(name.to_owned().into()) }, cx);
-            }
-            Err(error) => {
-                self.desk.stopped.push(name.to_owned());
-                let title = format!("{name} is not recorded");
-                self.tell(Alert { title, text: format!("{error:#}"), channel: None }, cx);
-            }
+        let started = self.start_to_record(name, cx);
+        if let Some(problem) = self.desk.problems.entry(name.to_owned()).or_default().if_new(&started) {
+            self.tell(Alert { title: format!("{} is not recorded", info.name), text: problem, channel: None }, cx);
+        }
+        if started.is_ok() {
+            let title = format!("{} is recorded", info.name);
+            self.tell(Alert { title, text: info.title.to_string(), channel: Some(name.to_owned().into()) }, cx);
         }
     }
 
@@ -569,6 +571,22 @@ mod tests {
     use super::*;
     use crate::app::trial::Trial;
     use crate::settings::{KEY_MENU, Setting, Value};
+
+    #[gpui::test]
+    fn a_wanted_recording_begins_once_its_disk_is_there(cx: &mut TestAppContext) {
+        let mut trial = Trial::start(r#"recording.auto "ferry""#, &[], cx);
+        let recordings = trial.folder.join("recordings");
+        let mut hear = || {
+            trial.app(|app, _, cx| {
+                app.hear_info("ferry", Info { since: Some(Utc::now()), ..Info::default() }, cx);
+                (app.desk.records("ferry"), app.alerts.len())
+            })
+        };
+        std::fs::remove_dir(&recordings).expect("not there yet");
+        assert_eq!([hear(), hear()], [(false, 1); 2], "one note is enough");
+        std::fs::create_dir(&recordings).expect("a folder");
+        assert_eq!(hear(), (true, 2));
+    }
 
     #[gpui::test]
     fn the_status_does_not_wait_for_the_disk(cx: &mut TestAppContext) {
