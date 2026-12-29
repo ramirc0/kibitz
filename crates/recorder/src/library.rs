@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -138,7 +139,7 @@ impl Drop for Playing {
 /// A folder with recordings.
 pub struct Library {
     folder: PathBuf,
-    device: u64,
+    device: AtomicU64,
     rules: Mutex<Rules>,
     shared: Mutex<Shared>,
 }
@@ -177,7 +178,7 @@ impl Library {
     /// ```
     pub fn open(folder: &Path, rules: Rules) -> io::Result<Arc<Self>> {
         let folder = folder.canonicalize()?;
-        let device = disk::device_of(&folder)?;
+        let device = disk::device_of(&folder)?.into();
         let library = Arc::new(Self { folder, device, rules: Mutex::new(rules), shared: Mutex::default() });
         for file in library.recordings()?.iter().flat_map(|recording| files_of(recording)).flatten() {
             give_back_unused(&file)?;
@@ -536,9 +537,17 @@ impl Library {
         Ok(goes)
     }
 
-    /// Whether the disk is still the one on which the library was opened.
+    /// Whether the disk is there. Without it, an empty folder can stay behind on another one.
+    ///
+    /// A disk that comes back can have another number, but it still has the recordings.
     pub(crate) fn is_there(&self) -> bool {
-        disk::device_of(&self.folder).is_ok_and(|device| device == self.device)
+        let Ok(device) = disk::device_of(&self.folder) else { return false };
+        let is_there = device == self.device.load(Ordering::Relaxed)
+            || self.recordings().is_ok_and(|recordings| !recordings.is_empty());
+        if is_there {
+            self.device.store(device, Ordering::Relaxed);
+        }
+        is_there
     }
 
     /// Bytes that recordings may still take: up to their limit, or down to the floor of the disk.
@@ -749,4 +758,34 @@ fn parts_of(recording: &Path) -> io::Result<Vec<PathBuf>> {
     }
     parts.sort();
     Ok(parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Outcome;
+
+    #[test]
+    fn a_disk_can_come_back_with_another_number() {
+        let folder = std::env::temp_dir().join(format!("recorder-number-{}", std::process::id()));
+        let away = folder.with_extension("away");
+        fs::create_dir(&folder).expect("a new folder");
+        let rules = Rules { limit: 1 << 20, floor: 0, step: 1 << 16, notes: 1 << 12, ..Rules::default() };
+        let library = Library::open(&folder, rules).expect("a folder");
+        let mut recording = library.record("channel", 500.0);
+        let mut write = |second| recording.write(&[0; 1000], second, 2.0).expect("a disk");
+        assert_eq!(write(0), Outcome::Saved);
+
+        library.device.store(0, Ordering::Relaxed);
+        fs::rename(&folder, &away).expect("unplugged");
+        fs::create_dir(&folder).expect("what stays behind");
+        assert_eq!(write(2), Outcome::DiskMissing);
+        assert_eq!(fs::read_dir(&folder).expect("a folder").count(), 0);
+
+        fs::remove_dir(&folder).expect("nothing in it");
+        fs::rename(&away, &folder).expect("plugged in again");
+        assert_eq!(write(4), Outcome::Saved);
+        assert_eq!(library.pieces::<i64>(recording.folder()).expect("an index").len(), 2);
+        fs::remove_dir_all(folder).expect("cleaned up");
+    }
 }

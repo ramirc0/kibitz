@@ -30,8 +30,17 @@ struct Beside {
 }
 
 impl Beside {
-    fn create(path: &Path) -> io::Result<Self> {
-        Ok(Self { file: File::options().append(true).create_new(true).open(path)?, written: 0, booked: 0 })
+    /// Makes a file, or goes on with one that is there.
+    fn open(path: &Path, library: &Library) -> io::Result<Self> {
+        let file = File::options().append(true).create(true).open(path)?;
+        let written = file.metadata()?.len();
+        // When a disk goes away, it can have booked room and half of a line.
+        disk::give_back(&file, written)?;
+        let mut beside = Self { file, written, booked: written };
+        if written > 0 {
+            beside.append(b"\n", library)?;
+        }
+        Ok(beside)
     }
 
     /// Books room for `size` more bytes. Says whether there was any.
@@ -130,15 +139,17 @@ impl Recording {
     /// See [`Library::record`].
     pub fn write(&mut self, segment: &[u8], key: i64, seconds: f64) -> io::Result<Outcome> {
         if !self.library.is_there() {
-            self.part = None;
             self.has_gap = true;
+            self.close_files();
             return Ok(Outcome::DiskMissing);
         }
         self.seen = (self.seen.0 + segment.len() as f64, self.seen.1 + seconds);
         let outcome = self.add(segment, key, seconds);
-        if !matches!(outcome, Ok(Outcome::Saved)) {
-            self.has_gap = true;
-            self.close_part()?;
+        self.has_gap = !matches!(outcome, Ok(Outcome::Saved));
+        match outcome {
+            Ok(Outcome::Saved) => {}
+            Ok(_) => self.close_part()?,
+            Err(_) => self.close_files(),
         }
         outcome
     }
@@ -195,9 +206,13 @@ impl Recording {
         if !self.notes.contains_key(name) {
             let notes = self.folder.join(NOTES);
             fs::create_dir_all(&notes)?;
-            self.notes.insert(name.to_owned(), Beside::create(&notes.join(name))?);
+            self.notes.insert(name.to_owned(), Beside::open(&notes.join(name), &self.library)?);
         }
-        self.notes.get_mut(name).map_or(Ok(false), |note| note.append(text, &self.library))
+        let written = self.notes.get_mut(name).map_or(Ok(false), |note| note.append(text, &self.library));
+        if written.is_err() {
+            self.notes.remove(name);
+        }
+        written
     }
 
     /// Books the next part, if there is room. After a stop, a whole part has to fit.
@@ -216,10 +231,18 @@ impl Recording {
             // Somebody may have deleted the folder, and everything in it.
             if self.index.is_none() || !index.exists() {
                 self.notes.clear();
-                self.index = Some(Beside::create(&index)?);
+                self.index = Some(Beside::open(&index, &self.library)?);
             }
         }
         Ok(())
+    }
+
+    /// Closes everything, for the next segment to open it again. What was open while a disk was away stays broken.
+    fn close_files(&mut self) {
+        // The room stays booked if this fails. Nothing is lost.
+        let _ = self.close_part();
+        self.index = None;
+        self.notes.clear();
     }
 
     /// Gives back the room that the current part did not use, and drops a segment that is not complete.
@@ -233,8 +256,43 @@ impl Recording {
 
 impl Drop for Recording {
     fn drop(&mut self) {
-        // The room stays booked if this fails. Nothing is lost.
-        let _ = self.close_part();
+        self.close_files();
         self.library.end(&self.folder);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Rules;
+
+    /// What is open on a disk that was unplugged stays broken when the disk is back.
+    #[test]
+    fn a_broken_file_is_opened_again() {
+        let folder = std::env::temp_dir().join(format!("recorder-broken-{}", std::process::id()));
+        fs::create_dir(&folder).expect("a new folder");
+        let rules = Rules { limit: 1 << 20, floor: 0, step: 1 << 16, notes: 1 << 12, ..Rules::default() };
+        let library = Library::open(&folder, rules).expect("a folder");
+        let mut recording = library.record("channel", 500.0);
+        let broken = || File::open("/dev/null").expect("a file that cannot be written");
+        let write = |recording: &mut Recording| recording.write(&[0; 1000], 0, 2.0);
+        assert_eq!(write(&mut recording).expect("a disk"), Outcome::Saved);
+        assert!(recording.write_note("chat", b"one\n").expect("a disk"));
+
+        recording.index.as_mut().expect("an index").file = broken();
+        write(&mut recording).expect_err("a broken index");
+        assert_eq!(write(&mut recording).expect("a disk"), Outcome::Saved);
+        recording.part.as_mut().expect("a part").file = broken();
+        write(&mut recording).expect_err("a broken part");
+        assert_eq!(write(&mut recording).expect("a disk"), Outcome::Saved);
+        assert_eq!(library.saved().expect("a list")[0].seconds, 6.0);
+
+        assert!(recording.write_note("chat", b"two\n").expect("a disk"));
+        recording.notes.get_mut("chat").expect("chat").file = broken();
+        recording.write_note("chat", b"three\n").expect_err("a broken file");
+        assert!(recording.write_note("chat", b"four\n").expect("a disk"));
+        let chat = fs::read_to_string(recording.folder().join("notes/chat")).expect("chat");
+        assert_eq!(chat.split_whitespace().collect::<Vec<_>>(), ["one", "two", "four"]);
+        fs::remove_dir_all(folder).expect("cleaned up");
     }
 }
