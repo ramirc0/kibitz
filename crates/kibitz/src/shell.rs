@@ -246,10 +246,13 @@ fn wait_for<T>(most: Duration, mut look: impl FnMut() -> Result<Option<T>>) -> R
 fn record(channel: &str) -> Result<()> {
     check_is_live(channel)?;
     let request = Request::Record(channel.to_owned());
-    if ask::<()>(&request)?.is_none() {
-        start_app()?;
-        wait_for(START, || ask::<()>(&request))?.context("The app does not start")?;
-    }
+    let is_new = match ask::<bool>(&request)? {
+        Some(is_new) => is_new,
+        None => {
+            start_app()?;
+            wait_for(START, || ask(&request))?.context("The app does not start")?
+        }
+    };
     let progress = wait_for(FIRST_SEGMENT, || {
         let status = ask::<Status>(&Request::Status)?.context("The app has quit")?;
         let running = status.recording.into_iter().find(|running| running.channel == channel);
@@ -263,7 +266,9 @@ fn record(channel: &str) -> Result<()> {
         Some(State::DiskMissing) => "The disk is gone",
         Some(State::Waiting | State::Offline | State::Ended) | None => "No video arrives",
     };
-    ask::<Vec<String>>(&Request::Stop(Some(channel.to_owned())))?;
+    if is_new {
+        ask::<Vec<String>>(&Request::Stop(Some(channel.to_owned())))?;
+    }
     bail!("{channel} is not recorded. {problem}")
 }
 

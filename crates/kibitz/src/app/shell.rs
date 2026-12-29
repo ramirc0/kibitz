@@ -9,12 +9,13 @@ use crate::instance::Answer;
 use crate::shell::{OpenTab, RunningRecording, Status, recordings_in};
 
 impl App {
-    /// Records a channel, unless that goes on already.
+    /// Records a channel, unless that goes on already. Answers whether this recording is new.
     pub fn answer_record(&mut self, name: &str, cx: &gpui::App) -> Answer {
-        if !self.desk.records(name) {
+        let is_new = !self.desk.records(name);
+        if is_new {
             self.record(name, cx).map_err(|error| format!("{error:#}"))?;
         }
-        Ok(().into())
+        Ok(is_new.into())
     }
 
     /// Ends the recording of a channel, or all recordings. Answers with their channels.
@@ -87,5 +88,20 @@ impl App {
             Some(problem) => Err(problem.to_string()),
             None => Ok(self.note.as_ref().map(|(note, _)| note.to_string()).into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use crate::app::trial::Trial;
+
+    /// A shell ends only what it began.
+    #[gpui::test]
+    fn a_shell_learns_whether_its_recording_is_new(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &[], cx);
+        let answers = [(); 2].map(|()| trial.app(|app, _, cx| app.answer_record("ferry", cx)));
+        assert_eq!(answers, [Ok(true.into()), Ok(false.into())]);
     }
 }
