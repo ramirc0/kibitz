@@ -395,20 +395,20 @@ pub fn write(file: &Path, setting: &Setting, value: Option<&Value>) -> anyhow::R
 }
 
 fn write_into(document: &mut KdlDocument, setting: &Setting, value: Option<&Value>) {
-    let place = document.nodes().iter().position(|node| renamed::setting(node.name().value()) == setting.path);
+    let is_about_it = |node: &KdlNode| renamed::setting(node.name().value()) == setting.path;
     let nodes = document.nodes_mut();
-    match (place, value) {
-        (Some(place), Some(value)) => {
-            let mut new = node(setting, value);
+    let Some(value) = value else { return nodes.retain(|node| !is_about_it(node)) };
+    let mut new = node(setting, value);
+    // The last line about an option counts.
+    match nodes.iter_mut().rfind(|node| is_about_it(node)) {
+        Some(old) => {
             // Its format holds the comments around it.
-            if let Some(format) = nodes[place].format() {
+            if let Some(format) = old.format() {
                 new.set_format(format.clone());
             }
-            nodes[place] = new;
+            *old = new;
         }
-        (None, Some(value)) => nodes.push(node(setting, value)),
-        (Some(place), None) => drop(nodes.remove(place)),
-        (None, None) => {}
+        None => nodes.push(new),
     }
 }
 
@@ -467,6 +467,15 @@ mod tests {
         assert_eq!(mistake.to_string(), "line 2: video.delay is a number from 4 to 30 s");
         assert!(Settings::read("chat.nothing 1").is_err());
         assert!(Settings::read("chat.deleted \"gone\"").is_err());
+    }
+
+    #[test]
+    fn a_change_counts_although_its_line_is_there_twice() {
+        let mut document = File::read("video.delay 8\nvideo.delay 10\n").expect("a file").document;
+        write_into(&mut document, &DELAY, Some(&Value::Amount(9.0)));
+        assert_eq!(Settings::read(&document.to_string()).expect("settings").amount(&DELAY), 9.0);
+        write_into(&mut document, &DELAY, None);
+        assert_eq!(document.to_string(), "");
     }
 
     #[test]
