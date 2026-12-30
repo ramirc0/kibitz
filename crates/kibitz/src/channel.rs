@@ -15,6 +15,7 @@ use crate::moment::{Clock, Moment};
 use crate::picture::Picture;
 use crate::playback::{Playback, Punctuality};
 use crate::segment::{Arrived, NOTICEABLE, Segment, Shelf, Trouble};
+use crate::sound::Heard;
 use crate::source::{Quality, Source};
 
 /// Seconds between the newest segment and the picture. Copies without ads come in pieces of ten seconds.
@@ -527,9 +528,10 @@ impl Screen {
         self.clock.due(Instant::now())
     }
 
-    /// The clock it runs on, and the segments with its sound.
-    pub fn sound(&self) -> (Arc<Shelf>, Arc<Clock>) {
-        (self.stream.warm.clone(), self.clock.clone())
+    /// What there is to hear.
+    pub fn sound(&self) -> Heard {
+        let full = self.full.as_ref().map(|full| full.shelf.clone());
+        Heard { warm: self.stream.warm.clone(), full, clock: self.clock.clone() }
     }
 
     /// What arrived between two moments, in the best quality that is there for all of it.

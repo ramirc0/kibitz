@@ -16,7 +16,7 @@ use ffmpeg_next::{ChannelLayout, codec, format, frame};
 use crate::decoder::have_one_format;
 use crate::log_file::Problem;
 use crate::moment::{Clock, Moment};
-use crate::segment::{Segment, Shelf};
+use crate::segment::{NOTICEABLE, Segment, Shelf};
 
 /// Seconds of sound that are decoded ahead.
 const AHEAD: f64 = 0.4;
@@ -190,13 +190,36 @@ impl Tone {
     }
 }
 
+/// A stream that is heard.
+#[derive(Clone)]
+pub struct Heard {
+    /// The segments with its sound.
+    pub warm: Arc<Shelf>,
+    /// Those in full quality, which help out where one is missing.
+    pub full: Option<Arc<Shelf>>,
+    /// The clock that says what is due.
+    pub clock: Arc<Clock>,
+}
+
+impl Heard {
+    /// The first segment that ends after `moment`. It waits a little for one that is late.
+    fn at(&self, moment: Moment) -> Option<Arc<Segment>> {
+        let warm = self.warm.at(moment, Duration::from_millis(100));
+        if warm.as_ref().is_some_and(|segment| segment.start - moment < NOTICEABLE) {
+            return warm;
+        }
+        let full = self.full.as_ref().and_then(|full| full.at(moment, Duration::ZERO));
+        warm.into_iter().chain(full).min_by_key(|segment| segment.start)
+    }
+}
+
 /// What the threads share.
 #[derive(Default)]
 struct Shared {
     /// What is left of a sound for an alert.
     ringing: Mutex<VecDeque<f32>>,
     /// The stream that is heard.
-    playing: Mutex<Option<(Arc<Shelf>, Arc<Clock>)>>,
+    playing: Mutex<Option<Heard>>,
     waiting: Mutex<Waiting>,
     /// From 0 to 1, as the bits of an `f32`.
     volume: AtomicU32,
@@ -216,7 +239,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Shared {
     /// Fills `out` with what is heard at `time`.
     fn fill(&self, out: &mut [f32], time: Instant, rate: f64) {
-        let clock = lock(&self.playing).as_ref().map(|(_, clock)| clock.clone());
+        let clock = lock(&self.playing).as_ref().map(|heard| heard.clock.clone());
         let (pairs, _) = out.as_chunks_mut::<2>();
         match clock.filter(|clock| !clock.stands_still(Instant::now())) {
             Some(clock) => {
@@ -262,15 +285,15 @@ impl Sound {
     }
 
     /// Plays the sound of this stream from now on, or none.
-    pub fn follow(&self, stream: Option<(Arc<Shelf>, Arc<Clock>)>) {
+    pub fn follow(&self, stream: Option<Heard>) {
         let mut playing = lock(&self.shared.playing);
         let is_same = match (&*playing, &stream) {
-            (Some((_, clock)), Some((_, other))) => Arc::ptr_eq(clock, other),
+            (Some(heard), Some(other)) => Arc::ptr_eq(&heard.clock, &other.clock),
             (None, None) => true,
             _ => false,
         };
+        *playing = stream;
         if !is_same {
-            *playing = stream;
             *lock(&self.shared.waiting) = Waiting::default();
         }
     }
@@ -351,15 +374,16 @@ fn play(shared: &Arc<Shared>) -> Result<()> {
 
 /// Decodes the stream that is heard, until another one is, `is_over` says so or an error occurs.
 fn decode(shared: &Shared, rate: u32, is_over: impl Fn() -> bool) -> Result<()> {
-    let Some((shelf, clock)) = lock(&shared.playing).clone() else {
+    let Some(clock) = lock(&shared.playing).as_ref().map(|heard| heard.clock.clone()) else {
         thread::sleep(Duration::from_millis(20));
         return Ok(());
     };
-    let is_heard =
-        || !is_over() && lock(&shared.playing).as_ref().is_some_and(|(_, playing)| Arc::ptr_eq(playing, &clock));
+    // Its shelves can change while it plays.
+    let heard = || lock(&shared.playing).clone().filter(|heard| !is_over() && Arc::ptr_eq(&heard.clock, &clock));
+    let is_heard = || heard().is_some();
     let mut decoder: Option<Decoder> = None;
     let mut next: Option<Moment> = None;
-    while is_heard() {
+    while let Some(heard) = heard() {
         let due = clock.due(Instant::now());
         // After a jump on the timeline, what was decoded is of no use.
         let from = next.filter(|next| (-1.0..3.0).contains(&(*next - due))).unwrap_or_else(|| {
@@ -367,7 +391,7 @@ fn decode(shared: &Shared, rate: u32, is_over: impl Fn() -> bool) -> Result<()> 
             decoder = None;
             due
         });
-        let Some(segment) = shelf.at(from, Duration::from_millis(100)) else { continue };
+        let Some(segment) = heard.at(from) else { continue };
         if segment.start - due > GAP {
             // Something is missing before it, and the picture waits too.
             thread::sleep(Duration::from_millis(20));
@@ -575,7 +599,10 @@ mod tests {
         let shelf = Arc::new(Shelf::new(60.0, None, "test".to_owned()));
         shelf.put(Segment::empty(Moment(0), 60.0));
         let clock = Arc::new(Clock::new(Instant::now(), Moment(0)));
-        let shared = Arc::new(Shared { playing: Mutex::new(Some((shelf, clock))), ..Shared::default() });
+        let shared = Arc::new(Shared {
+            playing: Mutex::new(Some(Heard { warm: shelf, full: None, clock })),
+            ..Shared::default()
+        });
         let decoding = thread::spawn({
             let shared = shared.clone();
             move || decode(&shared, 1000, || shared.ended.load(Ordering::Relaxed))
@@ -584,6 +611,26 @@ mod tests {
         assert!(!decoding.is_finished(), "it would start over and over");
         shared.ended.store(true, Ordering::Relaxed);
         assert!(decoding.join().expect("no panic").is_ok());
+    }
+
+    #[test]
+    fn full_quality_is_heard_where_the_small_stream_is_missing() {
+        let shelf = || Arc::new(Shelf::new(60.0, None, "test".to_owned()));
+        let bytes = include_bytes!("../tests/files/stage/ferry/three-keyframes.ts").to_vec();
+        let (warm, full) = (shelf(), shelf());
+        warm.put(Segment::empty(Moment(30_000_000), 2.0));
+        full.put(Segment::read(bytes, Moment(0), 6.0).expect("a segment"));
+        let clock = Arc::new(Clock::new(Instant::now(), Moment(0)));
+        let playing = Mutex::new(Some(Heard { warm, full: Some(full), clock }));
+        let shared = Arc::new(Shared { playing, ..Shared::default() });
+        let decoding = thread::spawn({
+            let shared = shared.clone();
+            move || decode(&shared, 48_000, || shared.ended.load(Ordering::Relaxed))
+        });
+        thread::sleep(Duration::from_millis(300));
+        shared.ended.store(true, Ordering::Relaxed);
+        assert!(decoding.join().expect("no panic").is_ok());
+        assert!(lock(&shared.waiting).pairs.len() > 4800);
     }
 
     #[test]
