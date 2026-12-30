@@ -57,6 +57,9 @@ const SMALL_COPY: u32 = 360;
 /// Seconds by which two segments may overlap, because dates are rounded and ad breaks shift them.
 const OVERLAP: f64 = 0.25;
 
+/// Seconds by which Twitch lists an ad earlier than it lists the stream after it.
+const AD_LEAD: f64 = 5.0;
+
 /// Seconds of a stream to start with. The picture is about this far behind the newest segment.
 const HEAD_START: f64 = 14.0;
 
@@ -380,7 +383,7 @@ impl Feed<'_> {
                 self.seen.pop_front();
             }
             match Segment::read(bytes, start, segment.duration) {
-                Ok(arrived) => self.take(arrived),
+                Ok(arrived) => self.take(arrived, !segment.is_live_content()),
                 // Twitch sends segments without a picture when a stream breaks off.
                 Err(error) => log::info!("a segment of {} cannot be read: {error:#}", self.session.channel),
             }
@@ -453,11 +456,11 @@ impl Feed<'_> {
     }
 
     /// Puts what is new of a segment on the shelf.
-    fn take(&mut self, arrived: Segment) {
+    fn take(&mut self, arrived: Segment, is_ad: bool) {
         // Every ad has a clock of its own.
         if self.plays_ads {
             self.next = Some(arrived.end());
-            self.shelf.put(arrived);
+            self.shelf.put_early(arrived, if is_ad { AD_LEAD } else { 0.0 });
             return;
         }
         let dated = arrived.origin;
@@ -810,6 +813,24 @@ mod tests {
         });
     }
 
+    #[test]
+    fn an_ad_that_is_listed_early_does_not_move_what_is_live() {
+        static BLOCKS_THEM: AtomicBool = AtomicBool::new(false);
+        let (live, ads) = PLAYLIST.split_at(PLAYLIST.find("4.000Z").expect("the third segment"));
+        let playlist = live.to_owned() + &ads.replace(",live", ",Amazon|1");
+        let address = serve(move |path, connection| match path {
+            "/playlist" => send(connection, "200 OK", playlist.as_bytes(), 1),
+            _ => send(connection, "200 OK", &video(path), 1),
+        });
+        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+            feed.blocks_ads = &BLOCKS_THEM;
+            assert!(!feed.look().expect("the segments"));
+            shelf.begin();
+            assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
+            assert!(shelf.live(0.0) < Some(Moment(6_000_000)), "the stream comes later than the ad");
+        });
+    }
+
     /// The starts by the clock of the stream of what arrives if the playlist has the segments with these numbers.
     fn starts_of(numbers: [u32; 5]) -> Vec<i64> {
         let address = serve(move |path, connection| match path {
@@ -846,12 +867,12 @@ mod tests {
             Segment { origin: segment.start + -(number as f64 * 2.0), ..segment }
         };
         follow("http://localhost/", client().expect("a client"), |shelf, feed| {
-            feed.take(segment(100, 50));
+            feed.take(segment(100, 50), false);
             // The dates jump by ten seconds, and another quality starts after that.
-            feed.take(segment(112, 51));
+            feed.take(segment(112, 51), false);
             (feed.next, feed.seen) = (Some(Moment(103_000_000)), VecDeque::new());
             assert_eq!(feed.shift(), -10.0);
-            feed.take(segment(114, 52));
+            feed.take(segment(114, 52), false);
             assert_eq!(shelf.stretch(Moment(0), Moment(i64::MAX))[2].start(), Moment(104_000_000));
         });
     }

@@ -317,8 +317,8 @@ const RESERVE: f64 = 1.4;
 pub struct Shelf {
     segments: Mutex<VecDeque<Arc<Segment>>>,
     arrival: Condvar,
-    /// When the newest segment arrived.
-    arrived: Mutex<Instant>,
+    /// When the newest segment arrived, and what the stream had up to there.
+    arrived: Mutex<(Instant, Moment)>,
     /// The length of its longest segment so far in seconds. The next ad break is likely to have some as long.
     longest: Mutex<f64>,
     /// How many seconds it keeps in memory.
@@ -344,7 +344,7 @@ impl Shelf {
         Self {
             segments: Mutex::default(),
             arrival: Condvar::new(),
-            arrived: Mutex::new(Instant::now()),
+            arrived: Mutex::new((Instant::now(), Moment(0))),
             longest: Mutex::default(),
             kept,
             on_disk: Mutex::default(),
@@ -443,6 +443,11 @@ impl Shelf {
 
     /// Adds the newest segment and drops those that are too old. This can take as long as the disk does.
     pub fn put(&self, segment: Segment) {
+        self.put_early(segment, 0.0);
+    }
+
+    /// Adds the newest segment, which came `lead` seconds earlier than what follows it will.
+    pub fn put_early(&self, segment: Segment, lead: f64) {
         let segment = Arc::new(segment);
         let mut segments = self.segments();
         let oldest = segment.end() + -self.kept;
@@ -450,7 +455,7 @@ impl Shelf {
         while segments.front().is_some_and(|segment| segment.end() < oldest) {
             segments.pop_front();
         }
-        *self.arrived.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        *self.arrived.lock().unwrap_or_else(PoisonError::into_inner) = (Instant::now(), segment.end() + -lead);
         let mut longest = self.longest.lock().unwrap_or_else(PoisonError::into_inner);
         *longest = longest.max(segment.duration);
         drop(longest);
@@ -472,10 +477,12 @@ impl Shelf {
     /// The delay counts from the arrival of the newest segment, so it is the same whenever this is called.
     pub fn clock(&self, delay: f64) -> Option<Clock> {
         let segments = self.segments();
-        let arrived = *self.arrived.lock().unwrap_or_else(PoisonError::into_inner);
-        let newest = segments.back().filter(|_| self.has_begun.load(Ordering::Relaxed))?;
+        let (arrived, newest) = *self.arrived.lock().unwrap_or_else(PoisonError::into_inner);
+        if segments.is_empty() || !self.has_begun.load(Ordering::Relaxed) {
+            return None;
+        }
         let longest = *self.longest.lock().unwrap_or_else(PoisonError::into_inner);
-        Some(Clock::new(arrived, newest.end() + -delay.max(longest * RESERVE)))
+        Some(Clock::new(arrived, newest + -delay.max(longest * RESERVE)))
     }
 
     /// The moment that is `delay` seconds behind the newest one, or the end if nothing follows.
@@ -610,7 +617,7 @@ mod tests {
         shelf.put(Segment::empty(Moment(0), 2.0));
         shelf.begin();
         assert!(shelf.live(4.0) < Some(Moment(1_900_000)));
-        *shelf.arrived.lock().expect("a time") = Instant::now().checked_sub(Duration::from_secs(9)).expect("a time");
+        shelf.arrived.lock().expect("a time").0 = Instant::now().checked_sub(Duration::from_secs(9)).expect("a time");
         assert_eq!(shelf.live(4.0), Some(Moment(2_000_000)));
     }
 

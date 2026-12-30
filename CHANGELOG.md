@@ -24,6 +24,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The picture no longer stops at the end of an ad break when the stream does not follow yet.
 - The sound goes on in full quality where the small stream has none.
 - The picture no longer jumps ahead because it is a few seconds late.
+- With ads allowed, low latency no longer jumps ahead when an ad begins and stops when it ends.
 - The sound no longer skips for a moment every few minutes when the clock of the speakers runs a little differently.
 
 ## [0.1.0] - 2026-12-29
