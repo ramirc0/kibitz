@@ -249,6 +249,8 @@ struct Archive {
     is_used: bool,
     /// Since when there is a stream without ads again, but not yet what follows the archive.
     over_since: Option<Instant>,
+    /// Whether it may have what is missing before the segments of the newest playlist.
+    can_fill_gaps: bool,
 }
 
 impl Archive {
@@ -259,6 +261,11 @@ impl Archive {
             return false;
         }
         self.over_since.get_or_insert_with(Instant::now).elapsed() < ARCHIVE_STAY
+    }
+
+    /// Whether it may help, because it did not fail a moment ago.
+    fn is_worth_asking(&self) -> bool {
+        self.failed.is_none_or(|failed| failed.elapsed() > ARCHIVE_RETRY)
     }
 
     /// Takes the segments away that came before. Fails once nothing from `next` on has come for too long.
@@ -372,6 +379,12 @@ impl Feed<'_> {
             if self.ended.load(Ordering::Relaxed) {
                 break;
             }
+            let arrived = Segment::read(bytes, start, segment.duration).map(|arrived| self.placed(arrived));
+            if arrived.as_ref().is_ok_and(|arrived| self.leaves_a_gap(arrived)) {
+                // Now that the error of the dates is known, the archive is asked for what comes before.
+                self.archive.over_since.get_or_insert_with(Instant::now);
+                return self.catch_up();
+            }
             has_arrived = true;
             self.note_arrival(start + segment.duration, segment.duration, listed, asked.elapsed().as_secs_f64());
             self.looks = 0;
@@ -382,7 +395,7 @@ impl Feed<'_> {
             if self.seen.len() > SEEN {
                 self.seen.pop_front();
             }
-            match Segment::read(bytes, start, segment.duration) {
+            match arrived {
                 Ok(arrived) => self.take(arrived, !segment.is_live_content()),
                 // Twitch sends segments without a picture when a stream breaks off.
                 Err(error) => log::info!("a segment of {} cannot be read: {error:#}", self.session.channel),
@@ -425,8 +438,11 @@ impl Feed<'_> {
             true => self.ad_trouble().is_some() || has_gap,
             false => was_in_a_break && self.archive.goes_on(has_gap || playlist.segments.is_empty()),
         };
+        let is_patient = self.archive.over_since.is_none_or(|since| since.elapsed() < ARCHIVE_STAY);
+        let is_worth_asking = self.archive.is_worth_asking();
+        self.archive.can_fill_gaps = is_worth_asking && (self.wants_best || was_in_a_break && is_patient);
         let is_wanted = self.blocker.status.using_archive || is_behind;
-        if is_wanted && self.archive.failed.is_none_or(|failed| failed.elapsed() > ARCHIVE_RETRY) {
+        if is_wanted && is_worth_asking {
             match self.archived() {
                 Ok(playlist) => {
                     (self.archive.is_used, self.archive.failed) = (true, None);
@@ -455,13 +471,11 @@ impl Feed<'_> {
         self.session.timeline.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Puts what is new of a segment on the shelf.
-    fn take(&mut self, arrived: Segment, is_ad: bool) {
+    /// The segment where it belongs by the clock of the stream. Notes how wrong its date was.
+    fn placed(&self, arrived: Segment) -> Segment {
         // Every ad has a clock of its own.
         if self.plays_ads {
-            self.next = Some(arrived.end());
-            self.shelf.put_early(arrived, if is_ad { AD_LEAD } else { 0.0 });
-            return;
+            return arrived;
         }
         let dated = arrived.origin;
         let before = *self.timeline();
@@ -474,6 +488,22 @@ impl Feed<'_> {
         };
         let shift = before.filter(|_| self.archive.is_used).map_or(placed.origin - dated, |before| before.shift);
         *self.timeline() = Some(Timeline { origin: placed.origin, shift });
+        placed
+    }
+
+    /// Whether something is missing before this segment of the stream that the archive may have.
+    fn leaves_a_gap(&self, placed: &Segment) -> bool {
+        let is_late = self.next.is_some_and(|next| placed.start - next > GAP);
+        is_late && self.archive.can_fill_gaps && !self.archive.is_used && !self.plays_ads
+    }
+
+    /// Puts what is new of a segment on the shelf.
+    fn take(&mut self, placed: Segment, is_ad: bool) {
+        if self.plays_ads {
+            self.next = Some(placed.end());
+            self.shelf.put_early(placed, if is_ad { AD_LEAD } else { 0.0 });
+            return;
+        }
         // After an interruption, Twitch sends segments again that came before it.
         let new = match self.next {
             Some(next) => (placed.end() - next > OVERLAP).then(|| placed.starting_at(next)),
@@ -867,12 +897,12 @@ mod tests {
             Segment { origin: segment.start + -(number as f64 * 2.0), ..segment }
         };
         follow("http://localhost/", client().expect("a client"), |shelf, feed| {
-            feed.take(segment(100, 50), false);
+            feed.take(feed.placed(segment(100, 50)), false);
             // The dates jump by ten seconds, and another quality starts after that.
-            feed.take(segment(112, 51), false);
+            feed.take(feed.placed(segment(112, 51)), false);
             (feed.next, feed.seen) = (Some(Moment(103_000_000)), VecDeque::new());
             assert_eq!(feed.shift(), -10.0);
-            feed.take(segment(114, 52), false);
+            feed.take(feed.placed(segment(114, 52)), false);
             assert_eq!(shelf.stretch(Moment(0), Moment(i64::MAX))[2].start(), Moment(104_000_000));
         });
     }
@@ -1028,6 +1058,10 @@ mod tests {
 
     /// What arrives after an ad break whose video ended at 2 s. The stream goes on at 4 s.
     fn starts_after(archive: Archive, shows_ad: bool) -> Vec<i64> {
+        starts_after_dates_that_were_wrong_by(0.0, archive, shows_ad)
+    }
+
+    fn starts_after_dates_that_were_wrong_by(shift: f64, archive: Archive, shows_ad: bool) -> Vec<i64> {
         const ARCHIVE: &str =
             "#EXTM3U\n#ID3-EQUIV-TDTG:1970-01-01T00:00:06\n#EXTINF:2.000,\nold1.ts\n#EXTINF:2.000,\nold2.ts\n";
         let mut live = PLAYLIST.lines().collect::<Vec<_>>();
@@ -1043,6 +1077,8 @@ mod tests {
         let mut starts = Vec::new();
         follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
             feed.next = Some(Moment(2_000_000));
+            let origin = Segment::read(video("/0.ts"), Moment(0), 2.0).expect("a segment").origin;
+            *feed.timeline() = Some(Timeline { origin, shift });
             feed.archive = Archive { url: Some(format!("{address}/archive")), ..archive };
             feed.blocker.status.showing_ad = shows_ad;
             assert!(!feed.look().expect("segments"));
@@ -1061,6 +1097,14 @@ mod tests {
         // The dates can be wrong. Then it would never follow.
         let long_ago = Instant::now().checked_sub(ARCHIVE_STAY + Duration::from_secs(1));
         assert_eq!(starts_after(Archive { over_since: long_ago, ..used() }, false), [4, 6, 8]);
+    }
+
+    #[test]
+    fn a_gap_counts_even_if_the_dates_hide_it() {
+        let after = |archive| starts_after_dates_that_were_wrong_by(-1.5, archive, true);
+        assert_eq!(after(Archive::default()), [2, 4, 6, 8]);
+        let now = Some(Instant::now());
+        assert_eq!(after(Archive { failed: now, ..Archive::default() }), [4, 6, 8], "nothing can fill it");
     }
 
     #[test]
