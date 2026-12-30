@@ -26,6 +26,9 @@ pub const SHORT_DELAY: f64 = 4.0;
 /// Seconds behind the usual delay that nobody has to know about. Segments arrive a little early or late.
 const NEARLY_LIVE: f64 = 2.5;
 
+/// The share of the delay by which a picture may be late and still count as live.
+const NEARLY_LIVE_SHARE: f64 = 0.4;
+
 /// How long the picture runs well before it makes up for a stop. A shaky connection would only stop it again.
 const CALM: Duration = Duration::from_secs(20);
 
@@ -403,7 +406,7 @@ impl Screen {
 
     /// Whether it shows the newest picture that it can.
     pub fn is_live(&self) -> bool {
-        self.live().is_none_or(|live| live - self.moment() < NEARLY_LIVE)
+        self.live().is_none_or(|live| live - self.moment() < NEARLY_LIVE.max(self.delay * NEARLY_LIVE_SHARE))
     }
 
     /// Whether nothing follows the picture that shows.
@@ -766,9 +769,15 @@ mod tests {
         }
         warm.begin();
         let stream = Arc::new(Stream { name: String::new(), source: Source::Saved, warm, past });
-        let mut screen = Screen::open(stream, SHORT_DELAY).expect("a screen");
+        let mut screen = Screen::open(stream, DELAY).expect("a screen");
         let now = Instant::now();
 
+        screen.clock.go_on_from(screen.moment() + -3.5, now).expect("a stop");
+        let before = screen.moment();
+        screen.catch_up(now + CALM * 2);
+        assert!(screen.moment() - before < 0.5, "a jump is worse than being a little late");
+
+        screen.stay_behind(SHORT_DELAY);
         screen.clock.go_on_from(screen.moment() + -8.0, now).expect("a stop");
         screen.catch_up(now + CALM / 2);
         assert!(!screen.is_live());
