@@ -167,6 +167,11 @@ impl Line {
         Self { notice: Some(text.into()), sent: Utc::now().timestamp_millis(), ..Self::default() }
     }
 
+    /// Whether the viewer wrote it here, or Twitch or the app says it to the viewer alone.
+    pub fn concerns_the_viewer(&self) -> bool {
+        self.id.starts_with("local-") || (self.id.is_empty() && self.notice.is_some())
+    }
+
     /// The message to answer when somebody replies to this one.
     pub fn as_target(&self) -> ReplyTarget {
         ReplyTarget {

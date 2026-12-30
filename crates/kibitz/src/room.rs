@@ -129,8 +129,16 @@ impl Room {
     }
 
     /// Adds a message at the end. Beyond `kept` of them, the oldest one goes.
-    pub fn add(&mut self, line: Line, kept: usize) {
-        self.lines.push_back(line);
+    ///
+    /// What the viewer wrote, and what Twitch says to that, does not wait for the picture.
+    pub fn add(&mut self, mut line: Line, kept: usize) {
+        match self.until.filter(|until| line.concerns_the_viewer() && line.sent > *until) {
+            Some(until) => {
+                line.sent = until;
+                self.lines.insert(self.shown, line);
+            }
+            None => self.lines.push_back(line),
+        }
         self.count += 1;
         while self.lines.len() > kept {
             self.lines.pop_front();
@@ -823,6 +831,26 @@ mod tests {
         assert_eq!(room.text(0).as_deref(), Some("nightferry: 4"));
         room.show_until(None);
         assert_eq!((room.text(0).as_deref(), room.list.item_count()), (Some("nightferry: 5"), 6));
+    }
+
+    #[test]
+    fn what_the_viewer_writes_shows_at_once() {
+        let mut room = Room::new(Kind::Single);
+        for sent in 0..5 {
+            room.add(Line { sent, ..line(sent.to_string()) }, KEPT);
+        }
+        room.show_until(Some(2));
+        let id = "local-1".to_owned();
+        room.add(Line { id, sent: 6, ..line("mine".to_owned()) }, KEPT);
+        assert_eq!(room.text(0).as_deref(), Some("nightferry: mine"));
+        // Twitch may say that it did not take the message.
+        room.add(Line { sent: 7, notice: Some("Slow mode".into()), ..Line::default() }, KEPT);
+        assert_eq!((room.shown, room.list.item_count()), (5, 5));
+        room.show_until(Some(4));
+        let order: Vec<_> = room.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!((order, room.shown), (vec!["0", "1", "2", "mine", "", "3", "4"], 7));
+        room.show_until(Some(1));
+        assert_eq!(room.shown, 2, "it goes back with the picture");
     }
 
     #[test]
