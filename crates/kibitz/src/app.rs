@@ -256,6 +256,8 @@ pub struct App {
     refusal: Option<SharedString>,
     /// Until when brief panes show.
     brief_until: Option<Instant>,
+    /// Until when the names of the channels show, where a layout has them only for a moment.
+    names_until: Option<Instant>,
     shows_chat: bool,
     shows_stats: bool,
     page: Option<Page>,
@@ -383,6 +385,7 @@ impl App {
             note: None,
             refusal: None,
             brief_until: Some(now + BRIEF),
+            names_until: Some(now + BRIEF),
             shows_chat: true,
             shows_stats: false,
             page: None,
@@ -1066,6 +1069,7 @@ impl App {
                     | app.shown_alert.take_if(|(_, end)| *end < now).is_some()
                     | app.recorded_lately.take_if(|(_, end)| *end < now).is_some()
                     | app.brief_until.take_if(|end| *end < now).is_some()
+                    | app.names_until.take_if(|end| *end < now).is_some()
                     | app.rest_mouse(now, cx)
                     | app.is_menu_due(now)
                     | app.forget_typed(now);

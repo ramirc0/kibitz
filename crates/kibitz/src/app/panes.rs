@@ -82,7 +82,7 @@ impl App {
         self.size.width < theme.scaled(LIST)
     }
 
-    /// Whether panes show that a layout has only for a moment.
+    /// Whether the status line shows where a layout has it only for a moment.
     fn is_busy(&self) -> bool {
         self.brief_until.is_some() || self.mode == Mode::Picking
     }
@@ -112,7 +112,7 @@ impl App {
             Pane::Chat(_) | Pane::Mentions => self.shows_chat,
             Pane::Second => self.second.is_some(),
             Pane::Caption { is_line: true } => self.shows_chat,
-            Pane::Names => self.is_busy(),
+            Pane::Names => self.names_until.is_some() || self.mode == Mode::Picking,
             _ => true,
         };
         if !shows {
@@ -493,12 +493,30 @@ mod tests {
             trial.app(|app, _, cx| {
                 assert!(app.is_fullscreen);
                 app.shows_chat = shows_chat;
-                app.brief_until = Some(Instant::now() + Duration::from_secs(60));
+                app.names_until = Some(Instant::now() + Duration::from_secs(60));
                 have(&app.places(cx.global()), |pane| matches!(pane, Pane::Names | Pane::Channels))
             })
         };
         assert!(names_show(true, 1280.0, 800.0));
         assert!(names_show(false, 640.0, 480.0));
         assert!(!names_show(true, 640.0, 480.0));
+    }
+
+    #[gpui::test]
+    fn only_another_channel_brings_the_names_back_in_fullscreen(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry", "harbor"], cx);
+        trial.press("f");
+        trial.pass(Duration::from_millis(20));
+        let mut names_show = |change: fn(&mut App)| {
+            trial.app(|app, _, cx| {
+                assert!(app.is_fullscreen);
+                (app.brief_until, app.names_until) = (None, None);
+                change(app);
+                have(&app.places(cx.global()), |pane| matches!(pane, Pane::Names | Pane::Channels))
+            })
+        };
+        assert!(!names_show(|_| {}));
+        assert!(!names_show(|app| app.on_screen(|_| {})));
+        assert!(names_show(|app| app.arrive(false)));
     }
 }

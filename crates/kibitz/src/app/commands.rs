@@ -56,9 +56,9 @@ impl App {
     }
 
     /// Notes that the viewer sees something else from now on.
-    fn arrive(&mut self, is_pinned: bool) {
+    pub(super) fn arrive(&mut self, is_pinned: bool) {
         let now = Instant::now();
-        self.brief_until = Some(now + BRIEF);
+        (self.brief_until, self.names_until) = (Some(now + BRIEF), Some(now + BRIEF));
         if !is_pinned {
             self.since = now;
             self.open_screens(now);
@@ -594,7 +594,8 @@ impl App {
             } else {
                 self.choose(&LAYOUT, Some(Value::Text(name.clone())), window, cx);
             }
-            self.brief_until = Some(Instant::now() + BRIEF);
+            let end = Some(Instant::now() + BRIEF);
+            (self.brief_until, self.names_until) = (end, end);
             self.ask_for_channel(window, cx);
             cx.notify();
         } else {
