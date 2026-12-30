@@ -414,12 +414,13 @@ impl Feed<'_> {
         let text = self.blocker.process(&self.client, text);
         self.note_ads(&before);
         let was_used = std::mem::replace(&mut self.archive.is_used, false);
+        let was_in_a_break = was_used || before.showing_ad || self.archive.over_since.is_some();
         let mut playlist = hls::parse_media(&text, &self.variant.url);
         playlist.segments.retain(|segment| !segment.fmp4 || segment.is_live_content());
         let has_gap = has_gap(&playlist, self.next.map(|next| next + -self.shift()));
         let is_behind = match self.wants_best {
             true => self.ad_trouble().is_some() || has_gap,
-            false => was_used && self.archive.goes_on(has_gap || playlist.segments.is_empty()),
+            false => was_in_a_break && self.archive.goes_on(has_gap || playlist.segments.is_empty()),
         };
         let is_wanted = self.blocker.status.using_archive || is_behind;
         if is_wanted && self.archive.failed.is_none_or(|failed| failed.elapsed() > ARCHIVE_RETRY) {
@@ -1004,8 +1005,8 @@ mod tests {
         });
     }
 
-    /// What arrives after an ad break with the archive, which ended at 2 s. The stream goes on at 4 s.
-    fn starts_after_the_archive(over_since: Option<Instant>) -> Vec<i64> {
+    /// What arrives after an ad break whose video ended at 2 s. The stream goes on at 4 s.
+    fn starts_after(archive: Archive, shows_ad: bool) -> Vec<i64> {
         const ARCHIVE: &str =
             "#EXTM3U\n#ID3-EQUIV-TDTG:1970-01-01T00:00:06\n#EXTINF:2.000,\nold1.ts\n#EXTINF:2.000,\nold2.ts\n";
         let mut live = PLAYLIST.lines().collect::<Vec<_>>();
@@ -1021,8 +1022,8 @@ mod tests {
         let mut starts = Vec::new();
         follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
             feed.next = Some(Moment(2_000_000));
-            feed.archive =
-                Archive { url: Some(format!("{address}/archive")), is_used: true, over_since, ..Archive::default() };
+            feed.archive = Archive { url: Some(format!("{address}/archive")), ..archive };
+            feed.blocker.status.showing_ad = shows_ad;
             assert!(!feed.look().expect("segments"));
             assert!(!feed.look().expect("segments"));
             starts = arrived(shelf);
@@ -1032,10 +1033,13 @@ mod tests {
 
     #[test]
     fn the_archive_goes_on_until_the_stream_follows_it() {
-        assert_eq!(starts_after_the_archive(None), [2, 4, 6, 8]);
+        let used = || Archive { is_used: true, ..Archive::default() };
+        assert_eq!(starts_after(used(), false), [2, 4, 6, 8]);
+        assert_eq!(starts_after(Archive::default(), true), [2, 4, 6, 8], "after another copy");
+        assert_eq!(starts_after(Archive::default(), false), [4, 6, 8], "without an ad, the archive misses it too");
         // The dates can be wrong. Then it would never follow.
         let long_ago = Instant::now().checked_sub(ARCHIVE_STAY + Duration::from_secs(1));
-        assert_eq!(starts_after_the_archive(long_ago), [4, 6, 8]);
+        assert_eq!(starts_after(Archive { over_since: long_ago, ..used() }, false), [4, 6, 8]);
     }
 
     #[test]
