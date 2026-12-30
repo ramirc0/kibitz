@@ -11,6 +11,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - The picture stays 14 seconds behind the newest video instead of 12. The small picture steps in less often during ad breaks.
+- In fullscreen, the status line shows only for a search, half a key command, a note or a problem.
+
+### Fixed
+
+- The status line no longer covers the line for messages of a chat that was moved in fullscreen.
+- A chat that was moved in fullscreen no longer covers the controls.
 
 ## [0.1.0] - 2026-12-29
 

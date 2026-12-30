@@ -81,6 +81,9 @@ pub fn fitted(area: Bounds<f32>) -> Bounds<f32> {
     bounds(point(left, top), size(width, height))
 }
 
+/// The least that stays of a pane that ends above the controls, in pixels.
+const LEAST_ABOVE_CONTROLS: f32 = 100.0;
+
 /// Moves what lies over the picture away from its controls, which are `height` pixels high. Returns how far they are
 /// above the lower side of the picture, because the line at the bottom of the window can cover that.
 pub fn make_room_for_controls(placed: &mut [Placed], height: f32) -> f32 {
@@ -96,7 +99,10 @@ pub fn make_room_for_controls(placed: &mut [Placed], height: f32) -> f32 {
         let too_low = area.bottom() - controls.top();
         match placed.place.pane {
             Pane::Stills | Pane::Second => area.origin.y = (area.origin.y - too_low).max(0.0),
-            _ => area.size.height = (area.size.height - too_low).max(0.0),
+            _ => {
+                area.size.height = (area.size.height - too_low).max(area.size.height.min(LEAST_ABOVE_CONTROLS));
+                area.origin.y = area.origin.y.min(controls.top() - area.size.height).max(0.0);
+            }
         }
     }
     picture.bottom() - bottom

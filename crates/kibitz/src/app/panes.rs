@@ -77,20 +77,47 @@ impl App {
         layout.iter().filter_map(|place| self.shown(place, theme)).collect()
     }
 
+    /// Where each pane goes, and how far the controls are above the lower side of the picture.
+    fn arranged<'a>(&self, places: &'a [Place], theme: &Theme) -> (Vec<Placed<'a>>, f32) {
+        let window_size = size(f32::from(self.size.width), f32::from(self.size.height));
+        let mut measures = theme.measures();
+        if self.collapses_list(theme) {
+            measures.channels = theme.scaled(FACES).into();
+        } else if let Some(chosen) = self.setup.settings.chosen_amount(&LIST_WIDTH) {
+            measures.channels = chosen;
+        }
+        let mut placed = arrange(places, window_size, &measures);
+        // The line at the bottom stays readable under everything that lies over a picture.
+        placed.sort_by_key(|placed| placed.is_over);
+        if let Some(chosen) = self.floating.chat {
+            let status = placed.iter().find(|placed| placed.place.pane == Pane::Status);
+            let lowest = status.map_or(window_size.height, |status| status.area.top());
+            for chat in placed.iter_mut().filter(|placed| placed.is_over && matches!(placed.place.pane, Pane::Chat(_)))
+            {
+                let origin = point(chosen.origin.x * window_size.width, chosen.origin.y * window_size.height);
+                let height = (chosen.size.height * window_size.height).min(lowest - origin.y).max(0.0);
+                chat.area = bounds(origin, size(chosen.size.width * window_size.width, height));
+            }
+        }
+        let controls_above = match self.shows_controls() {
+            true => make_room_for_controls(&mut placed, theme.scaled(CONTROLS_HEIGHT).into()),
+            false => 0.0,
+        };
+        (placed, controls_above)
+    }
+
     /// Whether the window is too narrow for the names in the list of channels.
     pub(super) fn collapses_list(&self, theme: &Theme) -> bool {
         self.size.width < theme.scaled(LIST)
     }
 
-    /// Whether the status line shows where a layout has it only for a moment.
+    /// Whether the viewer has just done something, or picks a channel.
     fn is_busy(&self) -> bool {
         self.brief_until.is_some() || self.mode == Mode::Picking
     }
 
     fn shows_status(&self, is_brief: bool) -> bool {
-        let has_news = self.is_busy()
-            || self.mode != Mode::Normal
-            || self.shows_page()
+        let has_news = self.shows_page()
             || !self.typed.is_empty()
             || self.note.is_some()
             || self.trouble.is_some()
@@ -99,8 +126,9 @@ impl App {
             // What is typed there has to show.
             "never" => self.mode == Mode::Searching,
             "always" => true,
-            "on key press" => has_news,
-            _ => has_news || !is_brief,
+            "on key press" => has_news || self.is_busy() || self.mode != Mode::Normal,
+            // Every other mode has a line of its own, which this one could cover.
+            _ => has_news || !is_brief || self.mode == Mode::Searching,
         }
     }
 
@@ -201,13 +229,7 @@ impl App {
     }
 
     fn pane(&self, placed: &Placed, controls_above: f32, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mut room = placed.area;
-        let is_moved = placed.is_over && matches!(placed.place.pane, Pane::Chat(_));
-        if let Some(chosen) = self.floating.chat.filter(|_| is_moved) {
-            let (width, height) = (f32::from(self.size.width), f32::from(self.size.height));
-            let origin = point(chosen.origin.x * width, chosen.origin.y * height);
-            room = bounds(origin, size(chosen.size.width * width, chosen.size.height * height));
-        }
+        let room = placed.area;
         let size = room.size;
         let place = |room: Bounds<f32>| {
             let area = div().absolute().left(px(room.origin.x)).top(px(room.origin.y));
@@ -442,20 +464,7 @@ impl Render for App {
                 .children(self.labels(&theme, cx));
         }
         let places = self.places(&theme);
-        let window_size = size(f32::from(self.size.width), f32::from(self.size.height));
-        let mut measures = theme.measures();
-        if self.collapses_list(&theme) {
-            measures.channels = theme.scaled(FACES).into();
-        } else if let Some(chosen) = self.setup.settings.chosen_amount(&LIST_WIDTH) {
-            measures.channels = chosen;
-        }
-        let mut placed = arrange(&places, window_size, &measures);
-        // The line at the bottom stays readable under everything that lies over a picture.
-        placed.sort_by_key(|placed| placed.is_over);
-        let controls_above = match self.shows_controls() {
-            true => make_room_for_controls(&mut placed, theme.scaled(CONTROLS_HEIGHT).into()),
-            false => 0.0,
-        };
+        let (placed, controls_above) = self.arranged(&places, &theme);
         let is_bare = placed.iter().any(|placed| placed.is_over);
         let panes: Vec<_> = placed.iter().map(|placed| self.pane(placed, controls_above, &theme, cx)).collect();
         let beside = placed.iter().filter(|placed| placed.is_beside);
@@ -518,5 +527,66 @@ mod tests {
         assert!(!names_show(|_| {}));
         assert!(!names_show(|app| app.on_screen(|_| {})));
         assert!(names_show(|app| app.arrive(false)));
+    }
+
+    #[gpui::test]
+    fn the_status_line_shows_in_fullscreen_only_for_what_has_no_other_place(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry", "harbor"], cx);
+        trial.press("f");
+        trial.pass(Duration::from_millis(20));
+        let mut line_shows = |change: fn(&mut App)| {
+            trial.app(|app, _, cx| {
+                (app.brief_until, app.names_until, app.note, app.trouble) = (None, None, None, None);
+                (app.mode, app.typed) = (Mode::Normal, Vec::new());
+                change(app);
+                have(&app.places(cx.global()), |pane| *pane == Pane::Status)
+            })
+        };
+        assert!(!line_shows(|_| {}));
+        assert!(!line_shows(|app| app.mode = Mode::Writing), "it would cover the line of the chat");
+        assert!(!line_shows(|app| app.on_screen(|_| {})), "the controls show");
+        assert!(line_shows(|app| app.mode = Mode::Searching));
+        assert!(line_shows(|app| app.typed = vec!["g".to_owned()]));
+        assert!(line_shows(|app| app.note = Some(("Volume 50%".into(), Instant::now()))));
+    }
+
+    #[gpui::test]
+    fn a_chat_that_was_moved_leaves_the_controls_and_the_status_line_free(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.press("f");
+        trial.pass(Duration::from_millis(20));
+        let mut bottom = |has_controls: bool, has_note: bool| {
+            trial.app(|app, _, cx| {
+                app.floating.chat = Some(bounds(point(0.0, 0.0), size(0.2, 1.0)));
+                app.mouse_until = has_controls.then(|| Instant::now() + Duration::from_secs(60));
+                app.note = has_note.then(|| ("Volume 50%".into(), Instant::now() + Duration::from_secs(60)));
+                app.typed.clear();
+                let places = app.places(cx.global());
+                let (placed, _) = app.arranged(&places, cx.global());
+                let area = |is_wanted: fn(&Pane) -> bool| {
+                    placed.iter().find(|placed| is_wanted(&placed.place.pane)).map(|placed| placed.area)
+                };
+                let chat = area(|pane| matches!(pane, Pane::Chat(_))).expect("a chat");
+                (chat.bottom(), area(|pane| *pane == Pane::Status).map(|line| line.top()))
+            })
+        };
+        let (free, _) = bottom(false, false);
+        let (above_controls, _) = bottom(true, false);
+        assert_eq!(free, 800.0);
+        assert!(above_controls < free - 40.0, "{above_controls}");
+        let (above_line, line) = bottom(false, true);
+        assert_eq!(Some(above_line), line);
+
+        trial.cx.simulate_resize(size(px(640.0), px(480.0)));
+        trial.pass(Duration::from_millis(20));
+        trial.app(|app, _, cx| {
+            app.floating.chat = Some(bounds(point(0.0, 0.85), size(0.5, 0.15)));
+            app.note = None;
+            app.show_controls();
+            let places = app.places(cx.global());
+            let (placed, _) = app.arranged(&places, cx.global());
+            let chat = placed.iter().find(|placed| matches!(placed.place.pane, Pane::Chat(_))).expect("a chat");
+            assert!(chat.area.size.height > 50.0 && chat.area.bottom() < 440.0, "{:?}", chat.area);
+        });
     }
 }
