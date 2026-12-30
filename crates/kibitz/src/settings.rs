@@ -177,7 +177,7 @@ pages! {
             SHARPEN_AFTER = advanced("video.quality-delay", "Full quality delay", Kind::Amount(300.0, "ms", [0.0, 2000.0, 100.0]));
             BLOCK_ADS = setting("video.block-ads", "Block ads", Kind::Switch(true));
             LOW_LATENCY = setting("video.low-latency", "Low latency", Kind::Switch(false));
-            DELAY = advanced("video.delay", "Buffer", Kind::Amount(14.0, "s", [4.0, 30.0, 1.0]));
+            DELAY = advanced("video.delay", "Buffer", Kind::Amount(14.0, "s", [14.0, 30.0, 1.0]));
             REWIND = setting("video.rewind", "Rewind buffer", Kind::Amount(30.0, "min", [0.0, 120.0, 10.0]));
         }
         "Audio" {
@@ -300,6 +300,16 @@ fn node(setting: &Setting, value: &Value) -> KdlNode {
     node
 }
 
+/// The option that goes off when this one goes on.
+///
+/// Video without ads can come 14 s late, so the short buffer of low latency would run dry in every ad break.
+pub fn rival_of(setting: &Setting) -> Option<&'static Setting> {
+    [(&BLOCK_ADS, &LOW_LATENCY), (&LOW_LATENCY, &BLOCK_ADS)]
+        .into_iter()
+        .find(|(one, _)| one.path == setting.path)
+        .map(|(_, rival)| rival)
+}
+
 /// What the viewer has chosen. Everything else is as usual.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings(HashMap<&'static str, Value>);
@@ -332,9 +342,10 @@ impl Settings {
         self.chosen(setting).cloned().unwrap_or_else(|| setting.usual())
     }
 
-    /// Whether this option is on.
+    /// Whether this option is on. Low latency never is while ads are blocked.
     pub fn is_on(&self, setting: &Setting) -> bool {
-        self.value(setting) == Value::Switch(true)
+        let is_on = self.value(setting) == Value::Switch(true);
+        is_on && (setting.path != LOW_LATENCY.path || !self.is_on(&BLOCK_ADS))
     }
 
     /// The number for this option.
@@ -450,16 +461,16 @@ mod tests {
     #[test]
     fn a_wrong_value_names_its_line() {
         let mistake = Settings::read("chat.history #true\nvideo.delay 99").expect_err("too much");
-        assert_eq!(mistake.to_string(), "line 2: video.delay is a number from 4 to 30 s");
+        assert_eq!(mistake.to_string(), "line 2: video.delay is a number from 14 to 30 s");
         assert!(Settings::read("chat.nothing 1").is_err());
         assert!(Settings::read("chat.deleted \"gone\"").is_err());
     }
 
     #[test]
     fn a_change_counts_although_its_line_is_there_twice() {
-        let mut document = File::read("video.delay 8\nvideo.delay 10\n").expect("a file").document;
-        write_into(&mut document, &DELAY, Some(&Value::Amount(9.0)));
-        assert_eq!(Settings::read(&document.to_string()).expect("settings").amount(&DELAY), 9.0);
+        let mut document = File::read("video.delay 18\nvideo.delay 20\n").expect("a file").document;
+        write_into(&mut document, &DELAY, Some(&Value::Amount(19.0)));
+        assert_eq!(Settings::read(&document.to_string()).expect("settings").amount(&DELAY), 19.0);
         write_into(&mut document, &DELAY, None);
         assert_eq!(document.to_string(), "");
     }
@@ -481,15 +492,15 @@ mod tests {
     fn a_change_keeps_the_rest_of_the_file() {
         let folder = std::env::temp_dir().join(format!("settings-{}", std::process::id()));
         let file = folder.join("settings.kdl");
-        write(&file, &DELAY, Some(&Value::Amount(8.0))).expect("a new file");
-        assert_eq!(fs::read_to_string(&file).expect("a file"), "video.delay 8\n");
+        write(&file, &DELAY, Some(&Value::Amount(18.0))).expect("a new file");
+        assert_eq!(fs::read_to_string(&file).expect("a file"), "video.delay 18\n");
 
-        fs::write(&file, "// Mine.\nvideo.delay 8 // short\n\n// Quiet.\nnotifications.desktop #false\n")
+        fs::write(&file, "// Mine.\nvideo.delay 18 // short\n\n// Quiet.\nnotifications.desktop #false\n")
             .expect("a file");
-        write(&file, &DELAY, Some(&Value::Amount(9.0))).expect("a change");
+        write(&file, &DELAY, Some(&Value::Amount(19.0))).expect("a change");
         write(&file, &ALERT_LIVE, Some(&Value::Words(vec!["nightferry".into()]))).expect("an addition");
         let text = fs::read_to_string(&file).expect("a file");
-        assert!(text.starts_with("// Mine.\nvideo.delay 9"), "{text}");
+        assert!(text.starts_with("// Mine.\nvideo.delay 19"), "{text}");
         assert!(text.contains("// Quiet.\nnotifications.desktop #false\nnotifications.live nightferry\n"), "{text}");
 
         write(&file, &DELAY, None).expect("a removal");
