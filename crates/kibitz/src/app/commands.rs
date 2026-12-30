@@ -492,6 +492,7 @@ impl App {
         if let Some(screen) = self.screen() {
             change(screen);
         }
+        self.watching.expect_a_jump(Instant::now());
         self.brief_until = Some(Instant::now() + BRIEF);
         self.show_controls();
     }

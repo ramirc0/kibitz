@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- The log says when the picture stops, jumps or gets small, when sound is missing, and what each minute added up to.
+
 ### Changed
 
 - The picture stays 14 seconds behind the newest video instead of 12. The small picture steps in less often during ad breaks.

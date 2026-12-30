@@ -50,7 +50,7 @@ use crate::info::Info;
 use crate::instance::Call;
 use crate::layout::{Layout, Shape};
 use crate::live::block_ads;
-use crate::measure::Measurements;
+use crate::measure::{Measurements, effort};
 use crate::media::MediaKeys;
 use crate::memory::Memory;
 use crate::moment::Moment;
@@ -59,6 +59,7 @@ use crate::picture::Picture;
 use crate::room::{Click, Images, Kind, Room, drop_decoded, kept_messages};
 use crate::scheme::Scheme;
 use crate::script::warm_up;
+use crate::segment::Trouble;
 use crate::settings::{
     self, ALWAYS, AUTOSTART, BLOCK_ADS, DELAY, FLOOR, KEEP_RUNNING, LAYOUT, LIMIT, LOW_LATENCY, NIGHT_THEME, NONE,
     PALETTE, QUALITY, REMEMBER_TABS, REWIND, SHARED_LIMIT, SHARPEN_AFTER, Setting, THEME, VOLUME, WARM, WHEN_FULL,
@@ -68,6 +69,7 @@ use crate::sound::Sound;
 use crate::source::Quality;
 use crate::theme::Theme;
 use crate::tray::{Tray, Wish};
+use crate::watching::{Glimpse, Watching};
 use card::Card;
 use channels::Switcher;
 use labels::Labels;
@@ -326,6 +328,8 @@ pub struct App {
     is_muted: bool,
     /// What a measurement has collected, if one runs.
     pub measurements: Measurements,
+    /// What the viewer sees, for the log.
+    watching: Watching,
 }
 
 /// How often the display refreshes.
@@ -433,6 +437,7 @@ impl App {
             volume,
             is_muted: start.is_muted,
             measurements: Measurements::default(),
+            watching: Watching::new(now),
         };
         app.open_first_channels(&start.channels, cx);
         app.use_keyring(cx);
@@ -828,6 +833,7 @@ impl App {
                     app.move_chat(cx);
                     app.move_saved_chat(cx);
                     app.look_after_recordings(cx);
+                    app.log_the_last_minute();
                     app.tell_media_keys();
                     let trouble = app.find_trouble();
                     if trouble != app.trouble {
@@ -1063,6 +1069,7 @@ impl App {
                 (app.size, app.is_fullscreen) = shape;
                 app.previewed = if app.mode == Mode::Picking { app.picked_channel(cx) } else { None };
                 app.open_screens(now);
+                app.log_what_shows(now);
                 app.name_window(window);
                 let is_outdated = is_new_shape
                     | app.note.take_if(|(_, end)| *end < now).is_some()
@@ -1080,6 +1087,40 @@ impl App {
             });
             Self::follow_the_display(app, window);
         });
+    }
+
+    /// Logs what happens to the picture and the sound that the viewer follows.
+    fn log_what_shows(&mut self, now: Instant) {
+        let tab = self.tabs.get(self.watched());
+        let glimpse = tab.and_then(|tab| Some((tab, tab.screen.as_ref()?))).map(|(tab, screen)| {
+            let (full_ahead, warm_ahead) = screen.ahead();
+            Glimpse {
+                channel: tab.channel.name.clone(),
+                picture: tab.picture.as_ref().map(|picture| picture.moment),
+                is_sharp: screen.is_sharp(),
+                is_paused: screen.is_paused() || screen.trouble() == Some(Trouble::Over),
+                full_ahead,
+                warm_ahead,
+                behind: screen.behind(),
+                punctuality: screen.punctuality(),
+                silent: self.sound.as_ref().map_or(0.0, Sound::missing),
+            }
+        });
+        for event in self.watching.note(glimpse, now) {
+            log::info!("{event}");
+        }
+    }
+
+    /// Logs once a minute what it added up to.
+    fn log_the_last_minute(&mut self) {
+        if let Some(sums) = self.watching.minute(Instant::now()) {
+            let (delay, has_ads) = (self.delay(), !self.setup.settings.is_on(&BLOCK_ADS));
+            let has_speakers = self.sound.as_ref().is_some_and(Sound::has_speakers);
+            let (processor, memory) = effort();
+            log::info!(
+                "{sums} delay={delay:.0} ads={has_ads} speakers={has_speakers} cpu_s={processor:.1} peak_mb={memory:.0}"
+            );
+        }
     }
 
     /// Names the window after the channel whose picture shows.

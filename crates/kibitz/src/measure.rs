@@ -6,6 +6,20 @@ use crate::moment::Moment;
 use crate::picture::Picture;
 use crate::playback::Punctuality;
 
+/// Seconds that the processor has worked for the app, and the most memory that it took so far in megabytes.
+pub fn effort() -> (f64, f64) {
+    // SAFETY: zero is a value of every field, and the call only writes to `usage`.
+    let usage = unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        libc::getrusage(libc::RUSAGE_SELF, &raw mut usage);
+        usage
+    };
+    let seconds = |time: libc::timeval| time.tv_sec as f64 + time.tv_usec as f64 / 1e6;
+    // Linux counts in kilobytes, and macOS in bytes.
+    let unit = if cfg!(target_os = "macos") { 1e6 } else { 1e3 };
+    (seconds(usage.ru_utime) + seconds(usage.ru_stime), usage.ru_maxrss as f64 / unit)
+}
+
 /// What a run has shown.
 #[derive(Default)]
 pub struct Measurements {

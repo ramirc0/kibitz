@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::iter;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,6 +39,8 @@ struct Waiting {
     /// The moment of the first pair.
     start: Option<Moment>,
     pairs: VecDeque<Pair>,
+    /// Pairs that were missing when they were due, or jumped over.
+    missing: usize,
 }
 
 impl Waiting {
@@ -54,13 +56,17 @@ impl Waiting {
         let missing = self.end(rate).map_or(0.0, |end| moment - end);
         let count = if missing.abs() > TOLERANCE { (missing.abs() * rate).round() as usize } else { 0 };
         let (silent, known) = if missing > 0.0 { (count, 0) } else { (0, count) };
+        self.missing += silent;
         self.pairs.extend(iter::repeat_n([0.0; 2], silent).chain(pairs.skip(known)));
     }
 
     /// Fills `out` with the sound from `due` on. What is missing stays silent.
     fn fill(&mut self, out: &mut [Pair], due: Moment, rate: f64) {
         out.fill([0.0; 2]);
-        let Some(start) = self.start else { return };
+        let Some(start) = self.start else {
+            self.missing += out.len();
+            return;
+        };
         let off = start - due;
         let mut silent = 0;
         if off.abs() > TOLERANCE {
@@ -71,12 +77,14 @@ impl Waiting {
         } else if off < -TOLERANCE {
             let late = ((-off * rate) as usize).min(self.pairs.len());
             self.pairs.drain(..late);
+            self.missing += late;
             self.start = Some(start + late as f64 / rate);
         }
         let count = self.pairs.len().min(out.len() - silent);
         for (place, pair) in out[silent..].iter_mut().zip(self.pairs.drain(..count)) {
             *place = pair;
         }
+        self.missing += out.len() - count;
         self.start = self.start.map(|start| start + count as f64 / rate);
     }
 }
@@ -171,6 +179,8 @@ struct Shared {
     evenness: AtomicU32,
     /// Samples per second for each ear. Zero while there are no speakers.
     rate: AtomicU32,
+    /// Microseconds of sound that were missing.
+    missing: AtomicU64,
     ended: AtomicBool,
 }
 
@@ -184,7 +194,12 @@ impl Shared {
         let clock = lock(&self.playing).as_ref().map(|(_, clock)| clock.clone());
         let (pairs, _) = out.as_chunks_mut::<2>();
         match clock.filter(|clock| !clock.stands_still(Instant::now())) {
-            Some(clock) => lock(&self.waiting).fill(pairs, clock.due(time), rate),
+            Some(clock) => {
+                let mut waiting = lock(&self.waiting);
+                waiting.fill(pairs, clock.due(time), rate);
+                let missing = std::mem::take(&mut waiting.missing);
+                self.missing.fetch_add((missing as f64 / rate * 1e6) as u64, Ordering::Relaxed);
+            }
             None => pairs.fill([0.0; 2]),
         }
         let volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
@@ -233,6 +248,16 @@ impl Sound {
             *playing = stream;
             *lock(&self.shared.waiting) = Waiting::default();
         }
+    }
+
+    /// Whether there are speakers that work.
+    pub fn has_speakers(&self) -> bool {
+        self.shared.rate.load(Ordering::Relaxed) > 0
+    }
+
+    /// Seconds of sound that were missing so far, while there were speakers.
+    pub fn missing(&self) -> f64 {
+        self.shared.missing.load(Ordering::Relaxed) as f64 / 1e6
     }
 
     /// Plays the sound of an alert over everything else.
@@ -521,5 +546,18 @@ mod tests {
         let end = heard(&mut waiting(1000, 50), 1000);
         assert_eq!((end[49], end[50]), (1049.0, 0.0));
         assert_eq!(heard(&mut Waiting::default(), 0), [0.0; 100]);
+    }
+
+    #[test]
+    fn sound_that_the_viewer_misses_is_counted() {
+        let mut in_step = waiting(1000, 200);
+        heard(&mut in_step, 1000);
+        assert_eq!(in_step.missing, 0);
+        let mut late = waiting(1000, 500);
+        heard(&mut late, 1300);
+        assert_eq!(late.missing, 300);
+        let mut short = waiting(1000, 50);
+        heard(&mut short, 1000);
+        assert_eq!(short.missing, 50);
     }
 }

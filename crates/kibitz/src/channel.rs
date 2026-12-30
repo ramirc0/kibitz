@@ -502,6 +502,13 @@ impl Screen {
         (Moment::now() - self.moment()).max(0.0)
     }
 
+    /// Seconds of video that have arrived beyond the moment that shows, in full quality and in the small one. Below
+    /// zero, it is missing.
+    pub fn ahead(&self) -> (Option<f64>, Option<f64>) {
+        let ahead = |shelf: &Shelf| shelf.newest().map(|newest| newest - self.moment());
+        (self.full.as_ref().and_then(|full| ahead(&full.shelf)), ahead(&self.stream.warm))
+    }
+
     /// What keeps the stream from going on as usual. The small stream steps in where full quality is missing.
     pub fn trouble(&self) -> Option<Trouble> {
         let warm = self.stream.warm.trouble();
