@@ -36,6 +36,9 @@ const ARCHIVE_RETRY: Duration = Duration::from_secs(60);
 /// How long the archive may take for its next segment. Usually it has one every 10 s.
 const ARCHIVE_PATIENCE: Duration = Duration::from_secs(30);
 
+/// How long the archive goes on at most after an ad break, while the stream does not follow it.
+const ARCHIVE_STAY: Duration = Duration::from_secs(30);
+
 /// Seconds by which the dates of an archive can be wrong.
 const DATE_ERROR: f64 = 5.0;
 
@@ -241,9 +244,20 @@ struct Archive {
     failed: Option<Instant>,
     /// Whether the newest playlist is from there.
     is_used: bool,
+    /// Since when there is a stream without ads again, but not yet what follows the archive.
+    over_since: Option<Instant>,
 }
 
 impl Archive {
+    /// Whether it is still needed after an ad break, because something is missing between it and the stream.
+    fn goes_on(&mut self, has_gap: bool) -> bool {
+        if !has_gap {
+            self.over_since = None;
+            return false;
+        }
+        self.over_since.get_or_insert_with(Instant::now).elapsed() < ARCHIVE_STAY
+    }
+
     /// Takes the segments away that came before. Fails once nothing from `next` on has come for too long.
     fn leave_new(&mut self, playlist: &mut MediaPlaylist, next: Option<Moment>) -> Result<()> {
         let taken = playlist.segments.iter().position(|segment| Some(&segment.url) == self.taken.as_ref());
@@ -399,11 +413,14 @@ impl Feed<'_> {
         let before = self.blocker.status.clone();
         let text = self.blocker.process(&self.client, text);
         self.note_ads(&before);
-        self.archive.is_used = false;
+        let was_used = std::mem::replace(&mut self.archive.is_used, false);
         let mut playlist = hls::parse_media(&text, &self.variant.url);
         playlist.segments.retain(|segment| !segment.fmp4 || segment.is_live_content());
-        let is_behind = self.wants_best
-            && (self.ad_trouble().is_some() || has_gap(&playlist, self.next.map(|next| next + -self.shift())));
+        let has_gap = has_gap(&playlist, self.next.map(|next| next + -self.shift()));
+        let is_behind = match self.wants_best {
+            true => self.ad_trouble().is_some() || has_gap,
+            false => was_used && self.archive.goes_on(has_gap || playlist.segments.is_empty()),
+        };
         let is_wanted = self.blocker.status.using_archive || is_behind;
         if is_wanted && self.archive.failed.is_none_or(|failed| failed.elapsed() > ARCHIVE_RETRY) {
             match self.archived() {
@@ -985,6 +1002,40 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// What arrives after an ad break with the archive, which ended at 2 s. The stream goes on at 4 s.
+    fn starts_after_the_archive(over_since: Option<Instant>) -> Vec<i64> {
+        const ARCHIVE: &str =
+            "#EXTM3U\n#ID3-EQUIV-TDTG:1970-01-01T00:00:06\n#EXTINF:2.000,\nold1.ts\n#EXTINF:2.000,\nold2.ts\n";
+        let mut live = PLAYLIST.lines().collect::<Vec<_>>();
+        let third = live.iter().position(|line| line.ends_with("04.000Z")).expect("a segment");
+        let first = live.iter().position(|line| line.ends_with("00.000Z")).expect("a segment");
+        live.drain(first..third);
+        let live = live.join("\n");
+        let address = serve(move |path, connection| match path {
+            "/playlist" => send(connection, "200 OK", live.as_bytes(), 1),
+            "/archive" => send(connection, "200 OK", ARCHIVE.as_bytes(), 1),
+            path => send(connection, "200 OK", &video(path), 1),
+        });
+        let mut starts = Vec::new();
+        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+            feed.next = Some(Moment(2_000_000));
+            feed.archive =
+                Archive { url: Some(format!("{address}/archive")), is_used: true, over_since, ..Archive::default() };
+            assert!(!feed.look().expect("segments"));
+            assert!(!feed.look().expect("segments"));
+            starts = arrived(shelf);
+        });
+        starts
+    }
+
+    #[test]
+    fn the_archive_goes_on_until_the_stream_follows_it() {
+        assert_eq!(starts_after_the_archive(None), [2, 4, 6, 8]);
+        // The dates can be wrong. Then it would never follow.
+        let long_ago = Instant::now().checked_sub(ARCHIVE_STAY + Duration::from_secs(1));
+        assert_eq!(starts_after_the_archive(long_ago), [4, 6, 8]);
     }
 
     #[test]

@@ -17,6 +17,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - The status line no longer covers the line for messages of a chat that was moved in fullscreen.
 - A chat that was moved in fullscreen no longer covers the controls.
+- The picture no longer stops at the end of an ad break when the stream does not follow yet.
 
 ## [0.1.0] - 2026-12-29
 
