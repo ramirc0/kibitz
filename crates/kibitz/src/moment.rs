@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Seconds that the picture waits after a stop, so that the next small delay does not stop it again.
-pub const RESERVE: f64 = 2.0;
+const RESERVE: f64 = 2.0;
 
 /// A moment in a stream: the date that its playlist gives, in microseconds since 1970.
 ///

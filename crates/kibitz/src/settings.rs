@@ -177,7 +177,7 @@ pages! {
             SHARPEN_AFTER = advanced("video.quality-delay", "Full quality delay", Kind::Amount(300.0, "ms", [0.0, 2000.0, 100.0]));
             BLOCK_ADS = setting("video.block-ads", "Block ads", Kind::Switch(true));
             LOW_LATENCY = setting("video.low-latency", "Low latency", Kind::Switch(false));
-            DELAY = advanced("video.delay", "Buffer", Kind::Amount(12.0, "s", [4.0, 30.0, 1.0]));
+            DELAY = advanced("video.delay", "Buffer", Kind::Amount(14.0, "s", [4.0, 30.0, 1.0]));
             REWIND = setting("video.rewind", "Rewind buffer", Kind::Amount(30.0, "min", [0.0, 120.0, 10.0]));
         }
         "Audio" {
@@ -494,7 +494,7 @@ mod tests {
 
         write(&file, &DELAY, None).expect("a removal");
         let settings = Settings::read(&fs::read_to_string(&file).expect("a file")).expect("settings");
-        assert_eq!((settings.amount(&DELAY), settings.is_on(&DESKTOP)), (12.0, false));
+        assert_eq!((settings.amount(&DELAY), settings.is_on(&DESKTOP)), (14.0, false));
         fs::remove_dir_all(folder).expect("cleaned up");
     }
 }

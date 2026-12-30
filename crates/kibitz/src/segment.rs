@@ -14,7 +14,7 @@ use ffmpeg_next::{Packet, Rational, codec, format, media};
 use recorder::{Piece, Rewind};
 
 use crate::log_file::Problem;
-use crate::moment::{Clock, Moment, RESERVE};
+use crate::moment::{Clock, Moment};
 
 /// Seconds by which a keyframe may come after the moment from which it is needed.
 const KEYFRAME_ERROR: f64 = 0.1;
@@ -309,6 +309,10 @@ pub enum Trouble {
     Over,
 }
 
+/// How far behind the picture stays, in lengths of the longest segment. Twitch's archive has segments of ten seconds,
+/// which come up to 3.5 s after their end.
+const RESERVE: f64 = 1.4;
+
 /// Keeps the segments of one quality: the newest in memory, and the older ones on disk.
 pub struct Shelf {
     segments: Mutex<VecDeque<Arc<Segment>>>,
@@ -471,7 +475,7 @@ impl Shelf {
         let arrived = *self.arrived.lock().unwrap_or_else(PoisonError::into_inner);
         let newest = segments.back().filter(|_| self.has_begun.load(Ordering::Relaxed))?;
         let longest = *self.longest.lock().unwrap_or_else(PoisonError::into_inner);
-        Some(Clock::new(arrived, newest.end() + -delay.max(longest + RESERVE)))
+        Some(Clock::new(arrived, newest.end() + -delay.max(longest * RESERVE)))
     }
 
     /// The moment that is `delay` seconds behind the newest one, or the end if nothing follows.
@@ -623,8 +627,8 @@ mod tests {
             (Moment(0) + end - shelf.live(4.0).expect("a moment")).round()
         };
         assert_eq!(behind_after(&[2.0; 3]), 4.0);
-        assert_eq!(behind_after(&[10.0]), 12.0);
+        assert_eq!(behind_after(&[10.0]), 14.0);
         // The next ad break would only stop the picture again.
-        assert_eq!(behind_after(&[2.0; 40]), 12.0);
+        assert_eq!(behind_after(&[2.0; 40]), 14.0);
     }
 }

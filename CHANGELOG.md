@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- The picture stays 14 seconds behind the newest video instead of 12. The small picture steps in less often during ad breaks.
+
 ## [0.1.0] - 2026-12-29
 
 ### Added
