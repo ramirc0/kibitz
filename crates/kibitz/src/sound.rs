@@ -24,6 +24,10 @@ const AHEAD: f64 = 0.4;
 /// Seconds by which sound may be off before it jumps. Eyes and ears notice more than about this.
 const TOLERANCE: f64 = 0.04;
 
+/// Seconds by which sound may be off before it plays a little faster or slower. The clock of the speakers is not quite
+/// that of the computer.
+const SLACK: f64 = 0.01;
+
 /// Seconds until the next piece of sound from which it is left for later.
 const GAP: f64 = 1.0;
 
@@ -80,12 +84,33 @@ impl Waiting {
             self.missing += late;
             self.start = Some(start + late as f64 / rate);
         }
+        if (SLACK..=TOLERANCE).contains(&off.abs()) {
+            let count = if off > 0.0 { out.len() - 1 } else { out.len() + 1 };
+            if out.len() > 2 && self.pairs.len() >= count {
+                self.stretch(count, out);
+                self.start = Some(start + count as f64 / rate);
+                return;
+            }
+        }
         let count = self.pairs.len().min(out.len() - silent);
         for (place, pair) in out[silent..].iter_mut().zip(self.pairs.drain(..count)) {
             *place = pair;
         }
         self.missing += out.len() - count;
         self.start = self.start.map(|start| start + count as f64 / rate);
+    }
+
+    /// Takes the first `count` pairs and spreads them evenly over `out`.
+    fn stretch(&mut self, count: usize, out: &mut [Pair]) {
+        let step = (count - 1) as f32 / (out.len() - 1) as f32;
+        for (index, place) in out.iter_mut().enumerate() {
+            let position = index as f32 * step;
+            let before = (position as usize).min(count - 2);
+            let share = position - before as f32;
+            let [from, to] = [self.pairs[before], self.pairs[before + 1]];
+            *place = [0, 1].map(|ear| from[ear] + (to[ear] - from[ear]) * share);
+        }
+        self.pairs.drain(..count);
     }
 }
 
@@ -486,8 +511,28 @@ mod tests {
     #[test]
     fn sound_that_is_nearly_in_step_plays_without_a_jump() {
         let mut waiting = waiting(1000, 500);
-        assert_eq!(heard(&mut waiting, 1020)[0], 1000.0);
-        assert_eq!(heard(&mut waiting, 1080)[0], 1100.0);
+        assert_eq!(heard(&mut waiting, 1005)[0], 1000.0);
+        assert_eq!(heard(&mut waiting, 1095)[0], 1100.0);
+    }
+
+    #[test]
+    fn speakers_with_another_clock_never_make_the_sound_jump() {
+        // Microseconds of the picture for every 100 ms of the speakers.
+        for step in [99_900, 100_100] {
+            let mut waiting = waiting(0, 110_000);
+            let mut last = -1.0;
+            for piece in 0..1000 {
+                let due = Moment(piece * step);
+                let mut out = [[0.0; 2]; 100];
+                waiting.fill(&mut out, due, RATE);
+                for [left, _] in out {
+                    assert!((0.0..2.1).contains(&(left - last)), "{left} after {last}");
+                    last = left;
+                }
+                assert!((f64::from(out[0][0]) / RATE - (due - Moment(0))).abs() < 0.015, "{} at {due:?}", out[0][0]);
+            }
+            assert_eq!(waiting.missing, 0);
+        }
     }
 
     #[test]
