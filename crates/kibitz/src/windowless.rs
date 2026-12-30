@@ -8,12 +8,14 @@ use anyhow::Result;
 use ffmpeg_next::codec::Parameters;
 use recorder::{RewindLimits, Rules};
 
-use crate::channel::{Channel, DELAY, PastFolder, Screen};
+use crate::channel::{Channel, DELAY, PastFolder, Screen, is_outdated};
 use crate::decoder::Decoder;
-use crate::measure::Measurements;
+use crate::measure::{Measurements, effort};
 use crate::segment::Segment;
 use crate::setup::cache_folder;
+use crate::sound::Sound;
 use crate::source::Quality;
+use crate::watching::{Glimpse, Watching};
 
 /// Seconds between two pictures of a display with 60 Hz.
 const REFRESH: f64 = 1.0 / 60.0;
@@ -21,7 +23,8 @@ const REFRESH: f64 = 1.0 / 60.0;
 /// Seconds after which a channel should have its first segments.
 const PATIENCE: f64 = 10.0;
 
-/// Decodes all channels at once for `seconds`, the first one in full quality. Then changes channels `changes` times.
+/// Decodes all channels at once for `seconds`, the first one in full quality, and with its sound at volume zero. The
+/// log says what a viewer of the first one would have noticed. Then changes channels `changes` times.
 pub fn measure(names: &[String], seconds: f64, changes: u32) -> Result<()> {
     let past = Arc::new(PastFolder::open(&cache_folder(), RewindLimits::new(Rules::default().floor, 1800.0)));
     let channels: Vec<Channel> = names.iter().map(|name| Channel::open(name, &past)).collect();
@@ -46,7 +49,17 @@ pub fn measure(names: &[String], seconds: f64, changes: u32) -> Result<()> {
     let mut results = Measurements { refresh: REFRESH, ..Measurements::default() };
     let mut shown = vec![(None, Instant::now()); screens.len()];
     let mut longest = Duration::ZERO;
+    let sound = Sound::start(0.0);
+    let mut watching = Watching::new(Instant::now());
     watch(seconds, |now| {
+        // A stream that went on is another one.
+        if let (Some(first), Some(channel)) = (screens.first_mut(), channels.first())
+            && is_outdated(first.as_ref().map(Screen::stream), channel.stream().as_ref())
+            && let Some(mut new) = screen(channel)
+        {
+            new.sharpen(Quality::BEST);
+            *first = Some(new);
+        }
         for (screen, shown) in screens.iter_mut().zip(&mut shown) {
             let Some(screen) = screen else { continue };
             screen.keep_going(now);
@@ -56,6 +69,16 @@ pub fn measure(names: &[String], seconds: f64, changes: u32) -> Result<()> {
             }
             longest = longest.max(now - shown.1);
         }
+        if let (Some(Some(first)), Some(channel)) = (screens.first(), channels.first()) {
+            sound.follow(Some(first.sound()));
+            let glimpse = Glimpse::of(&channel.name, first, shown[0].0, sound.missing());
+            watching.note(Some(glimpse), now).iter().for_each(|event| log::info!("{event}"));
+        }
+        if let Some(sums) = watching.minute(now) {
+            let (processor, memory) = effort();
+            let has_speakers = sound.has_speakers();
+            log::info!("{sums} delay={DELAY:.0} speakers={has_speakers} cpu_s={processor:.1} peak_mb={memory:.0}");
+        }
         false
     });
     println!("longest time without a new picture: {:.2} s", longest.as_secs_f64());
@@ -64,7 +87,7 @@ pub fn measure(names: &[String], seconds: f64, changes: u32) -> Result<()> {
             results.punctuality.push((channel.name.clone(), screen.is_sharp(), screen.punctuality()));
         }
     }
-    drop(screens);
+    drop((screens, sound));
     for channel in channels.iter().cycle().take(changes as usize) {
         let pressed = Instant::now();
         results.note_change(pressed);

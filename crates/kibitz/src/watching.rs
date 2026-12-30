@@ -5,8 +5,10 @@
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
+use crate::channel::Screen;
 use crate::moment::Moment;
 use crate::playback::Punctuality;
+use crate::segment::Trouble;
 
 /// Time between two lines with sums.
 const MINUTE: Duration = Duration::from_secs(60);
@@ -47,6 +49,24 @@ pub struct Glimpse {
     pub punctuality: Punctuality,
     /// Seconds of sound that were missing since the app started.
     pub silent: f64,
+}
+
+impl Glimpse {
+    /// What `screen` shows of a channel, with the seconds of sound that were missing since the app started.
+    pub fn of(channel: &str, screen: &Screen, picture: Option<Moment>, silent: f64) -> Self {
+        let (full_ahead, warm_ahead) = screen.ahead();
+        Self {
+            channel: channel.to_owned(),
+            picture,
+            is_sharp: screen.is_sharp(),
+            is_paused: screen.is_paused() || screen.trouble() == Some(Trouble::Over),
+            full_ahead,
+            warm_ahead,
+            behind: screen.behind(),
+            punctuality: screen.punctuality(),
+            silent,
+        }
+    }
 }
 
 /// What a minute added up to.

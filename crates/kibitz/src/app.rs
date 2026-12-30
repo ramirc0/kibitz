@@ -59,7 +59,6 @@ use crate::picture::Picture;
 use crate::room::{Click, Images, Kind, Room, drop_decoded, kept_messages};
 use crate::scheme::Scheme;
 use crate::script::warm_up;
-use crate::segment::Trouble;
 use crate::settings::{
     self, ALWAYS, AUTOSTART, BLOCK_ADS, DELAY, FLOOR, KEEP_RUNNING, LAYOUT, LIMIT, LOW_LATENCY, NIGHT_THEME, NONE,
     PALETTE, QUALITY, REMEMBER_TABS, REWIND, SHARED_LIMIT, SHARPEN_AFTER, Setting, THEME, VOLUME, WARM, WHEN_FULL,
@@ -1093,18 +1092,8 @@ impl App {
     fn log_what_shows(&mut self, now: Instant) {
         let tab = self.tabs.get(self.watched());
         let glimpse = tab.and_then(|tab| Some((tab, tab.screen.as_ref()?))).map(|(tab, screen)| {
-            let (full_ahead, warm_ahead) = screen.ahead();
-            Glimpse {
-                channel: tab.channel.name.clone(),
-                picture: tab.picture.as_ref().map(|picture| picture.moment),
-                is_sharp: screen.is_sharp(),
-                is_paused: screen.is_paused() || screen.trouble() == Some(Trouble::Over),
-                full_ahead,
-                warm_ahead,
-                behind: screen.behind(),
-                punctuality: screen.punctuality(),
-                silent: self.sound.as_ref().map_or(0.0, Sound::missing),
-            }
+            let picture = tab.picture.as_ref().map(|picture| picture.moment);
+            Glimpse::of(&tab.channel.name, screen, picture, self.sound.as_ref().map_or(0.0, Sound::missing))
         });
         for event in self.watching.note(glimpse, now) {
             log::info!("{event}");
