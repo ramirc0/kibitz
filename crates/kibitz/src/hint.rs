@@ -37,7 +37,7 @@ impl Render for Hint {
             .border_color(theme.edge)
             .rounded(theme.radius);
         let height = theme.scaled(56.0);
-        frame.children(self.image.clone().map(|image| Moving { image, height })).child(words)
+        frame.children(self.image.clone().map(|image| Moving { image, height, most_width: None })).child(words)
     }
 }
 

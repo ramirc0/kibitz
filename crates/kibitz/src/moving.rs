@@ -5,8 +5,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Corners, EntityId, Global, Image, IntoElement, ParentElement, Pixels, RenderImage, RenderOnce, Styled, Window,
-    canvas, div, img,
+    App, Corners, EntityId, Global, Image, InteractiveElement, IntoElement, ParentElement, Pixels, RenderImage,
+    RenderOnce, Styled, Window, canvas, div, img,
 };
 
 /// Pictures that ask for less show for this long, as in browsers.
@@ -31,24 +31,27 @@ pub fn redraw_due(now: Instant, cx: &mut App) {
     due.into_iter().for_each(|view| cx.notify(view));
 }
 
-/// An image of this height that moves, if it has more than one picture.
+/// An image that moves, if it has more than one picture.
 #[derive(IntoElement)]
 pub struct Moving {
     pub image: Arc<Image>,
     pub height: Pixels,
+    /// An image that would be wider than this gets smaller.
+    pub most_width: Option<Pixels>,
 }
 
 impl RenderOnce for Moving {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let height = self.height;
         let Some(decoded) = self.image.use_render_image(window, cx) else {
-            return div().size(height);
+            return div().size(self.height);
         };
-        if decoded.frame_count() < 2 || cx.reduce_motion() {
-            return div().child(img(decoded).h(height));
-        }
         let size = decoded.size(0);
-        let width = height * (size.width.0 as f32 / size.height.0.max(1) as f32);
+        let shape = size.width.0 as f32 / size.height.0.max(1) as f32;
+        let width = (self.height * shape).min(self.most_width.unwrap_or(Pixels::MAX));
+        let height = width / shape.max(f32::EPSILON);
+        if decoded.frame_count() < 2 || cx.reduce_motion() {
+            return div().debug_selector(|| "emote".to_owned()).child(img(decoded).w(width).h(height));
+        }
         let draw = move |bounds, (), window: &mut Window, cx: &mut App| {
             let now = Instant::now();
             let (shown, rest) = picture_at(now - *BEGINNING, &delays(&decoded));
@@ -59,7 +62,7 @@ impl RenderOnce for Moving {
             let due = cx.default_global::<Due>().0.entry(window.current_view()).or_insert(next);
             *due = next.min(*due);
         };
-        div().child(canvas(|_, _, _| (), draw).w(width).h(height))
+        div().debug_selector(|| "emote".to_owned()).child(canvas(|_, _, _| (), draw).w(width).h(height))
     }
 }
 
@@ -98,7 +101,7 @@ mod tests {
     impl Render for Emote {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             self.1 += 1;
-            Moving { image: self.0.clone(), height: gpui::px(10.0) }
+            Moving { image: self.0.clone(), height: gpui::px(10.0), most_width: None }
         }
     }
 

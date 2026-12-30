@@ -138,15 +138,13 @@ impl App {
         let picked = self.picked.min(completions.len() - 1);
         let rows = completions.into_iter().enumerate().map(|(place, completion)| {
             let image = completion.url.map(|url| {
-                let image = images.0.get(&url).map(|image| Moving { image: image.clone(), height: theme.emote });
-                div()
-                    .flex_none()
-                    .w(theme.emote * 1.2)
-                    .h(theme.emote)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .children(image)
+                let width = theme.emote * 2.0;
+                let image = images.0.get(&url).map(|image| Moving {
+                    image: image.clone(),
+                    height: theme.emote,
+                    most_width: Some(width),
+                });
+                div().flex_none().w(width).h(theme.emote).flex().items_center().justify_center().children(image)
             });
             let row = div()
                 .flex()
@@ -156,7 +154,7 @@ impl App {
                 .px(theme.scaled(9.0))
                 .rounded(theme.radius)
                 .children(image)
-                .child(completion.text)
+                .child(div().debug_selector(|| "name of an emote".to_owned()).child(completion.text))
                 .child(div().flex_1())
                 .child(div().text_color(theme.dim).child(completion.from));
             let row = if place == picked { row.bg(theme.picked) } else { row.hover(|row| row.bg(theme.key)) };
@@ -172,7 +170,63 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use gpui::{Image, ImageFormat, TestAppContext, px};
+    use twitch::emotes::{Emote, EmoteScope, Provider};
+
     use super::*;
+    use crate::app::trial::Trial;
+
+    /// Two pictures of 40 by 10 points.
+    const WIDE_GIF: &[u8] = b"GIF89a\x28\0\x0a\0\x80\0\0\0\0\0\xff\xff\xff\
+        \x21\xf9\x04\0\x05\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\
+        \x21\xf9\x04\0\x05\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x4c\x01\0\x3b";
+
+    #[gpui::test]
+    fn wide_emotes_stay_beside_their_names(cx: &mut TestAppContext) {
+        let wide = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="10"/>"#;
+        let square = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+        let mut trial = Trial::start("", &["ferry"], cx);
+        for (format, bytes, shape) in [
+            (ImageFormat::Svg, &wide[..], 4.0),
+            (ImageFormat::Gif, WIDE_GIF, 4.0),
+            (ImageFormat::Svg, &square[..], 1.0),
+        ] {
+            trial.app(|app, window, cx| {
+                let emote = Emote {
+                    id: "1".to_owned(),
+                    name: "Ferry".to_owned(),
+                    provider: Provider::Ffz,
+                    scope: EmoteScope::Global,
+                    url: "emote".to_owned(),
+                    url_large: "emote".to_owned(),
+                    url_static: "emote".to_owned(),
+                    animated: false,
+                    zero_width: false,
+                    aspect: None,
+                    owner: None,
+                    unlisted: false,
+                };
+                app.emotes.insert(None, vec![emote]);
+                let image = Arc::new(Image::from_bytes(format, bytes.to_vec()));
+                cx.global_mut::<Images>().0.insert("emote".into(), image);
+                app.mode = Mode::Writing;
+                app.input().clone().update(cx, |input, cx| input.set_value(":ferry", window, cx));
+                cx.notify();
+            });
+            trial.pass(Duration::from_millis(50));
+            let list = trial.app(|app, _, _| app.areas.completions.get());
+            let emote = trial.cx.debug_bounds("emote").expect("an emote");
+            let name = trial.cx.debug_bounds("name of an emote").expect("its name");
+            assert!(emote.left() >= list.left() && emote.right() < name.left(), "{emote:?} in {list:?}, {name:?}");
+            assert!(emote.top() >= list.top() && emote.bottom() <= list.bottom(), "{emote:?} in {list:?}");
+            assert!(emote.size.height > px(5.0));
+            let drawn = emote.size.width / emote.size.height;
+            assert!((drawn - shape).abs() < 0.1, "{drawn} instead of {shape}");
+        }
+    }
 
     #[test]
     fn a_sign_at_the_last_word_asks_for_completions() {

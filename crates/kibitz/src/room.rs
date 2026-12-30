@@ -592,7 +592,8 @@ impl Room {
                         Some(image) => {
                             let hint = hint::with_image(image.clone(), name.clone(), Some(from.label().into()));
                             let image = match settings.is_on(&ANIMATE) {
-                                true => Moving { image: image.clone(), height: theme.emote }.into_any_element(),
+                                true => Moving { image: image.clone(), height: theme.emote, most_width: None }
+                                    .into_any_element(),
                                 false => img(image.clone()).h(theme.emote).into_any_element(),
                             };
                             div().id(id()).child(image).tooltip(hint).into_any_element()
