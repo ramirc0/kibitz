@@ -42,7 +42,7 @@ const NOTES: [(&str, &str); 8] = [
     ("video.block-ads", "Off shows the ads of Twitch without a stop. Recordings have none either way."),
     (
         "video.low-latency",
-        "5 s behind. With “Block ads”, it needs a website token. When ads reach the stream, Kibitz opens about 15 to 30 short sessions with that login. The guide says why.",
+        "5 s behind. Ads that reach the stream show, also with “Block ads”. Most do not reach it. With a website token, Kibitz gets around the rest: it opens about 15 to 30 short sessions with that login in such a break. The guide says why.",
     ),
     ("recording.min-free", "Counts whoever fills the disk."),
     ("window.keep-running", "Called “Keep running when closed” on a Mac."),

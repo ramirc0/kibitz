@@ -147,14 +147,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn low_latency_without_ads_needs_the_token_of_the_website(cx: &mut TestAppContext) {
+    fn low_latency_works_without_a_login_and_says_what_it_shows(cx: &mut TestAppContext) {
         let mut trial = Trial::start("video.low-latency #true\nvideo.block-ads #true", &["ferry"], cx);
         trial.app(|app, _, _| {
-            assert_eq!(app.delay(), 16.0);
-            assert!(app.low_latency_note().contains("until there is a website token"));
+            assert_eq!(app.delay(), 5.0);
+            assert!(app.low_latency_shows_ads() && app.low_latency_note().contains("Shows the ads"));
             app.memory.now.has_website_token = true;
             assert_eq!(app.delay(), 5.0);
-            assert!(app.low_latency_note().contains("with your Twitch login"));
+            assert!(!app.low_latency_shows_ads() && app.low_latency_note().contains("with your Twitch login"));
         });
         let mut trial = Trial::start("video.low-latency #true\nvideo.block-ads #false", &["ferry"], cx);
         trial.app(|app, _, _| assert_eq!(app.delay(), 5.0));

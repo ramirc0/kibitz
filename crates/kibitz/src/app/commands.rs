@@ -7,7 +7,7 @@ use gpui::{ClipboardItem, Context, Entity, KeyDownEvent, SharedString, Window};
 use super::command_line::is_channel;
 use super::player::CARD;
 use super::{App, Ask, BRIEF, ChatPane, Mode, Page};
-use crate::channel::{SHORT_DELAY, Screen};
+use crate::channel::Screen;
 use crate::keys::{Command, Order, Reading, name_of};
 use crate::layout::{Chatters, Pane};
 use crate::moment::Moment;
@@ -473,7 +473,7 @@ impl App {
                 self.choose(&LOW_LATENCY, Some(Value::Switch(is_on)), window, cx);
                 self.say(
                     match is_on {
-                        true if self.delay() > SHORT_DELAY => "Low latency needs a website token",
+                        true if self.low_latency_shows_ads() => "Low latency on, some ads may show",
                         true => "Low latency on",
                         false => "Low latency off",
                     },

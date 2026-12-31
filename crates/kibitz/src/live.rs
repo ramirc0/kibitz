@@ -139,6 +139,8 @@ pub fn block_ads(blocks: bool) {
 static IS_CLOSE: AtomicBool = AtomicBool::new(false);
 
 /// Follows all streams with so short a delay from now on that nothing can wait for the archive, or not.
+///
+/// Ads that reach a stream play then, unless there is a token of the website.
 pub fn stay_close(is_close: bool) {
     IS_CLOSE.store(is_close, Ordering::Relaxed);
 }
@@ -324,6 +326,7 @@ impl Session {
             client: self.client.clone(),
             blocker: self.blocker(variant),
             blocks_ads: &BLOCKS_ADS,
+            is_close: &IS_CLOSE,
             plays_ads: false,
             variant,
             address: variant.url.clone(),
@@ -429,6 +432,8 @@ struct Feed<'a> {
     client: Client,
     blocker: AdBlocker,
     blocks_ads: &'a AtomicBool,
+    /// Whether nothing can wait for the archive.
+    is_close: &'a AtomicBool,
     /// Whether the newest playlist has the ads of Twitch.
     plays_ads: bool,
     variant: &'a Variant,
@@ -602,7 +607,7 @@ impl Feed<'_> {
             Err(error) => return self.elsewhere().ok_or(error),
             Ok(text) => text,
         };
-        if !self.wants_best && !self.blocks_ads.load(Ordering::Relaxed) {
+        if !self.wants_best && self.lets_ads_through() {
             if !std::mem::replace(&mut self.plays_ads, true) {
                 self.blocker = self.session.blocker(self.variant);
                 self.shelf.forget_long_segments();
@@ -644,7 +649,7 @@ impl Feed<'_> {
         }
         let waits_in_ads = before.showing_ad && playlist.segments.iter().all(|segment| segment.prefetch);
         let is_quiet = !has_new && (was_used || waits_in_ads || self.looks >= QUIET_LOOKS);
-        let is_behind = is_quiet && !IS_CLOSE.load(Ordering::Relaxed)
+        let is_behind = is_quiet && !self.is_close.load(Ordering::Relaxed)
             || match self.wants_best {
                 true => self.ad_trouble().is_some() || gap > GAP,
                 false => gap > GAP && self.is_in_reach(),
@@ -665,6 +670,11 @@ impl Feed<'_> {
         Ok(playlist)
     }
 
+    /// Whether ads play, because the viewer allows them or nothing without them comes in time.
+    fn lets_ads_through(&self) -> bool {
+        !self.blocks_ads.load(Ordering::Relaxed) || self.is_close.load(Ordering::Relaxed) && website_token().is_none()
+    }
+
     /// Whether the next segment should be here by now, close to the stream.
     fn is_overdue(&self) -> bool {
         self.looks + self.refusals >= QUIET_LOOKS_CLOSE
@@ -673,7 +683,7 @@ impl Feed<'_> {
 
     /// What a new session has, if this one brings nothing in time close to the stream. Further behind, there is time.
     fn elsewhere(&mut self) -> Option<MediaPlaylist> {
-        let is_close = IS_CLOSE.load(Ordering::Relaxed) && !self.wants_best;
+        let is_close = self.is_close.load(Ordering::Relaxed) && !self.wants_best;
         if !is_close || self.blocker.status.showing_ad || !self.is_overdue() {
             return None;
         }
@@ -746,7 +756,7 @@ impl Feed<'_> {
             return None;
         }
         // Anything further behind gets the archive, which needs no sessions of the viewer.
-        let is_needed = IS_CLOSE.load(Ordering::Relaxed) && !self.wants_best;
+        let is_needed = self.is_close.load(Ordering::Relaxed) && !self.wants_best;
         if !is_needed || !self.copies.are_worth_asking() || website_token().is_none() {
             return None;
         }
@@ -825,7 +835,7 @@ impl Feed<'_> {
 
     /// Whether the archive can fill a gap after the last segment before the picture gets there.
     fn is_in_reach(&self) -> bool {
-        if IS_CLOSE.load(Ordering::Relaxed) {
+        if self.is_close.load(Ordering::Relaxed) {
             return false;
         }
         self.next.zip(self.edge_now()).is_some_and(|(next, edge)| edge - next < ARCHIVE_REACH)
@@ -1189,6 +1199,7 @@ mod tests {
             client,
             blocker: AdBlocker::new(true, "test", Vec::new(), String::new(), Vec::new()),
             blocks_ads: &BLOCKS_ADS,
+            is_close: &IS_CLOSE,
             plays_ads: false,
             variant,
             address: variant.url.clone(),
@@ -1327,6 +1338,25 @@ mod tests {
             assert_eq!((arrived(shelf), searches.load(Ordering::Relaxed)), (vec![10], 0));
             assert!(!feed.look().expect("nothing new"));
             assert_ne!(searches.load(Ordering::Relaxed), 0, "now there is time");
+        });
+    }
+
+    #[test]
+    fn close_to_the_stream_ads_play_for_viewers_without_a_login() {
+        static CLOSE: AtomicBool = AtomicBool::new(true);
+        let ads = PLAYLIST.replacen(",live", ",Amazon", 2);
+        let address = serve(move |path, connection| match path {
+            "/playlist" => send(connection, "200 OK", ads.as_bytes(), 1),
+            path => send(connection, "200 OK", &video(path), 1),
+        });
+        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+            feed.is_close = &CLOSE;
+            assert!(!feed.look().expect("the stream and its ads"));
+            assert_eq!(arrived(shelf), [0, 2, 4, 6, 8], "nothing without ads comes in time");
+            assert!(feed.plays_ads);
+            feed.wants_best = true;
+            assert!(!feed.look().expect("the stream"));
+            assert!(!feed.plays_ads, "a recording can wait for the archive");
         });
     }
 

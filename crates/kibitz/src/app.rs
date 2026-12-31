@@ -776,7 +776,7 @@ impl App {
         self.account.as_ref().map(|account| account.login.as_str())
     }
 
-    /// Brings every picture as close to its stream as the settings and the sign-ins allow.
+    /// Brings every picture as close to its stream as the settings say.
     fn follow_delay(&mut self) {
         let delay = self.delay();
         stay_close(delay <= SHORT_DELAY);
@@ -784,25 +784,26 @@ impl App {
         self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.stay_behind(delay));
     }
 
-    /// What low latency takes besides the switch, in few words.
+    /// What low latency means for ads, in few words.
     fn low_latency_note(&self) -> &'static str {
         match (self.setup.settings.is_on(&BLOCK_ADS), self.memory.now.has_website_token) {
             (false, _) => "Shows ads",
-            (true, false) => {
-                "Stays 16 s behind until there is a website token. In some ad breaks, only a login gets live video without ads."
-            }
+            (true, false) => "Shows the ads that reach the stream. Most do not. A website token gets around the rest.",
             (true, true) => {
                 "When ads reach the stream, Kibitz opens about 15 to 30 short sessions with your Twitch login."
             }
         }
     }
 
+    /// Whether ads can show close to the stream although the viewer blocks them.
+    fn low_latency_shows_ads(&self) -> bool {
+        self.setup.settings.is_on(&BLOCK_ADS) && !self.memory.now.has_website_token
+    }
+
     /// Seconds between the newest segment and the picture.
     fn delay(&self) -> f64 {
         let settings = &self.setup.settings;
-        // Without a token of the website, only the archive has no ads, and it comes 16 s late.
-        let can_be_close = !settings.is_on(&BLOCK_ADS) || self.memory.now.has_website_token;
-        if settings.is_on(&LOW_LATENCY) && can_be_close { SHORT_DELAY } else { settings.amount(&DELAY) }
+        if settings.is_on(&LOW_LATENCY) { SHORT_DELAY } else { settings.amount(&DELAY) }
     }
 
     fn is_tall(&self) -> bool {

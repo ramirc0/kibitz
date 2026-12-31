@@ -10,7 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
-- Low latency works with blocked ads for viewers with a website token. The guide says what Kibitz does with that login, and why it needs one.
+- Low latency and blocked ads can be on together. Most ad breaks do not reach the stream. An ad that does reach it shows, because nothing else comes in time. With a website token, Kibitz gets around those too. The guide says what it does with that login, and why only a login works.
 - Low latency stays 5 seconds behind the newest video instead of 4, so a slow download stops the picture less often.
 
 ### Fixed
