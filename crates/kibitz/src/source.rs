@@ -3,6 +3,8 @@
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
+#[cfg(test)]
+use anyhow::Context;
 use anyhow::Result;
 
 use crate::live::Session;
@@ -35,6 +37,9 @@ pub enum Source {
     Recording(Recording),
     /// A recording of the viewer, which is on disk as a whole.
     Saved,
+    /// A live channel whose sessions break after one segment of two seconds. This many are left.
+    #[cfg(test)]
+    Fragile(u32),
 }
 
 impl Source {
@@ -49,6 +54,16 @@ impl Source {
         }
     }
 
+    /// Opens the channel `name` again after its session broke, and goes on with the clock of the stream.
+    pub fn again(&self, name: &str) -> Result<Self> {
+        match self {
+            Self::Twitch(session) => session.again().map(Self::Twitch),
+            #[cfg(test)]
+            Self::Fragile(left) => Ok(Self::Fragile(left.checked_sub(1).context("offline")?)),
+            _ => Self::open(name),
+        }
+    }
+
     /// Puts the segments of one quality on `shelf` until the stream ends or `ended` is set.
     ///
     /// It begins with the segment that holds `from`, or else with the newest ones.
@@ -60,6 +75,13 @@ impl Source {
                 Ok(())
             }
             Self::Saved => Ok(()),
+            #[cfg(test)]
+            Self::Fragile(left) => {
+                if *left > 0 {
+                    shelf.put(crate::segment::Segment::empty(from.unwrap_or(Moment(0)), 2.0));
+                }
+                anyhow::bail!("broken")
+            }
         }
     }
 }

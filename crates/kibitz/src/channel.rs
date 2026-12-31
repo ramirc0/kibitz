@@ -40,6 +40,9 @@ const KEPT: f64 = 30.0;
 /// Seconds of the first segment in full quality that must still be ahead, so that the second one arrives in time.
 const HEAD_START: f64 = 0.75;
 
+/// How long after its last segment a stream is over, whatever the reason.
+const GONE_AFTER: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 30_000 });
+
 /// How long an offline channel is left alone.
 const RETRY: Duration = Duration::from_secs(30);
 
@@ -126,7 +129,7 @@ pub struct Stream {
     /// The name of its channel.
     name: String,
     /// Where its segments come from.
-    source: Source,
+    source: Mutex<Arc<Source>>,
     warm: Arc<Shelf>,
     past: Arc<PastFolder>,
 }
@@ -142,17 +145,55 @@ impl Stream {
         self.warm.at(Moment(0), Duration::ZERO)
     }
 
+    fn source(&self) -> Arc<Source> {
+        self.source.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Opens the source again if it is still the one that is `broken`. Every quality goes on there.
+    fn reopen(&self, broken: &Arc<Source>) -> Result<()> {
+        let mut source = self.source.lock().unwrap_or_else(PoisonError::into_inner);
+        if Arc::ptr_eq(&source, broken) {
+            *source = Arc::new(broken.again(&self.name)?);
+        }
+        Ok(())
+    }
+
+    /// Loads the warm quality until `ended` is set or the stream is over. When a session breaks, another one goes on.
+    fn stay_warm(&self, ended: &AtomicBool) -> Result<()> {
+        let mut alive = Instant::now();
+        loop {
+            let (source, newest) = (self.source(), self.warm.newest());
+            let followed = source.follow(Quality::Warm, &self.warm, newest, ended);
+            let Err(error) = &followed else { return followed };
+            if self.warm.newest() != newest {
+                alive = Instant::now();
+            }
+            if ended.load(Ordering::Relaxed) || alive.elapsed() > GONE_AFTER {
+                self.warm.note_trouble(Some(Trouble::Over));
+                return followed;
+            }
+            match self.reopen(&source) {
+                Ok(()) => log::info!("{} goes on in a new session: {error:#}", self.name),
+                Err(_) => thread::sleep(GONE_AFTER / 30),
+            }
+        }
+    }
+
     /// Loads another quality from what is due on `clock`, until `ended` is set or the stream is over.
     fn load(&self, quality: Quality, shelf: &Shelf, clock: &Clock, ended: &AtomicBool) {
-        let (mut again, mut problem) = (None, Problem::default());
+        let mut problem = Problem::default();
         loop {
+            let (source, newest) = (self.source(), shelf.newest());
             let due = clock.due(Instant::now()) + HEAD_START;
-            let from = shelf.newest().map_or(due, |newest| newest.max(due));
-            let followed = again.as_ref().unwrap_or(&self.source).follow(quality, shelf, Some(from), ended);
+            let from = newest.map_or(due, |newest| newest.max(due));
+            let followed = source.follow(quality, shelf, Some(from), ended);
             if let Some(problem) = problem.if_new(&followed) {
                 log::warn!("{}: {problem}", shelf.name);
             }
-            let retry = Instant::now() + RETRY;
+            if followed.is_err() && shelf.newest() != newest && self.reopen(&source).is_ok() {
+                continue;
+            }
+            let retry = Instant::now() + if followed.is_err() { GONE_AFTER / 10 } else { RETRY };
             while Instant::now() < retry {
                 if ended.load(Ordering::Relaxed) || self.warm.trouble() == Some(Trouble::Over) {
                     return;
@@ -160,7 +201,7 @@ impl Stream {
                 thread::sleep(Duration::from_millis(500));
             }
             // Twitch gives new addresses then.
-            again = Source::open(&self.name).ok();
+            let _ = self.reopen(&source);
         }
     }
 }
@@ -208,7 +249,8 @@ impl Channel {
     /// Opens a recording, whose pieces are in order.
     pub fn saved(name: &str, pieces: Vec<Piece<Moment>>, past: &Arc<PastFolder>) -> Self {
         let warm = Arc::new(Shelf::saved(pieces, name.to_owned()));
-        let stream = Stream { name: name.to_owned(), source: Source::Saved, warm, past: past.clone() };
+        let stream =
+            Stream { name: name.to_owned(), source: Mutex::new(Arc::new(Source::Saved)), warm, past: past.clone() };
         Self {
             name: name.to_owned(),
             stream: Arc::new(Mutex::new(Some(Arc::new(stream)))),
@@ -243,11 +285,11 @@ impl Drop for Channel {
 
 /// Follows a channel in warm quality until its stream ends.
 fn keep_warm(name: &str, past: &Arc<PastFolder>, slot: &Mutex<Option<Arc<Stream>>>, ended: &AtomicBool) -> Result<()> {
-    let source = Source::open(name)?;
+    let source = Mutex::new(Arc::new(Source::open(name)?));
     let warm = Arc::new(Shelf::new(KEPT, past.rewind(), format!("{name}, warm,")));
     let stream = Arc::new(Stream { name: name.to_owned(), source, warm, past: past.clone() });
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(stream.clone());
-    let result = stream.source.follow(Quality::Warm, &stream.warm, None, ended);
+    let result = stream.stay_warm(ended);
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
     result
 }
@@ -584,7 +626,12 @@ mod tests {
                 shelf
             };
             let (warm, full) = (shelf(warm), shelf(full));
-            let stream = Arc::new(Stream { name: String::new(), source: Source::Saved, warm: warm.clone(), past });
+            let stream = Arc::new(Stream {
+                name: String::new(),
+                source: Mutex::new(Arc::new(Source::Saved)),
+                warm: warm.clone(),
+                past,
+            });
             let mut screen = Screen::open(stream, SHORT_DELAY).expect("a screen");
             screen.full = Some(Full { quality: Quality::BEST, shelf: full.clone(), _end: EndOnDrop::default() });
             screen.clock.shift(Moment(0) + moment - screen.moment());
@@ -608,6 +655,19 @@ mod tests {
             }
             longest
         }
+    }
+
+    #[test]
+    fn a_broken_session_does_not_end_the_stream() {
+        let cache = std::env::temp_dir().join(format!("broken-session-{}", process::id()));
+        let past = Arc::new(PastFolder::open(&cache, RewindLimits::new(0, 60.0)));
+        let warm = Arc::new(Shelf::new(KEPT, None, "test".to_owned()));
+        let source = Mutex::new(Arc::new(Source::Fragile(4)));
+        let stream = Stream { name: "test".to_owned(), source, warm, past };
+        assert!(stream.stay_warm(&AtomicBool::new(false)).is_err());
+        assert_eq!(stream.warm.newest(), Some(Moment(8_000_000)), "every session goes on where the last one broke");
+        assert_eq!(stream.warm.trouble(), Some(Trouble::Over), "now the channel is offline");
+        let _ = fs::remove_dir_all(&cache);
     }
 
     impl Drop for Trial {
@@ -779,7 +839,7 @@ mod tests {
             });
         }
         warm.begin();
-        let stream = Arc::new(Stream { name: String::new(), source: Source::Saved, warm, past });
+        let stream = Arc::new(Stream { name: String::new(), source: Mutex::new(Arc::new(Source::Saved)), warm, past });
         let mut screen = Screen::open(stream, DELAY).expect("a screen");
         let now = Instant::now();
 

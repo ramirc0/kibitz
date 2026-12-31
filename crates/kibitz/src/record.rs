@@ -197,9 +197,9 @@ impl Absence {
 
 /// Puts a stream on `shelf`, and looks for it again when it breaks off.
 fn follow(name: &str, shelf: &Shelf, ended: &AtomicBool) {
-    let (mut absence, mut problem) = (Absence::default(), Problem::default());
+    let (mut before, mut absence, mut problem) = (None::<Source>, Absence::default(), Problem::default());
     while !ended.load(Ordering::Relaxed) && !absence.is_over(Instant::now()) {
-        let source = Source::open(name);
+        let source = before.as_ref().map_or_else(|| Source::open(name), |before| before.again(name));
         absence.note(&source, Instant::now());
         if let Some(problem) = problem.if_new(&source) {
             log::info!("the recording of {name} waits for its stream: {problem}");
@@ -209,6 +209,7 @@ fn follow(name: &str, shelf: &Shelf, ended: &AtomicBool) {
             if let Err(error) = source.follow(Quality::Recorded, shelf, shelf.newest(), ended) {
                 log::warn!("the recording of {name} lost its stream: {error:#}");
             }
+            before = Some(source);
         }
         if !ended.load(Ordering::Relaxed) {
             shelf.note_trouble(Some(Trouble::Lost(Instant::now())));

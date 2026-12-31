@@ -212,6 +212,17 @@ impl Session {
         Ok(Self { channel: channel.to_owned(), client, device, parameters, variants, timeline: Mutex::default() })
     }
 
+    /// Asks Twitch for the stream again after this session broke. The stream has the same clock there.
+    pub fn again(&self) -> Result<Self> {
+        Ok(Self::open(&self.channel)?.after(self))
+    }
+
+    /// This session, with what `other` knew about the clock of the stream.
+    fn after(mut self, other: &Self) -> Self {
+        self.timeline = Mutex::new(*other.timeline.lock().unwrap_or_else(PoisonError::into_inner));
+        self
+    }
+
     /// What Twitch offers for this quality. Channels without 360p use the smallest quality above it.
     fn variant(&self, quality: Quality) -> &Variant {
         chosen(&self.variants, quality, |variant| variant.resolution.map_or(0, |(_, height)| height))
@@ -241,7 +252,8 @@ impl Session {
 
     /// Puts the segments of one quality on `shelf` until the stream ends or `ended` is set.
     ///
-    /// It begins with the segment that holds `from`, or else with the last ones that the playlist has.
+    /// It begins with the segment that holds `from`, or else with the last ones that the playlist has. It fails when the
+    /// session breaks. The stream may go on in another one then.
     pub fn follow(&self, quality: Quality, shelf: &Shelf, from: Option<Moment>, ended: &AtomicBool) -> Result<()> {
         let variant = self.variant(quality);
         let result = Feed {
@@ -264,7 +276,7 @@ impl Session {
             ended,
         }
         .run();
-        if !ended.load(Ordering::Relaxed) {
+        if result.is_ok() && !ended.load(Ordering::Relaxed) {
             shelf.note_trouble(Some(Trouble::Over));
         }
         result
@@ -1117,6 +1129,22 @@ mod tests {
         assert_eq!(starts_of([0, 1, 7, 8, 9]), [0, 2, 14, 16, 18]);
         // The stream started its clock again.
         assert_eq!(starts_of([1000, 1001, 0, 1, 2]), [0, 2, 4, 6, 8]);
+    }
+
+    #[test]
+    fn a_new_session_keeps_the_clock_of_the_stream() {
+        let session = |timeline| Session {
+            channel: String::new(),
+            client: client().expect("a client"),
+            device: String::new(),
+            parameters: Vec::new(),
+            variants: Vec::new(),
+            timeline: Mutex::new(timeline),
+        };
+        let known = Timeline { origin: Moment(5), shift: 0.3, is_old: false };
+        let next = session(None).after(&session(Some(known)));
+        let kept = next.timeline.into_inner().expect("a lock").expect("a clock");
+        assert_eq!((kept.origin, kept.shift), (Moment(5), 0.3));
     }
 
     #[test]

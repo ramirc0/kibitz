@@ -39,6 +39,8 @@ pub struct Glimpse {
     pub is_sharp: bool,
     /// Whether it stands still on purpose: the viewer has paused it, or the stream is over.
     pub is_paused: bool,
+    /// Whether the stream is over, as far as the app knows.
+    pub is_over: bool,
     /// Seconds of video that have arrived beyond the picture, in the best quality.
     pub full_ahead: Option<f64>,
     /// The same in the small quality, which has the sound.
@@ -60,6 +62,7 @@ impl Glimpse {
             picture,
             is_sharp: screen.is_sharp(),
             is_paused: screen.is_paused() || screen.trouble() == Some(Trouble::Over),
+            is_over: screen.trouble() == Some(Trouble::Over),
             full_ahead,
             warm_ahead,
             behind: screen.behind(),
@@ -152,6 +155,9 @@ impl Watching {
             }
             happened.push(line);
         };
+        if glimpse.is_over != watched.last.is_over {
+            tell(if glimpse.is_over { "over" } else { "live-again" }, None);
+        }
         let sums = &mut self.sums;
         let frame = (now - watched.seen).as_secs_f64();
         let is_drawn = frame < NOT_DRAWN;
@@ -279,6 +285,7 @@ mod tests {
                 picture: Some(Moment(0)),
                 is_sharp: true,
                 is_paused: false,
+                is_over: false,
                 full_ahead: Some(5.0),
                 warm_ahead: Some(6.0),
                 behind: 14.0,
@@ -369,6 +376,16 @@ mod tests {
         trial.glimpse.is_paused = false;
         trial.run(1.0, true);
         assert!(trial.logged().is_empty());
+    }
+
+    #[test]
+    fn the_end_of_a_stream_is_logged() {
+        let mut trial = Trial::start();
+        for is_over in [true, false] {
+            (trial.glimpse.is_over, trial.glimpse.is_paused) = (is_over, is_over);
+            trial.run(5.0, !is_over);
+        }
+        assert_eq!(trial.logged(), ["event=over", "event=live-again"]);
     }
 
     #[test]
