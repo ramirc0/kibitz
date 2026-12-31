@@ -48,6 +48,9 @@ const QUIET_LOOKS: u32 = 5;
 /// Seconds by which the dates of an archive can be wrong.
 const DATE_ERROR: f64 = 5.0;
 
+/// How often the error of the dates is looked at again while the archive helps.
+const DATE_CHECK: Duration = Duration::from_secs(10);
+
 /// Seconds between two segments that follow each other by the clock of the stream, whatever their dates say.
 const SAME_CLOCK: f64 = 30.0;
 
@@ -261,6 +264,8 @@ struct Archive {
     is_used: bool,
     /// The seconds that turned out to be missing, whatever the dates in the playlist say.
     found_gap: f64,
+    /// When the dates of the stream were compared with its clock.
+    checked: Option<Instant>,
 }
 
 impl Archive {
@@ -450,12 +455,11 @@ impl Feed<'_> {
         let mut playlist = hls::parse_media(&text, &self.variant.url);
         playlist.segments.retain(|segment| !segment.fmp4 || segment.is_live_content());
         let found_gap = std::mem::take(&mut self.archive.found_gap);
-        let next = self.next.map(|next| next + -self.shift());
-        let gap = gap(&playlist, next).max(found_gap);
-        // A session that lags or has wrong dates can list segments that are neither new nor known.
-        let has_new = new_segments(&playlist, next.map(|next| next + -DATE_ERROR))
-            .iter()
-            .any(|(_, segment)| !self.seen.contains(&segment.url));
+        if was_used && !self.has_new(&playlist) {
+            self.check_dates(&playlist);
+        }
+        let gap = gap(&playlist, self.next.map(|next| next + -self.shift())).max(found_gap);
+        let has_new = self.has_new(&playlist);
         let waits_in_ads = before.showing_ad && playlist.segments.iter().all(|segment| segment.prefetch);
         let is_quiet = !has_new && (was_used || waits_in_ads || self.looks >= QUIET_LOOKS);
         let is_behind = is_quiet
@@ -483,6 +487,31 @@ impl Feed<'_> {
             date_archive(&mut playlist, &String::from_utf8(archive)?);
         }
         Ok(playlist)
+    }
+
+    /// Whether the stream lists a segment that is neither old nor known. A session that lags or has wrong dates may not.
+    fn has_new(&self, playlist: &MediaPlaylist) -> bool {
+        self.newest_from(playlist, self.shift()).is_some()
+    }
+
+    /// The newest segment that the feed has not seen, from its next moment on, if the dates are wrong by `shift`.
+    fn newest_from<'a>(&self, playlist: &'a MediaPlaylist, shift: f64) -> Option<(Moment, &'a hls::Segment)> {
+        let from = self.next.map(|next| next + (-shift - DATE_ERROR));
+        new_segments(playlist, from).into_iter().rfind(|(_, segment)| !self.seen.contains(&segment.url))
+    }
+
+    /// Learns how wrong the dates are from the newest segment, if the stream seems to list nothing new only because of
+    /// what the last segment said.
+    fn check_dates(&mut self, playlist: &MediaPlaylist) {
+        if self.archive.checked.is_some_and(|checked| checked.elapsed() < DATE_CHECK) {
+            return;
+        }
+        let Some((start, segment)) = self.newest_from(playlist, 0.0) else { return };
+        self.archive.checked = Some(Instant::now());
+        let arrived = self.load(segment).and_then(|bytes| Segment::read(bytes, start, segment.duration));
+        if let Some(arrived) = arrived.ok().filter(|arrived| !self.is_hidden_ad(arrived)) {
+            self.placed(arrived);
+        }
     }
 
     fn shift(&self) -> f64 {
@@ -1189,7 +1218,6 @@ mod tests {
         });
     }
 
-    /// What arrives after an ad break whose video ended at 2 s. The stream goes on at 4 s.
     /// What arrives if the viewer has everything up to 2 s, the stream goes on at 4 s, and the archive has the rest.
     /// The newest video of the stream is at `edge` seconds, and its dates were wrong by `shift` before.
     fn starts_after(edge: i64, shift: f64, archive: Archive) -> Vec<i64> {
@@ -1245,6 +1273,26 @@ mod tests {
             }
             assert!(!feed.look().expect("the archive"));
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8, 10]);
+        });
+    }
+
+    #[test]
+    fn a_wrong_error_of_the_dates_does_not_keep_the_archive() {
+        const ARCHIVE: &str = "#EXTM3U\n#ID3-EQUIV-TDTG:1970-01-01T00:00:04\n#EXTINF:2.000,\n1.ts\n";
+        let address = serve(|path, connection| match path {
+            "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
+            "/archive" => send(connection, "200 OK", ARCHIVE.as_bytes(), 1),
+            path => send(connection, "200 OK", &video(path), 1),
+        });
+        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+            feed.next = Some(Moment(4_000_000));
+            let origin = Segment::read(video("/0.ts"), Moment(0), 2.0).expect("a segment").origin;
+            *feed.timeline() = Some(Timeline { origin, shift: -20.0, is_old: false });
+            feed.archive = Archive { url: Some(format!("{address}/archive")), is_used: true, ..Archive::default() };
+            feed.edge = Some((Instant::now(), Moment(10_000_000)));
+            assert!(!feed.look().expect("segments"));
+            assert_eq!(arrived(shelf), [4, 6, 8]);
+            assert!(!feed.archive.is_used);
         });
     }
 
