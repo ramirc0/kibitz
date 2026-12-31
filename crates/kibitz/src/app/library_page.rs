@@ -549,10 +549,10 @@ impl App {
                 .items_center()
                 .gap(theme.scaled(16.0))
                 .text_color(theme.dim)
-                .child(name(title, theme).text_color(theme.text))
-                .child(when(saved))
-                .children((!is_narrow).then(|| duration(saved.seconds)))
-                .children(state)
+                .child(name(title, theme).min_w_0().truncate().text_color(theme.text))
+                .child(div().flex_none().child(when(saved)))
+                .children((!is_narrow).then(|| div().flex_none().child(duration(saved.seconds))))
+                .children(state.map(|state| state.flex_none()))
                 .children(fate);
             let texts = div().flex_1().min_w_0().child(facts);
             let texts = texts.child(self.stream_title(&about.title, cx).text_color(theme.dim));
@@ -598,7 +598,7 @@ impl App {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(name(channel, theme))
+                            .child(name(channel, theme).min_w_0().truncate())
                             .children(fate(saved, theme)),
                     )
                     .child(div().truncate().text_color(theme.dim).child(facts))

@@ -125,7 +125,8 @@ impl App {
     fn playing_facts(&self, is_narrow: bool, theme: &Theme) -> Vec<Div> {
         let Some(tab) = self.tabs.get(self.watched()) else { return Vec::new() };
         let label = |index: usize| {
-            let name = div().flex_none().text_color(theme.text);
+            let name =
+                div().min_w_0().truncate().debug_selector(move || format!("name {index}")).text_color(theme.text);
             name.child(format!("{} {}", index + 1, self.tabs[index].title()))
         };
         let second = self.tabs.iter().position(|tab| Some(&tab.name) == self.second.as_ref());
@@ -139,7 +140,12 @@ impl App {
                     .child(icon(Icon::Pin, theme.scaled(13.0))),
             ],
             (_, Some(second)) => vec![
-                part("").flex().gap(theme.scaled(5.0)).child(label(self.watched())).child("with").child(label(second)),
+                part("")
+                    .flex()
+                    .gap(theme.scaled(5.0))
+                    .child(label(self.watched()))
+                    .child(part("with"))
+                    .child(label(second)),
                 part(format!("Sound from {}", tab.title())),
             ],
             _ => vec![label(self.watched())],
@@ -209,6 +215,24 @@ mod tests {
             trial.pass(Duration::from_millis(20));
             let settings = trial.cx.debug_bounds("settings").expect("an icon");
             assert!(settings.right() <= px(width), "{settings:?} in {width}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_name_stays_on_one_line(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["averyveryverylongloginxyz", "wwwwwwwwwwwwwwwwwwwwwwwww"], cx);
+        for has_second in [false, true] {
+            for width in [1200.0, 600.0, 400.0, 300.0] {
+                trial.cx.simulate_resize(size(px(width), px(700.0)));
+                trial.pass(Duration::from_millis(20));
+                let names: &[&'static str] = if has_second { &["name 0", "name 1"] } else { &["name 0"] };
+                for name in names {
+                    let name = trial.cx.debug_bounds(name).expect("a name");
+                    assert!(name.size.height < px(30.0), "{name:?} in {width}");
+                    assert!(name.right() <= trial.cx.debug_bounds("settings").expect("an icon").left(), "{name:?}");
+                }
+            }
+            trial.app(|app, window, cx| app.do_now(Command::SecondPicture, window, cx));
         }
     }
 

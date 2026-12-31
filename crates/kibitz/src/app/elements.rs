@@ -144,6 +144,13 @@ pub fn fact(sign: Icon, text: impl Into<SharedString>, theme: &Theme) -> Div {
     fact.child(icon(sign, theme.size + px(1.0))).child(text.into())
 }
 
+/// What a channel streams, with its icon. A long one ends with dots.
+pub fn category(name: impl Into<SharedString>, theme: &Theme) -> Div {
+    let sign = div().flex_none().child(icon(Icon::Category, theme.size + px(1.0)));
+    let name = div().min_w_0().truncate().child(name.into());
+    div().min_w_0().flex().items_center().gap(theme.scaled(5.0)).child(sign).child(name)
+}
+
 /// How many people watch, as Twitch shows it.
 pub fn viewers(count: u64, theme: &Theme) -> Div {
     fact(Icon::Viewers, short(count), theme).text_color(theme.recording)

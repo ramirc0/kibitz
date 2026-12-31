@@ -311,10 +311,12 @@ impl App {
             div()
                 .flex()
                 .gap(theme.scaled(16.0))
-                .child(div().w(theme.scaled(124.0)).text_color(theme.over_dim).child(name))
-                .child(value)
+                .child(div().w(theme.scaled(124.0)).min_w_0().truncate().text_color(theme.over_dim).child(name))
+                .child(div().flex_none().child(value))
         });
         let stats = div()
+            .debug_selector(|| "stats".to_owned())
+            .max_w(relative(0.85))
             .absolute()
             .left(theme.scaled(16.0))
             .top(theme.scaled(16.0))
@@ -899,6 +901,19 @@ mod tests {
         assert!(!covered(Some(Notice::Note("Ad break".into()))), "the small stream still plays");
         assert!(covered(Some(Notice::AdBreak("0:48".into()))));
         assert!(!covered(None));
+    }
+
+    #[gpui::test]
+    fn the_stats_fit_into_a_small_picture(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.app(|app, window, cx| app.do_now(Command::Stats, window, cx));
+        for width in [1000.0, 600.0, 340.0, 260.0] {
+            trial.cx.simulate_resize(gpui::size(px(width), px(500.0)));
+            trial.pass(Duration::from_millis(20));
+            let picture = trial.app(|app, _, _| app.areas.picture.get());
+            let stats = trial.cx.debug_bounds("stats").expect("the stats");
+            assert!(stats.right() <= picture.right(), "{stats:?} in {picture:?}");
+        }
     }
 
     #[gpui::test]

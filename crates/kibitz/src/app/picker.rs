@@ -10,7 +10,7 @@ use gpui::{
 use super::App;
 use super::command_line::Offer;
 use super::elements::{
-    capitalized, face, fact, heading, key, name, over_window, raised, tip, tips, typed_text, viewers,
+    capitalized, category, face, fact, heading, key, name, over_window, raised, tip, tips, typed_text, viewers,
 };
 use super::panes::{keeping_focus, screen};
 use crate::icons::{Icon, icon};
@@ -165,9 +165,12 @@ impl App {
         };
         let about = info.filter(|info| info.since.is_some()).map(|info: &Info| {
             let uptime = info.uptime().map(|uptime| fact(Icon::Uptime, duration(uptime), theme));
-            let category = (!info.category.is_empty()).then(|| fact(Icon::Category, info.category.clone(), theme));
+            let category = (!info.category.is_empty()).then(|| category(info.category.clone(), theme));
             let facts = div().flex().gap(theme.scaled(16.0)).overflow_hidden().text_color(theme.dim);
-            let facts = facts.children(category).child(viewers(info.viewers, theme)).children(uptime);
+            let facts = facts
+                .children(category)
+                .child(viewers(info.viewers, theme).debug_selector(|| "viewers".to_owned()))
+                .children(uptime);
             div().child(self.stream_title(&info.title, cx).mt(theme.scaled(8.0)).mb(theme.scaled(4.0))).child(facts)
         });
         div()

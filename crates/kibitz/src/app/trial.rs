@@ -111,7 +111,10 @@ impl Drop for Trial {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
+
     use crate::app::Mode;
+    use crate::info::Info;
     use crate::keys::Command;
 
     #[gpui::test]
@@ -158,6 +161,25 @@ mod tests {
         });
         let mut trial = Trial::start("video.low-latency #true\nvideo.block-ads #false", &["ferry"], cx);
         trial.app(|app, _, _| assert_eq!(app.delay(), 5.0));
+    }
+
+    #[gpui::test]
+    fn long_categories_and_names_leave_the_viewers_in_sight(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.app(|app, window, cx| {
+            let info = Info {
+                name: "W".repeat(25).into(),
+                category: "The Extremely Long Name of a Category: Definitive Anniversary Edition".repeat(2).into(),
+                since: Some(Utc::now()),
+                ..Info::default()
+            };
+            app.hear_info("ferry", info, cx);
+            app.do_now(Command::PickChannel, window, cx);
+        });
+        trial.pass(Duration::from_millis(20));
+        let viewers = trial.cx.debug_bounds("viewers").expect("how many watch");
+        let list = trial.cx.debug_bounds("box").expect("the picker");
+        assert!(viewers.right() < list.right(), "{viewers:?} in {list:?}");
     }
 
     #[gpui::test]

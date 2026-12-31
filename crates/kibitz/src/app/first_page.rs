@@ -141,12 +141,13 @@ impl App {
                 .cursor_pointer()
                 .hover(|row| row.bg(theme.picked))
                 .child(face(info.as_ref(), &channel, theme.scaled(24.0), theme, cx))
-                .child(name(title, theme))
-                .child(div().flex_1())
+                .child(name(title, theme).flex_1().min_w_0().truncate())
                 .children(info.map(|info| {
                     let count =
                         div().min_w(theme.scaled(58.0)).flex().justify_end().child(viewers(info.viewers, theme));
-                    div().flex().gap(theme.scaled(16.0)).text_color(theme.dim).child(info.category).child(count)
+                    let category = div().min_w_0().truncate().child(info.category);
+                    let about = div().min_w_0().max_w(relative(0.5)).flex().gap(theme.scaled(16.0));
+                    about.text_color(theme.dim).child(category).child(count.flex_none())
                 }))
                 .on_click(cx.listener(move |app, _, window, cx| {
                     app.enter(Mode::Normal, window, cx);

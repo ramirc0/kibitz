@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::elements::{
-    card, chip, face, fact, heading, name, push, quiet_key, recording_dot, ringed_face, small, viewers,
+    card, category, chip, face, fact, heading, name, push, quiet_key, recording_dot, ringed_face, small, viewers,
 };
 use super::labels::{Target, clickable};
 use super::panes::screen;
@@ -538,9 +538,9 @@ impl App {
     /// The title of what plays, and a few facts about it.
     fn about(&self, tab: &Tab, theme: &Theme) -> (SharedString, Vec<Div>) {
         if let Some(replay) = &tab.replay {
-            let category = replay.about.categories.join(", ");
+            let categories = replay.about.categories.join(", ");
             let mut facts = Vec::new();
-            facts.extend((!category.is_empty()).then(|| fact(Icon::Category, category, theme)));
+            facts.extend((!categories.is_empty()).then(|| category(categories, theme)));
             facts.push(fact(Icon::Day, replay.started.clone(), theme));
             let length = tab.screen.as_ref().and_then(|screen| screen.length());
             facts.extend(length.map(|length| fact(Icon::Uptime, duration(length), theme)));
@@ -551,7 +551,7 @@ impl App {
             return (SharedString::default(), vec![fact(Icon::Offline, "Offline", theme)]);
         };
         let mut facts = Vec::new();
-        facts.extend((!info.category.is_empty()).then(|| fact(Icon::Category, info.category.clone(), theme)));
+        facts.extend((!info.category.is_empty()).then(|| category(info.category.clone(), theme)));
         facts.extend([viewers(info.viewers, theme), fact(Icon::Uptime, duration(uptime), theme)]);
         (info.title.clone(), facts)
     }
@@ -678,13 +678,14 @@ impl App {
             .child(self.face_of(tab, theme.scaled(24.0), theme, cx))
             .child(
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .truncate()
                     .font(theme.name_font.clone())
                     .text_size(theme.size * (16.0 / 13.0))
                     .child(tab.title()),
             )
             .child(self.stream_title(&title, cx).flex_1())
-            .child(Self::facts(facts, theme).flex_none().text_color(theme.dim))
+            .child(Self::facts(facts, theme).min_w_0().max_w(relative(0.5)).text_color(theme.dim))
     }
 
     /// The name of the channel in large letters, what is on, and the names of all channels.
