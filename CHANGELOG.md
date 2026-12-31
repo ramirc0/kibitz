@@ -32,6 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The picture no longer jumps ahead because it is a few seconds late.
 - With ads allowed, the picture no longer stops while the same ad comes several times in a row.
 - With ads allowed, low latency no longer jumps ahead when an ad begins and stops when it ends.
+- With ads allowed, low latency no longer flickers between full quality and the small picture after some ad breaks.
 - The sound no longer skips for a moment every few minutes when the clock of the speakers runs a little differently.
 
 ## [0.1.0] - 2026-12-29

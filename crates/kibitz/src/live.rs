@@ -383,7 +383,10 @@ impl Feed<'_> {
             if self.ended.load(Ordering::Relaxed) {
                 break;
             }
-            let arrived = Segment::read(bytes, start, segment.duration).map(|arrived| self.placed(arrived));
+            let is_ad = self.plays_ads && !segment.is_live_content();
+            let arrived = Segment::read(bytes, start, segment.duration);
+            // Every ad has a clock of its own, so only its date says where it belongs.
+            let arrived = arrived.map(|arrived| if is_ad { arrived.moved(self.shift()) } else { self.placed(arrived) });
             if arrived.as_ref().is_ok_and(|arrived| self.leaves_a_gap(arrived)) {
                 // Now that the error of the dates is known, the archive is asked for what comes before.
                 return self.catch_up();
@@ -402,7 +405,7 @@ impl Feed<'_> {
                 self.seen.pop_front();
             }
             match arrived {
-                Ok(arrived) => self.take(arrived, !segment.is_live_content()),
+                Ok(arrived) => self.take(arrived, is_ad),
                 // Twitch sends segments without a picture when a stream breaks off.
                 Err(error) => log::info!("a segment of {} cannot be read: {error:#}", self.session.channel),
             }
@@ -484,10 +487,6 @@ impl Feed<'_> {
 
     /// The segment where it belongs by the clock of the stream. Notes how wrong its date was.
     fn placed(&self, arrived: Segment) -> Segment {
-        // Every ad has a clock of its own.
-        if self.plays_ads {
-            return arrived;
-        }
         let dated = arrived.origin;
         let before = *self.timeline();
         let placed = match before {
@@ -525,11 +524,6 @@ impl Feed<'_> {
 
     /// Puts what is new of a segment on the shelf.
     fn take(&mut self, placed: Segment, is_ad: bool) {
-        if self.plays_ads {
-            self.next = Some(placed.end());
-            self.shelf.put_early(placed, if is_ad { AD_LEAD } else { 0.0 });
-            return;
-        }
         // After an interruption, Twitch sends segments again that came before it.
         let new = match self.next {
             Some(next) => (placed.end() - next > OVERLAP).then(|| placed.starting_at(next)),
@@ -541,7 +535,7 @@ impl Feed<'_> {
             }
             self.next = Some(new.end());
             self.edge = Some((Instant::now(), self.edge_now().map_or(new.end(), |edge| edge.max(new.end()))));
-            self.shelf.put(new);
+            self.shelf.put_early(new, if is_ad { AD_LEAD } else { 0.0 });
         }
     }
 
@@ -944,6 +938,29 @@ mod tests {
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
             assert!(shelf.live(0.0) < Some(Moment(6_000_000)), "the stream comes later than the ad");
         });
+    }
+
+    #[test]
+    fn the_stream_goes_on_by_its_own_clock_after_an_ad() {
+        static BLOCKS_THEM: AtomicBool = AtomicBool::new(false);
+        // After ads, Twitch can date the stream more than a second too early or too late.
+        for (first, second, last) in [(5, 7, "live"), (7, 9, "live"), (5, 7, "Amazon|1")] {
+            let playlist = PLAYLIST
+                .replace("4.000Z\n#EXTINF:2.000,live", "4.000Z\n#EXTINF:2.000,Amazon|1")
+                .replace("08.000Z\n#EXTINF:2.000,live", &format!("0{second}.000Z\n#EXTINF:2.000,{last}"))
+                .replace("06.000Z", &format!("0{first}.000Z"));
+            let address = serve(move |path, connection| match path {
+                "/playlist" => send(connection, "200 OK", playlist.as_bytes(), 1),
+                "/2.ts" => send(connection, "200 OK", &video("/700.ts"), 1),
+                _ => send(connection, "200 OK", &video(path), 1),
+            });
+            follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+                feed.blocks_ads = &BLOCKS_THEM;
+                assert!(!feed.look().expect("the segments"));
+                assert!(!feed.look().expect("nothing new"));
+                assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
+            });
+        }
     }
 
     /// The starts by the clock of the stream of what arrives if the playlist has the segments with these numbers.
