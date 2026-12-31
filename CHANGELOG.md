@@ -33,6 +33,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - With ads allowed, the picture no longer stops while the same ad comes several times in a row.
 - With ads allowed, low latency no longer jumps ahead when an ad begins and stops when it ends.
 - The sound no longer skips for a moment every few minutes when the clock of the speakers runs a little differently.
+- The sound of streams with 59.94 or 29.97 frames per second no longer skips for a moment every two minutes.
 
 ## [0.1.0] - 2026-12-29
 

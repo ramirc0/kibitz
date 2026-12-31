@@ -25,8 +25,11 @@ const AHEAD: f64 = 0.4;
 const TOLERANCE: f64 = 0.04;
 
 /// Seconds by which sound may be off before it plays a little faster or slower. The clock of the speakers is not quite
-/// that of the computer.
+/// that of the computer, and a picture in step with the screen can run 0.1 % faster or slower.
 const SLACK: f64 = 0.01;
+
+/// How much faster or slower that is. Nobody hears it.
+const CATCH_UP: f64 = 0.002;
 
 /// Seconds until the next piece of sound from which it is left for later.
 const GAP: f64 = 1.0;
@@ -85,8 +88,9 @@ impl Waiting {
             self.start = Some(start + late as f64 / rate);
         }
         if (SLACK..=TOLERANCE).contains(&off.abs()) {
-            let count = if off > 0.0 { out.len() - 1 } else { out.len() + 1 };
-            if out.len() > 2 && self.pairs.len() >= count {
+            let change = (out.len() as f64 * CATCH_UP).ceil() as usize;
+            let count = if off > 0.0 { out.len().saturating_sub(change) } else { out.len() + change };
+            if count > 1 && self.pairs.len() >= count {
                 self.stretch(count, out);
                 self.start = Some(start + count as f64 / rate);
                 return;
@@ -556,6 +560,23 @@ mod tests {
                 assert!((f64::from(out[0][0]) / RATE - (due - Moment(0))).abs() < 0.015, "{} at {due:?}", out[0][0]);
             }
             assert_eq!(waiting.missing, 0);
+        }
+    }
+
+    #[test]
+    fn sound_follows_a_picture_that_is_shown_in_step_with_the_screen() {
+        // A picture with 59.94 frames per second runs 0.1 % faster on a screen with 60. PipeWire asks for 32 ms at once.
+        const BLOCK: usize = 1411;
+        let rate = 44_100.0;
+        for speed in [0.9985, 1.0015] {
+            let mut waiting = Waiting::default();
+            waiting.add(Moment(0), iter::repeat_n([1.0; 2], 300 * 44_100), rate);
+            for piece in 0..9000 {
+                let mut out = [[0.0; 2]; BLOCK];
+                waiting.fill(&mut out, Moment(0) + (piece * BLOCK) as f64 / rate * speed, rate);
+                assert!(out.iter().all(|pair| *pair == [1.0; 2]), "a hole in piece {piece} at {speed}");
+            }
+            assert_eq!(waiting.missing, 0, "{speed}");
         }
     }
 
