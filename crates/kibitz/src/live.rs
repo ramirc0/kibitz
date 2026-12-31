@@ -12,7 +12,9 @@ use anyhow::{Context, Result, bail};
 use player::access::{self, AccessToken, PlaybackAuth};
 use player::adblock::{self, AdBlocker, AdStatus};
 use player::hls::{self, MediaPlaylist, Variant};
+use reqwest::StatusCode;
 use reqwest::blocking::{Client, Response};
+use reqwest::header::RANGE;
 
 use crate::copies::{self, FreshCopies};
 use crate::log_file::Problem;
@@ -34,6 +36,10 @@ const SILENCE: Duration = Duration::from_secs(3);
 
 /// How long the playlist of a stream may take before it is asked for again. Usually it takes less than 0.1 s.
 const PLAYLIST_SILENCE: Duration = Duration::from_secs(1);
+
+/// How long a segment may bring nothing before it goes on over another connection. Single connections get stuck while
+/// others work.
+const SEGMENT_SILENCE: Duration = Duration::from_secs(1);
 
 /// Bytes after which a download looks whether it is still wanted.
 const PIECE: u64 = 1 << 16;
@@ -145,9 +151,9 @@ pub fn stay_close(is_close: bool) {
     IS_CLOSE.store(is_close, Ordering::Relaxed);
 }
 
-/// Asks Twitch over connections of its own.
-fn client() -> Result<Client> {
-    Ok(Client::builder().user_agent(access::USER_AGENT).timeout(SILENCE).build()?)
+/// Asks Twitch over connections of its own, which may be silent for this long.
+fn client(patience: Duration) -> Result<Client> {
+    Ok(Client::builder().user_agent(access::USER_AGENT).timeout(patience).build()?)
 }
 
 /// A session that Twitch opened for one channel.
@@ -218,7 +224,7 @@ fn better_offer(signed_out: Result<Offer>, website: Option<Result<Offer>>) -> Re
 impl Session {
     /// Asks Twitch for the stream of `channel`.
     pub fn open(channel: &str) -> Result<Self> {
-        let client = client()?;
+        let client = client(SILENCE)?;
         let mut parameters = access::usher_params();
         // More than 1080p comes only in the newer formats.
         parameters.retain(|(name, _)| name != "supported_codecs");
@@ -324,6 +330,7 @@ impl Session {
         let result = Feed {
             session: self,
             client: self.client.clone(),
+            hasty: client(SEGMENT_SILENCE)?,
             blocker: self.blocker(variant),
             blocks_ads: &BLOCKS_ADS,
             is_close: &IS_CLOSE,
@@ -430,6 +437,8 @@ impl Archive {
 struct Feed<'a> {
     session: &'a Session,
     client: Client,
+    /// The connections that segments come over first. They may be silent only for [`SEGMENT_SILENCE`].
+    hasty: Client,
     blocker: AdBlocker,
     blocks_ads: &'a AtomicBool,
     /// Whether nothing can wait for the archive.
@@ -512,8 +521,7 @@ impl Feed<'_> {
                 if !is_unreachable(error) {
                     self.refusals += 1;
                 } else if self.lost.is_none() {
-                    // The other connections are likely to be silent too.
-                    self.client = client()?;
+                    self.connect_again()?;
                 }
                 self.lost.get_or_insert(started);
             }
@@ -597,7 +605,7 @@ impl Feed<'_> {
     /// Fetches a segment, with the start that it needs.
     fn load(&mut self, segment: &hls::Segment) -> Result<Vec<u8>> {
         let mut bytes = self.head(segment.map.as_deref())?;
-        bytes.extend(self.fetch(&segment.url)?);
+        bytes.extend(self.fetch_segment(&segment.url)?);
         Ok(bytes)
     }
 
@@ -957,21 +965,59 @@ impl Feed<'_> {
         };
         match ask(&self.client, PLAYLIST_SILENCE) {
             Err(error) if error.is_timeout() => {
-                self.client = client()?;
+                self.connect_again()?;
                 Ok(ask(&self.client, SILENCE)?)
             }
             text => Ok(text?),
         }
     }
 
-    /// Downloads this. It takes as long as something comes and somebody wants it.
+    /// Opens new connections, because an old one is silent. The others are likely to be silent too.
+    fn connect_again(&mut self) -> Result<()> {
+        (self.client, self.hasty) = (client(SILENCE)?, client(SEGMENT_SILENCE)?);
+        Ok(())
+    }
+
+    /// Downloads a segment. When nothing more comes, it goes on over a new connection.
+    fn fetch_segment(&mut self, url: &str) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        match self.download(&self.hasty, url, &mut bytes) {
+            Err(error) if is_timeout(&error) => {
+                log::info!(
+                    "{} in {}: a segment stopped after {} bytes and goes on over another connection",
+                    self.session.channel,
+                    self.variant.name,
+                    bytes.len()
+                );
+                self.connect_again()?;
+                self.download(&self.client, url, &mut bytes)?;
+            }
+            result => result?,
+        }
+        Ok(bytes)
+    }
+
+    /// Downloads this.
     fn fetch(&self, url: &str) -> Result<Vec<u8>> {
-        let answer = self.client.get(url).send().and_then(Response::error_for_status);
+        let mut bytes = Vec::new();
+        self.download(&self.client, url, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// Downloads what follows after `bytes`. It takes as long as something comes and somebody wants it.
+    fn download(&self, client: &Client, url: &str, bytes: &mut Vec<u8>) -> Result<()> {
+        let mut request = client.get(url);
+        if !bytes.is_empty() {
+            request = request.header(RANGE, format!("bytes={}-", bytes.len()));
+        }
+        let answer = request.send().and_then(Response::error_for_status);
         // The addresses are signed, so they stay out of the log.
         let mut answer = answer.map_err(reqwest::Error::without_url)?;
-        let mut bytes = Vec::new();
-        while answer.by_ref().take(PIECE).read_to_end(&mut bytes)? > 0 && !self.ended.load(Ordering::Relaxed) {}
-        Ok(bytes)
+        if answer.status() != StatusCode::PARTIAL_CONTENT {
+            bytes.clear();
+        }
+        while answer.by_ref().take(PIECE).read_to_end(bytes)? > 0 && !self.ended.load(Ordering::Relaxed) {}
+        Ok(())
     }
 }
 
@@ -989,6 +1035,12 @@ fn trouble_in(status: &AdStatus, is_large: bool) -> Option<Trouble> {
 /// Whether a request got no answer, or only a part of one.
 pub fn is_unreachable(error: &anyhow::Error) -> bool {
     error.is::<io::Error>() || error.downcast_ref::<reqwest::Error>().is_some_and(|error| error.status().is_none())
+}
+
+/// Whether nothing came for too long.
+fn is_timeout(error: &anyhow::Error) -> bool {
+    let read = error.downcast_ref::<io::Error>().and_then(|error| error.get_ref()?.downcast_ref());
+    error.downcast_ref().or(read).is_some_and(reqwest::Error::is_timeout)
 }
 
 /// How many seconds are missing between `next` and what a playlist still has.
@@ -1126,6 +1178,11 @@ mod tests {
 
     /// Answers requests on a port of its own. Returns its address.
     fn serve(answer: impl Fn(&str, &mut TcpStream) + Send + Sync + 'static) -> String {
+        serve_parts(move |path, _, connection| answer(path, connection))
+    }
+
+    /// Like [`serve`], and also gets the byte from which on the answer is wanted.
+    fn serve_parts(answer: impl Fn(&str, usize, &mut TcpStream) + Send + Sync + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let address = format!("http://{}", listener.local_addr().expect("an address"));
         let answer = Arc::new(answer);
@@ -1135,8 +1192,11 @@ mod tests {
                 thread::spawn(move || {
                     let mut lines = BufReader::new(connection.try_clone().expect("a connection")).lines();
                     while let Some(Ok(request)) = lines.next() {
-                        lines.by_ref().take_while(|line| line.as_ref().is_ok_and(|line| !line.is_empty())).count();
-                        answer(request.split(' ').nth(1).expect("a path"), &mut connection);
+                        let headers = lines.by_ref().map_while(Result::ok).take_while(|line| !line.is_empty());
+                        let range =
+                            headers.filter_map(|line| Some(line.strip_prefix("range: bytes=")?.to_owned())).last();
+                        let from = range.map_or(0, |range| range.trim_end_matches('-').parse().expect("a byte"));
+                        answer(request.split(' ').nth(1).expect("a path"), from, &mut connection);
                     }
                 });
             }
@@ -1197,6 +1257,7 @@ mod tests {
         let mut feed = Feed {
             session: &session,
             client,
+            hasty: super::client(SEGMENT_SILENCE).expect("a client"),
             blocker: AdBlocker::new(true, "test", Vec::new(), String::new(), Vec::new()),
             blocks_ads: &BLOCKS_ADS,
             is_close: &IS_CLOSE,
@@ -1234,7 +1295,7 @@ mod tests {
             "/2.ts" => send(connection, "404 Not Found", b"", 1),
             _ => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             while feed.refusals < PATIENCE {
                 assert!(feed.look().is_err(), "it may come after all");
             }
@@ -1252,7 +1313,7 @@ mod tests {
                 _ => send(connection, "200 OK", &video(asked), 1),
             });
             let mut looks = 0;
-            follow(&format!("{address}/playlist"), client().expect("a client"), |_, feed| {
+            follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |_, feed| {
                 while !feed.gives_up() && looks < PATIENCE {
                     assert!(feed.look().is_err());
                     looks += 1;
@@ -1275,7 +1336,7 @@ mod tests {
                 _ => send(connection, "200 OK", &video(path), 1),
             });
             let mut count = 0;
-            follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+            follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
                 assert!(!feed.look().expect("the segments"));
                 assert!(!feed.look().expect("nothing new"));
                 count = arrived(shelf).len();
@@ -1296,7 +1357,7 @@ mod tests {
             "/2.ts" => send(connection, "404 Not Found", b"", 1),
             _ => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             feed.archive = Archive { url: Some(format!("{address}/archive")), ..Archive::default() };
             while feed.refusals < PATIENCE {
                 assert!(feed.look().is_err(), "it may come after all");
@@ -1349,7 +1410,7 @@ mod tests {
             "/playlist" => send(connection, "200 OK", ads.as_bytes(), 1),
             path => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             feed.is_close = &CLOSE;
             assert!(!feed.look().expect("the stream and its ads"));
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8], "nothing without ads comes in time");
@@ -1372,7 +1433,7 @@ mod tests {
             "/1.ts" => send(connection, "200 OK", &video("/0.ts"), 1),
             _ => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             shelf.put(Segment::empty(Moment(-10_000_000), 10.0));
             shelf.begin();
             feed.blocks_ads = &BLOCKS_THEM;
@@ -1392,7 +1453,7 @@ mod tests {
             "/playlist" => send(connection, "200 OK", playlist.as_bytes(), 1),
             _ => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             feed.blocks_ads = &BLOCKS_THEM;
             assert!(!feed.look().expect("the segments"));
             assert!(!feed.look().expect("nothing new"));
@@ -1409,7 +1470,7 @@ mod tests {
             "/playlist" => send(connection, "200 OK", playlist.as_bytes(), 1),
             _ => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             feed.blocks_ads = &BLOCKS_THEM;
             assert!(!feed.look().expect("the segments"));
             shelf.begin();
@@ -1428,7 +1489,7 @@ mod tests {
             }
         });
         let mut starts = Vec::new();
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             assert!(!feed.look().expect("the segments"));
             assert!(!feed.look().expect("nothing new"));
             assert_eq!(feed.looks, 1, "it asks for no segment again");
@@ -1451,7 +1512,7 @@ mod tests {
     fn a_new_session_keeps_the_clock_of_the_stream() {
         let session = |timeline| Session {
             channel: String::new(),
-            client: client().expect("a client"),
+            client: client(SILENCE).expect("a client"),
             device: String::new(),
             parameters: Vec::new(),
             variants: Vec::new(),
@@ -1469,7 +1530,7 @@ mod tests {
             let segment = Segment::empty(Moment(date * 1_000_000), 2.0);
             Segment { origin: segment.start + -(number as f64 * 2.0), ..segment }
         };
-        follow("http://localhost/", client().expect("a client"), |shelf, feed| {
+        follow("http://localhost/", client(SILENCE).expect("a client"), |shelf, feed| {
             let placed = feed.placed(segment(100, 50));
             feed.take(placed, false);
             // The dates jump by ten seconds, and another quality starts after that.
@@ -1518,6 +1579,34 @@ mod tests {
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
             assert_eq!(UNANSWERED.load(Ordering::Relaxed), 1);
         });
+    }
+
+    #[test]
+    fn a_segment_that_stops_coming_goes_on_over_another_connection() {
+        // Many servers of Twitch send the whole segment again instead of the rest.
+        for sends_the_rest in [true, false] {
+            let requests = AtomicU32::new(0);
+            let address = serve_parts(move |path, from, connection| match path {
+                "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
+                "/2.ts" if requests.fetch_add(1, Ordering::Relaxed) == 0 => {
+                    let video = video(path);
+                    let _ = write!(connection, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", video.len());
+                    let _ = connection.write_all(&video[..video.len() / 2]);
+                }
+                _ if sends_the_rest && from > 0 => {
+                    send(connection, "206 Partial Content", &video(path)[from..], 1);
+                }
+                _ => send(connection, "200 OK", &video(path), 1),
+            });
+            follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
+                let asked = Instant::now();
+                assert!(!feed.look().expect("the segments"));
+                assert!(asked.elapsed() < SILENCE, "the picture would stand still");
+                assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
+                let segments = shelf.stretch(Moment(0), Moment(i64::MAX));
+                assert!(segments.iter().all(|segment| segment.bytes().is_ok_and(|bytes| bytes.len() == VIDEO.len())));
+            });
+        }
     }
 
     #[test]
@@ -1651,7 +1740,7 @@ mod tests {
             path => send(connection, "200 OK", &video(path), 1),
         });
         let mut starts = Vec::new();
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             feed.next = Some(Moment(2_000_000));
             let origin = Segment::read(video("/0.ts"), Moment(0), 2.0).expect("a segment").origin;
             *feed.timeline() = Some(Timeline { origin, shift, is_old: false });
@@ -1691,7 +1780,7 @@ mod tests {
             "/4.ts" => send(connection, "200 OK", &video("/1000.ts"), 1),
             path => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             feed.next = Some(Moment(4_000_000));
             let origin = Segment::read(video("/0.ts"), Moment(0), 2.0).expect("a segment").origin;
             // The dates hide the gap, so the segment is fetched before it is left out.
@@ -1714,7 +1803,7 @@ mod tests {
             "/archive" => send(connection, "200 OK", ARCHIVE.as_bytes(), 1),
             path => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             feed.archive = Archive { url: Some(format!("{address}/archive")), ..Archive::default() };
             for _ in 0..=QUIET_LOOKS {
                 assert!(!feed.look().expect("a playlist"));
@@ -1737,7 +1826,7 @@ mod tests {
             "/archive" => send(connection, "200 OK", ARCHIVE.as_bytes(), 1),
             path => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             feed.archive = Archive { url: Some(format!("{address}/archive")), ..Archive::default() };
             assert!(!feed.look().expect("the segments"));
             feed.archive.is_used = true;
@@ -1755,7 +1844,7 @@ mod tests {
             "/other" => send(connection, "200 OK", (PLAYLIST.to_owned() + LATER).as_bytes(), 1),
             path => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             assert!(!feed.look().expect("the segments"));
             assert!(!feed.is_overdue());
             for _ in 0..QUIET_LOOKS_CLOSE {
@@ -1781,7 +1870,7 @@ mod tests {
             "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
             path => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |_, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |_, feed| {
             let looks_until_silent = |feed: &mut Feed| {
                 feed.looks = 0;
                 (0..SILENT_LOOKS_IN_ADS * 2)
@@ -1803,7 +1892,7 @@ mod tests {
             "/archive" => send(connection, "200 OK", ARCHIVE.as_bytes(), 1),
             path => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             feed.next = Some(Moment(4_000_000));
             let origin = Segment::read(video("/0.ts"), Moment(0), 2.0).expect("a segment").origin;
             *feed.timeline() = Some(Timeline { origin, shift: -20.0, is_old: false });
@@ -1828,7 +1917,7 @@ mod tests {
             "/archive" => send(connection, "200 OK", ARCHIVE.as_bytes(), 1),
             path => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             feed.archive = Archive { url: Some(format!("{address}/archive")), ..Archive::default() };
             for _ in 0..=QUIET_LOOKS + 1 {
                 assert!(!feed.look().expect("a playlist"));
@@ -1848,7 +1937,7 @@ mod tests {
             "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
             _ => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |shelf, feed| {
             let asked = Instant::now();
             assert!(!feed.look().expect("the segments"));
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
@@ -1862,7 +1951,7 @@ mod tests {
             "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
             _ => send(connection, "200 OK", &video(path), 1),
         });
-        follow(&format!("{address}/playlist"), client().expect("a client"), |_, feed| {
+        follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |_, feed| {
             feed.archive.waits_since = Some(Instant::now());
             assert!(!feed.look().expect("the stream goes on"));
             assert!(feed.archive.waits_since.is_none());
