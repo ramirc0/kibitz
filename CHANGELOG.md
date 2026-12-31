@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-31
+
 ### Changed
 
 - A channel that you watch and record at the same time is downloaded once instead of twice.
@@ -93,7 +95,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The commands `record`, `recordings`, `status` and `run` for a shell.
 - Builds for Linux on x86-64 and for macOS on Apple silicon.
 
-[Unreleased]: https://github.com/ramirc0/kibitz/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/ramirc0/kibitz/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/ramirc0/kibitz/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/ramirc0/kibitz/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ramirc0/kibitz/compare/v0.1.0...v0.1.2
 [0.1.0]: https://github.com/ramirc0/kibitz/releases/tag/v0.1.0
