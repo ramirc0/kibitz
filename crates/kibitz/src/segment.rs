@@ -19,6 +19,9 @@ use crate::moment::{Clock, Moment};
 /// Seconds by which a keyframe may come after the moment from which it is needed.
 const KEYFRAME_ERROR: f64 = 0.1;
 
+/// Seconds after which a stream has surely arrived.
+const FRESH: f64 = 600.0;
+
 /// The packets of one kind in a segment. Their timestamps are moments.
 pub struct Track {
     /// What a decoder needs to know before the first packet.
@@ -68,6 +71,8 @@ pub struct Segment {
     pub bytes: Vec<u8>,
     /// The moment at which the clock of the stream itself was at zero. Every copy of a stream has the same clock.
     pub origin: Moment,
+    /// When Twitch encoded it, if it says so.
+    pub encoded: Option<Moment>,
 }
 
 // SAFETY: `codec::Parameters` is the only part that is not `Sync` on its own. A segment never changes after
@@ -79,7 +84,7 @@ impl Segment {
     pub fn read(bytes: Vec<u8>, start: Moment, duration: f64) -> Result<Self> {
         let io = StreamIo::from_read_seek(Cursor::new(bytes.clone()))?;
         let mut input = format::input_from_stream(io, None, None)?;
-        let (video, audio) = tracks(&mut input)?;
+        let (video, audio, notes) = tracks(&mut input)?;
         let first = first_time(&video)?;
         Ok(Self {
             start,
@@ -88,6 +93,7 @@ impl Segment {
             audio: audio.map(|track| dated(track, first, start)),
             bytes,
             origin: start + -first,
+            encoded: encoding_time(&notes),
         })
     }
 
@@ -135,7 +141,13 @@ impl Segment {
             audio: self.audio.as_ref().map(moved),
             bytes: self.bytes.clone(),
             origin: self.origin + seconds,
+            encoded: self.encoded,
         }
+    }
+
+    /// Whether Twitch had this video long before the moment that it is said to show, like that of an ad.
+    pub fn is_old(&self) -> bool {
+        self.encoded.is_some_and(|encoded| self.start - encoded > FRESH)
     }
 
     /// The moment right after its last picture.
@@ -147,7 +159,7 @@ impl Segment {
     #[cfg(test)]
     pub fn empty(start: Moment, duration: f64) -> Self {
         let video = Track { parameters: codec::Parameters::new(), packets: Vec::new() };
-        Self { start, duration, video, audio: None, bytes: Vec::new(), origin: Moment(0) }
+        Self { start, duration, video, audio: None, bytes: Vec::new(), origin: Moment(0), encoded: None }
     }
 }
 
@@ -185,8 +197,8 @@ struct Raw {
     unit: Rational,
 }
 
-/// Collects the packets of the picture and of the sound.
-fn tracks(input: &mut Input) -> Result<(Raw, Option<Raw>)> {
+/// Collects the packets of the picture and of the sound, and what Twitch notes next to them.
+fn tracks(input: &mut Input) -> Result<(Raw, Option<Raw>, Vec<u8>)> {
     let find = |kind| {
         input.streams().best(kind).map(|stream| {
             let raw = Raw {
@@ -198,14 +210,25 @@ fn tracks(input: &mut Input) -> Result<(Raw, Option<Raw>)> {
     };
     let mut video = find(media::Type::Video).context("no picture")?;
     let mut audio = find(media::Type::Audio);
+    let mut notes = Vec::new();
     for (stream, packet) in input.packets() {
         if stream.index() == video.0 {
             video.1.track.packets.push(packet);
         } else if let Some(audio) = audio.as_mut().filter(|audio| audio.0 == stream.index()) {
             audio.1.track.packets.push(packet);
+        } else if stream.parameters().medium() == media::Type::Data {
+            notes.extend_from_slice(packet.data().unwrap_or_default());
         }
     }
-    Ok((video.1, audio.map(|audio| audio.1)))
+    Ok((video.1, audio.map(|audio| audio.1), notes))
+}
+
+/// The time in the notes of Twitch at which it began to encode a segment.
+fn encoding_time(notes: &[u8]) -> Option<Moment> {
+    let notes = String::from_utf8_lossy(notes);
+    let (_, rest) = notes.split_once("\"transc_r\":")?;
+    let milliseconds: i64 = rest.split(|letter: char| !letter.is_ascii_digit()).next()?.parse().ok()?;
+    Some(Moment(milliseconds.checked_mul(1000)?)).filter(|time| time.0 > 0)
 }
 
 /// The time of the first picture in seconds, on the clock of the stream.
@@ -228,7 +251,7 @@ fn dated(raw: Raw, first: f64, start: Moment) -> Track {
 /// Reads a recording and cuts it into segments at its keyframes. The first one starts at `start`.
 pub fn read_recording(path: &Path, start: Moment) -> Result<Vec<Segment>> {
     let mut input = format::input(path).with_context(|| path.display().to_string())?;
-    let (video, audio) = tracks(&mut input)?;
+    let (video, audio, _) = tracks(&mut input)?;
     let first = first_time(&video)?;
     let (video, audio) = (dated(video, first, start), audio.map(|track| dated(track, first, start)));
     let starts: Vec<Moment> =
@@ -255,6 +278,7 @@ pub fn read_recording(path: &Path, start: Moment) -> Result<Vec<Segment>> {
             audio: audio.as_ref().map(|audio| within(audio, pair[0], pair[1])),
             bytes: Vec::new(),
             origin: start + -first,
+            encoded: None,
         })
         .collect())
 }

@@ -66,6 +66,9 @@ const OVERLAP: f64 = 0.25;
 /// Seconds by which Twitch lists an ad earlier than it lists the stream after it.
 const AD_LEAD: f64 = 5.0;
 
+/// Seconds after a break in which Twitch may still send ads as if they were the stream.
+const AD_TAIL: f64 = 30.0;
+
 /// Seconds of a stream to start with. The picture is about this far behind the newest segment.
 const HEAD_START: f64 = 16.0;
 
@@ -132,6 +135,8 @@ struct Timeline {
     origin: Moment,
     /// Seconds from the date of a segment to its start.
     shift: f64,
+    /// Whether the stream itself was encoded long ago, like a repetition.
+    is_old: bool,
 }
 
 impl Session {
@@ -383,7 +388,13 @@ impl Feed<'_> {
             if self.ended.load(Ordering::Relaxed) {
                 break;
             }
-            let arrived = Segment::read(bytes, start, segment.duration).map(|arrived| self.placed(arrived));
+            let arrived = Segment::read(bytes, start, segment.duration);
+            if arrived.as_ref().is_ok_and(|arrived| self.is_hidden_ad(arrived)) {
+                log::info!("{} in {}: an ad came as if it were the stream", self.session.channel, self.variant.name);
+                self.seen.push_back(name);
+                continue;
+            }
+            let arrived = arrived.map(|arrived| self.placed(arrived));
             if arrived.as_ref().is_ok_and(|arrived| self.leaves_a_gap(arrived)) {
                 // Now that the error of the dates is known, the archive is asked for what comes before.
                 return self.catch_up();
@@ -482,6 +493,15 @@ impl Feed<'_> {
         self.session.timeline.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether this is an ad, although the playlist says that it is the stream.
+    ///
+    /// After a break, Twitch can send the rest of the ad from the addresses of the stream.
+    fn is_hidden_ad(&self, arrived: &Segment) -> bool {
+        let is_fresh_stream = self.timeline().is_some_and(|timeline| !timeline.is_old);
+        let is_soon = self.next.is_some_and(|next| arrived.start - next < AD_TAIL);
+        !self.plays_ads && is_fresh_stream && is_soon && arrived.is_old()
+    }
+
     /// The segment where it belongs by the clock of the stream. Notes how wrong its date was.
     fn placed(&self, arrived: Segment) -> Segment {
         // Every ad has a clock of its own.
@@ -498,7 +518,7 @@ impl Feed<'_> {
             None => arrived,
         };
         let shift = before.filter(|_| self.archive.is_used).map_or(placed.origin - dated, |before| before.shift);
-        *self.timeline() = Some(Timeline { origin: placed.origin, shift });
+        *self.timeline() = Some(Timeline { origin: placed.origin, shift, is_old: placed.is_old() });
         placed
     }
 
@@ -791,10 +811,15 @@ mod tests {
 
     const VIDEO: &[u8] = include_bytes!("../tests/files/stage/ferry/three-keyframes.ts");
 
-    /// The video of segment `path`, such as `/2.ts`. By the clock of the stream, each one follows the one before.
+    /// The video of segment `path`, such as `/2.ts`.
     fn video(path: &str) -> Vec<u8> {
+        numbered(VIDEO, path)
+    }
+
+    /// This video as segment `path`. By the clock of the stream, each one follows the one before.
+    fn numbered(video: &[u8], path: &str) -> Vec<u8> {
         let index: u64 = path.trim_matches(|letter: char| !letter.is_ascii_digit()).parse().expect("a number");
-        let mut bytes = VIDEO.to_vec();
+        let mut bytes = video.to_vec();
         for packet in bytes.chunks_mut(188) {
             let payload = if packet[3] & 0x20 == 0 { 4 } else { 5 + usize::from(packet[4]) };
             if packet[1] & 0x40 == 0 || packet.get(payload..payload + 3) != Some(&[0, 0, 1]) {
@@ -866,6 +891,29 @@ mod tests {
             assert!(!feed.look().expect("the segments after it"));
             assert_eq!(arrived(shelf), [0, 2, 6, 8]);
         });
+    }
+
+    #[test]
+    fn an_ad_that_twitch_lists_as_the_stream_is_left_out() {
+        const OLD: &[u8] = include_bytes!("../tests/files/encoded-2026-12-11.ts");
+        let segments_on = |day: &str, is_old: fn(&str) -> bool| {
+            let playlist = PLAYLIST.replace("1970-01-01T00", day);
+            let address = serve(move |path, connection| match path {
+                "/playlist" => send(connection, "200 OK", playlist.as_bytes(), 1),
+                _ if is_old(path) => send(connection, "200 OK", &numbered(OLD, path), 1),
+                _ => send(connection, "200 OK", &video(path), 1),
+            });
+            let mut count = 0;
+            follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+                assert!(!feed.look().expect("the segments"));
+                assert!(!feed.look().expect("nothing new"));
+                count = arrived(shelf).len();
+            });
+            count
+        };
+        assert_eq!(segments_on("2026-12-31T08", |path| path == "/2.ts" || path == "/3.ts"), 3);
+        assert_eq!(segments_on("2026-12-11T20", |path| path == "/2.ts" || path == "/3.ts"), 5);
+        assert_eq!(segments_on("2026-12-31T08", |_| true), 5, "a stream can repeat an old one");
     }
 
     #[test]
@@ -1161,7 +1209,7 @@ mod tests {
         follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
             feed.next = Some(Moment(2_000_000));
             let origin = Segment::read(video("/0.ts"), Moment(0), 2.0).expect("a segment").origin;
-            *feed.timeline() = Some(Timeline { origin, shift });
+            *feed.timeline() = Some(Timeline { origin, shift, is_old: false });
             feed.archive = Archive { url: Some(format!("{address}/archive")), ..archive };
             feed.edge = Some((Instant::now(), Moment(edge * 1_000_000)));
             assert!(!feed.look().expect("segments"));

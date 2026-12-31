@@ -22,6 +22,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Your own messages show in chat at once. They waited until the picture had caught up.
 - Wide emotes no longer cover the names in the list of emotes while writing.
 - The picture no longer stops at the end of an ad break when the stream does not follow yet.
+- The end of an ad no longer shows after some breaks, and the picture no longer stops for two seconds after it. Twitch sent it as if it were the stream.
 - The picture no longer gets small or stops for two seconds after some ad breaks, because of wrong dates from Twitch.
 - The picture no longer stops where Twitch leaves out a few seconds outside of ad breaks. They come from the recording that Twitch makes.
 - The picture no longer stops when Twitch sends one viewer nothing for half a minute.

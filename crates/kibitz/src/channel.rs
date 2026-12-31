@@ -768,7 +768,15 @@ mod tests {
         for start in 0..14 {
             let video = Track { parameters: ffmpeg_next::codec::Parameters::new(), packets: Vec::new() };
             let start = Moment(start * 2_000_000);
-            warm.put(Segment { start, duration: 2.0, video, audio: None, bytes: Vec::new(), origin: Moment(0) });
+            warm.put(Segment {
+                start,
+                duration: 2.0,
+                video,
+                audio: None,
+                bytes: Vec::new(),
+                origin: Moment(0),
+                encoded: None,
+            });
         }
         warm.begin();
         let stream = Arc::new(Stream { name: String::new(), source: Source::Saved, warm, past });
