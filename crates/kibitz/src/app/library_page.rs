@@ -167,6 +167,11 @@ fn when(saved: &Saved) -> String {
     started.format(if is_today { "Today, %H:%M" } else { "%A %-d %B, %H:%M" }).to_string()
 }
 
+/// The same where there is little room.
+fn briefly_when(saved: &Saved) -> String {
+    DateTime::<Local>::from(saved.started).format("%-d %b, %H:%M").to_string()
+}
+
 /// A day in as few words as say which one it is.
 fn day_since(day: NaiveDate, today: NaiveDate) -> String {
     let form = match (today - day).num_days() {
@@ -544,7 +549,10 @@ impl App {
                 state.flex().items_center().gap(theme.scaled(7.0))
             });
             let fate = fate(saved, theme);
-            let started = || div().child(when(saved)).debug_selector(|| "when".to_owned());
+            let started = || {
+                let started = if is_narrow { briefly_when(saved) } else { when(saved) };
+                div().child(started).debug_selector(|| "when".to_owned())
+            };
             let facts = div()
                 .flex()
                 .items_center()
