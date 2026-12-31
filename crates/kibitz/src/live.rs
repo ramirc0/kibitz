@@ -14,6 +14,7 @@ use player::adblock::{self, AdBlocker, AdStatus};
 use player::hls::{self, MediaPlaylist, Variant};
 use reqwest::blocking::{Client, Response};
 
+use crate::copies::FreshCopies;
 use crate::log_file::Problem;
 use crate::moment::Moment;
 use crate::segment::{Segment, Shelf, Trouble};
@@ -45,6 +46,9 @@ const ARCHIVE_PATIENCE: Duration = Duration::from_secs(30);
 
 /// How many seconds behind the stream a gap may be for the archive to fill it. Later, the picture stands still there.
 const ARCHIVE_REACH: f64 = HEAD_START + 2.0;
+
+/// How many segments of the stream have to follow the ads for a break to be over. The ad blocker waits for as many.
+const LIVE_AGAIN: usize = 4;
 
 /// How many playlists without anything new are too many. One comes each second, and most segments have two seconds.
 const QUIET_LOOKS: u32 = 5;
@@ -123,6 +127,14 @@ static BLOCKS_ADS: AtomicBool = AtomicBool::new(true);
 /// Shows other copies of all streams during ads from now on, or the ads.
 pub fn block_ads(blocks: bool) {
     BLOCKS_ADS.store(blocks, Ordering::Relaxed);
+}
+
+/// Whether the picture is so close to the stream that the archive always comes too late.
+static IS_CLOSE: AtomicBool = AtomicBool::new(false);
+
+/// Follows all streams with so short a delay from now on that nothing can wait for the archive, or not.
+pub fn stay_close(is_close: bool) {
+    IS_CLOSE.store(is_close, Ordering::Relaxed);
 }
 
 /// Asks Twitch over connections of its own.
@@ -253,9 +265,32 @@ impl Session {
         Ok(chosen(&variants, Quality::UpTo(lines(variant)), lines).url.clone())
     }
 
+    /// Opens a new session for the viewer and returns its playlist in the quality of `variant`.
+    ///
+    /// Small copies are those of previews, which stay free of ads. Others get them after a few seconds. One `permit`
+    /// is enough for many copies.
+    fn copy(&self, client: &Client, variant: &Variant, permit: &mut Option<AccessToken>) -> Result<String> {
+        let lines = |variant: &Variant| variant.resolution.map_or(0, |(_, height)| height);
+        let player = if lines(variant) > SMALL_COPY { "site" } else { "autoplay" };
+        if permit.is_none() {
+            let account = website_token().context("nobody is signed in to the website")?;
+            let device = access::random_device_id();
+            *permit = Some(access::live_access_token(client, &device, &self.channel, player, &[account])?);
+        }
+        let token = permit.as_ref().context("no permit")?;
+        let visit = access::random_play_session_id();
+        let url = access::live_backup_master_url(&self.channel, &self.parameters, token, Some(&visit), None);
+        let answer = client.get(&url).send().and_then(Response::error_for_status);
+        let mut variants = hls::parse_master(&answer.map_err(reqwest::Error::without_url)?.text()?, &url);
+        variants.retain(|variant| !variant.is_audio_only());
+        let copy = variants.iter().find(|copy| copy.resolution == variant.resolution && copy.codecs == variant.codecs);
+        Ok(copy.context("a new copy lacks this quality")?.url.clone())
+    }
+
     /// Finds other copies of `variant` during ads.
     fn blocker(&self, variant: &Variant) -> AdBlocker {
-        let mut blocker = AdBlocker::new(true, &self.channel, self.parameters.clone(), self.device.clone(), Vec::new());
+        let account = website_token().into_iter().collect();
+        let mut blocker = AdBlocker::new(true, &self.channel, self.parameters.clone(), self.device.clone(), account);
         blocker.set_target_variant(variant);
         blocker
     }
@@ -278,6 +313,7 @@ impl Session {
             head: None,
             seen: VecDeque::new(),
             archive: Archive::default(),
+            copies: FreshCopies::default(),
             edge: None,
             wants_best: quality == Quality::Recorded,
             has_playlist: false,
@@ -382,6 +418,7 @@ struct Feed<'a> {
     /// The addresses of the last segments, the newest one at the end. Those of ads have the start too.
     seen: VecDeque<String>,
     archive: Archive,
+    copies: FreshCopies,
     /// When the stream had come to which moment. It has gone on since then.
     edge: Option<(Instant, Moment)>,
     /// Whether a better copy is worth waiting for.
@@ -460,9 +497,10 @@ impl Feed<'_> {
         self.has_playlist = true;
         let listed = asked.elapsed().as_secs_f64();
         self.looks += 1;
-        // The dates can jump back. What was here before is known by its address.
-        let error = if self.archive.is_used || !self.seen.is_empty() { DATE_ERROR } else { 0.0 };
-        let shift = if self.archive.is_used { 0.0 } else { self.shift() };
+        // The dates can jump back. What was here before is known by its address. Only new copies have the right dates.
+        let has_right_dates = self.copies.are_used() || self.seen.is_empty() && !self.archive.is_used;
+        let error = if has_right_dates { 0.0 } else { DATE_ERROR };
+        let shift = if self.archive.is_used || self.copies.are_used() { 0.0 } else { self.shift() };
         let from = self.next.map(|next| next + (-shift - error));
         let (mut refused, mut has_arrived) = (None, false);
         for (start, segment) in new_segments(&playlist, from) {
@@ -545,6 +583,11 @@ impl Feed<'_> {
         self.plays_ads = false;
         // In an ad break, the text after this is that of a copy, which goes on without an end.
         let has_ended = text.contains("#EXT-X-ENDLIST");
+        if let Some(mut playlist) = self.fresh_copy(&text) {
+            self.archive.is_used = false;
+            playlist.end_list |= has_ended;
+            return Ok(playlist);
+        }
         let before = self.blocker.status.clone();
         let was_used = std::mem::replace(&mut self.archive.is_used, false);
         // The search for a copy takes up to 4 s. Right after a piece came, there is time for that.
@@ -568,7 +611,7 @@ impl Feed<'_> {
         let has_new = self.has_new(&playlist);
         let waits_in_ads = before.showing_ad && playlist.segments.iter().all(|segment| segment.prefetch);
         let is_quiet = !has_new && (was_used || waits_in_ads || self.looks >= QUIET_LOOKS);
-        let is_behind = is_quiet
+        let is_behind = is_quiet && !IS_CLOSE.load(Ordering::Relaxed)
             || match self.wants_best {
                 true => self.ad_trouble().is_some() || gap > GAP,
                 false => gap > GAP && self.is_in_reach(),
@@ -612,6 +655,35 @@ impl Feed<'_> {
         if let Some(arrived) = arrived.ok().filter(|arrived| !self.is_hidden_ad(arrived)) {
             self.placed(arrived);
         }
+    }
+
+    /// The stream from a copy that the ads have not reached, if `text` is the playlist of the stream during a break.
+    fn fresh_copy(&mut self, text: &str) -> Option<MediaPlaylist> {
+        let is_over = adblock::get_live_marker_ad_over(text, LIVE_AGAIN).0;
+        if !adblock::has_ad_tags(text) || is_over {
+            if self.copies.opened > 0 {
+                log::info!(
+                    "{} in {}: the ads are over, new copies: {}",
+                    self.session.channel,
+                    self.variant.name,
+                    self.copies.opened
+                );
+            }
+            self.copies.leave();
+            return None;
+        }
+        if !self.copies.are_worth_asking() || website_token().is_none() {
+            return None;
+        }
+        let (mut copies, client) = (std::mem::take(&mut self.copies), self.client.clone());
+        let (session, variant) = (self.session, self.variant);
+        let result = copies.playlist(|permit| session.copy(&client, variant, permit), |url| self.fetch_playlist(url));
+        self.copies = copies;
+        result
+            .inspect_err(|error| {
+                log::info!("{} in {} has no copy without ads: {error:#}", self.session.channel, self.variant.name)
+            })
+            .ok()
     }
 
     fn shift(&self) -> f64 {
@@ -676,6 +748,9 @@ impl Feed<'_> {
 
     /// Whether the archive can fill a gap after the last segment before the picture gets there.
     fn is_in_reach(&self) -> bool {
+        if IS_CLOSE.load(Ordering::Relaxed) {
+            return false;
+        }
         self.next.zip(self.edge_now()).is_some_and(|(next, edge)| edge - next < ARCHIVE_REACH)
     }
 
@@ -1045,6 +1120,7 @@ mod tests {
             seen: VecDeque::new(),
             // Nothing asks Twitch for an archive.
             archive: Archive { failed: Some(Instant::now()), ..Archive::default() },
+            copies: FreshCopies::default(),
             edge: None,
             wants_best: false,
             has_playlist: false,

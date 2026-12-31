@@ -300,16 +300,6 @@ fn node(setting: &Setting, value: &Value) -> KdlNode {
     node
 }
 
-/// The option that goes off when this one goes on.
-///
-/// Video without ads can come 16 s late, so the short buffer of low latency would run dry in every ad break.
-pub fn rival_of(setting: &Setting) -> Option<&'static Setting> {
-    [(&BLOCK_ADS, &LOW_LATENCY), (&LOW_LATENCY, &BLOCK_ADS)]
-        .into_iter()
-        .find(|(one, _)| one.path == setting.path)
-        .map(|(_, rival)| rival)
-}
-
 /// What the viewer has chosen. Everything else is as usual.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings(HashMap<&'static str, Value>);
@@ -342,10 +332,9 @@ impl Settings {
         self.chosen(setting).cloned().unwrap_or_else(|| setting.usual())
     }
 
-    /// Whether this option is on. Low latency never is while ads are blocked.
+    /// Whether this option is on.
     pub fn is_on(&self, setting: &Setting) -> bool {
-        let is_on = self.value(setting) == Value::Switch(true);
-        is_on && (setting.path != LOW_LATENCY.path || !self.is_on(&BLOCK_ADS))
+        self.value(setting) == Value::Switch(true)
     }
 
     /// The number for this option.

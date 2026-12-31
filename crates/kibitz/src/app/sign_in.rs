@@ -79,6 +79,7 @@ impl App {
             _ => return self.say("Not a website token", cx),
         }
         self.memory.now.has_website_token = !token.is_empty();
+        self.follow_delay();
     }
 
     pub(super) fn start_to_sign_in(&mut self, _: &mut Window, cx: &mut Context<Self>) {

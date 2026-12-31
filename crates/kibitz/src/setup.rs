@@ -169,10 +169,6 @@ impl Setup {
     ///
     /// If the file cannot be written, the change lasts until the app ends, and the line for the file comes back.
     pub fn choose(&mut self, setting: &Setting, value: Option<Value>) -> Result<(), String> {
-        let goes_on = value.as_ref().unwrap_or(&setting.usual()) == &Value::Switch(true);
-        if let Some(rival) = settings::rival_of(setting).filter(|_| goes_on) {
-            self.choose(rival, Some(Value::Switch(false)))?;
-        }
         self.settings.choose(setting, value.clone());
         self.follow_settings();
         settings::write(&self.folder.join(SETTINGS), setting, value.as_ref()).map_err(|error| {
@@ -297,28 +293,6 @@ fn reread<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn low_latency_and_blocked_ads_are_never_on_together() {
-        use crate::settings::{BLOCK_ADS, LOW_LATENCY};
-        let folder = std::env::temp_dir().join(format!("rivals-{}", std::process::id()));
-        fs::create_dir_all(&folder).expect("a folder");
-        fs::write(folder.join(SETTINGS), "video.low-latency #true\n").expect("a file");
-        let mut setup = setup_in(&folder);
-        let on = |setup: &Setup| (setup.settings.is_on(&LOW_LATENCY), setup.settings.is_on(&BLOCK_ADS));
-        assert_eq!(on(&setup), (false, true), "the buffer for ad breaks counts more");
-        for (setting, value, wanted) in [
-            (&LOW_LATENCY, Some(Value::Switch(true)), (true, false)),
-            (&BLOCK_ADS, Some(Value::Switch(true)), (false, true)),
-            (&LOW_LATENCY, Some(Value::Switch(true)), (true, false)),
-            (&BLOCK_ADS, None, (false, true)),
-        ] {
-            setup.choose(setting, value).expect("a file");
-            assert_eq!(on(&setup), wanted, "{}", setting.path);
-            assert_eq!(on(&setup_in(&folder)), wanted, "the file says the same");
-        }
-        fs::remove_dir_all(folder).ok();
-    }
 
     fn setup_in(folder: &Path) -> Setup {
         Setup::open(folder, FontFallbacks::from_fonts(Vec::new())).expect("a setup")

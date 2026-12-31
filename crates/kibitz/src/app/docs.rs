@@ -40,7 +40,7 @@ const NOTES: [(&str, &str); 8] = [
     ("chat.history", "Asks a service that is not part of Twitch."),
     ("video.preload", "Each one loads at 360p, about 0.7 Mbps."),
     ("video.block-ads", "Off shows the ads of Twitch without a stop. Recordings have none either way."),
-    ("video.low-latency", "4 s behind, with ads. Turning it on turns “Block ads” off, and the other way round."),
+    ("video.low-latency", "4 s behind. With “Block ads”, it needs the token of the website."),
     ("recording.min-free", "Counts whoever fills the disk."),
     ("window.keep-running", "Called “Keep running when closed” on a Mac."),
 ];

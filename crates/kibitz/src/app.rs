@@ -49,7 +49,7 @@ use crate::filter::Verdict;
 use crate::info::Info;
 use crate::instance::Call;
 use crate::layout::{Layout, Shape};
-use crate::live::block_ads;
+use crate::live::{block_ads, stay_close};
 use crate::measure::{Measurements, effort};
 use crate::media::MediaKeys;
 use crate::memory::Memory;
@@ -749,8 +749,7 @@ impl App {
         self.follow_media_keys(window, cx);
         self.choose_warm();
         block_ads(self.setup.settings.is_on(&BLOCK_ADS));
-        let delay = self.delay();
-        self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.stay_behind(delay));
+        self.follow_delay();
         let (floor, seconds) = rewind_limits(&self.setup.settings);
         self.past.limits.change(floor, seconds);
         self.follow_recording_settings(cx);
@@ -777,10 +776,20 @@ impl App {
         self.account.as_ref().map(|account| account.login.as_str())
     }
 
+    /// Brings every picture as close to its stream as the settings and the sign-ins allow.
+    fn follow_delay(&mut self) {
+        let delay = self.delay();
+        stay_close(delay <= SHORT_DELAY);
+        self.watching.expect_a_jump(Instant::now());
+        self.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.stay_behind(delay));
+    }
+
     /// Seconds between the newest segment and the picture.
     fn delay(&self) -> f64 {
         let settings = &self.setup.settings;
-        if settings.is_on(&LOW_LATENCY) { SHORT_DELAY } else { settings.amount(&DELAY) }
+        // Without a token of the website, only the archive has no ads, and it comes 14 s late.
+        let can_be_close = !settings.is_on(&BLOCK_ADS) || self.memory.now.has_website_token;
+        if settings.is_on(&LOW_LATENCY) && can_be_close { SHORT_DELAY } else { settings.amount(&DELAY) }
     }
 
     fn is_tall(&self) -> bool {

@@ -147,6 +147,18 @@ mod tests {
     }
 
     #[gpui::test]
+    fn low_latency_without_ads_needs_the_token_of_the_website(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("video.low-latency #true\nvideo.block-ads #true", &["ferry"], cx);
+        trial.app(|app, _, _| {
+            assert_eq!(app.delay(), 14.0);
+            app.memory.now.has_website_token = true;
+            assert_eq!(app.delay(), 4.0);
+        });
+        let mut trial = Trial::start("video.low-latency #true\nvideo.block-ads #false", &["ferry"], cx);
+        trial.app(|app, _, _| assert_eq!(app.delay(), 4.0));
+    }
+
+    #[gpui::test]
     fn everything_can_be_drawn(cx: &mut TestAppContext) {
         for channels in [&[][..], &["ferry", "offline"]] {
             let mut trial = Trial::start("", channels, cx);

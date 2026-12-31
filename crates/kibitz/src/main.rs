@@ -8,6 +8,7 @@ mod awake;
 mod badges;
 mod channel;
 mod chat;
+mod copies;
 mod decoder;
 mod emoji;
 mod file;
