@@ -27,6 +27,9 @@ const MOST: usize = 10;
 /// The size of a window below which the picker has no preview.
 const ROOMY: Size<f32> = Size { width: 800.0, height: 480.0 };
 
+/// The width of a window below which the keys in the help leave more room for what they do.
+const NARROW: f32 = 480.0;
+
 impl App {
     /// How many rows fit into the window when everything else takes `rest` of its height.
     fn rows_that_fit(&self, row: Pixels, rest: Pixels) -> usize {
@@ -138,10 +141,18 @@ impl App {
             .hover(|row| row.bg(theme.picked))
             .child(sign)
             .child(number)
-            .child(name(title, theme).flex_none())
+            .child(name(title, theme).min_w_0().truncate())
             .children(index.map(|index| self.marks(index, theme)).unwrap_or_default())
             .child(div().flex_1().min_w_0().truncate().text_right().text_color(theme.dim).child(what))
-            .child(div().flex_none().min_w(theme.scaled(58.0)).flex().justify_end().children(viewers))
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(theme.scaled(58.0))
+                    .flex()
+                    .justify_end()
+                    .children(viewers)
+                    .debug_selector(|| "end of a row".to_owned()),
+            )
             .on_click(cx.listener(move |app, _, window, cx| {
                 app.enter(super::Mode::Normal, window, cx);
                 app.go_to(&chosen, window, cx);
@@ -280,6 +291,7 @@ impl App {
 
     /// All keys, in groups.
     pub(super) fn help(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let is_narrow = self.size.width < theme.scaled(NARROW);
         let group = |title: &'static str, commands: &'static [Command]| {
             let rows = commands.iter().filter_map(|command| {
                 let keys: Vec<String> = self.setup.keys.keys_for(command).take(2).collect();
@@ -289,25 +301,19 @@ impl App {
                 let keys = keys.into_iter().map(|name| key(name, theme));
                 let keys = div()
                     .flex_none()
-                    .w(theme.scaled(206.0))
+                    .w(theme.scaled(if is_narrow { 146.0 } else { 206.0 }))
                     .flex()
                     .gap(theme.scaled(4.0))
                     .children(keys.collect::<Vec<_>>());
-                Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(theme.scaled(12.0))
-                        .h(theme.scaled(24.0))
-                        .child(keys)
-                        .child(command.does()),
-                )
+                Some(div().flex().items_center().gap(theme.scaled(12.0)).min_h(theme.scaled(24.0)).child(keys).child(
+                    div().flex_1().min_w_0().child(command.does()).debug_selector(|| "what a key does".to_owned()),
+                ))
             });
             let title =
                 div().text_color(theme.dim).font_weight(FontWeight::SEMIBOLD).pb(theme.scaled(4.0)).child(title);
             div()
                 .w(theme.scaled(420.0))
-                .flex_none()
+                .max_w_full()
                 .pb(theme.scaled(14.0))
                 .child(title)
                 .children(rows.collect::<Vec<_>>())
@@ -315,7 +321,7 @@ impl App {
         // Two columns of about the same height.
         let (left, right) = GROUPS.split_at(2);
         let column = |groups: &'static [(&'static str, &'static [Command])]| {
-            div().children(groups.iter().map(|(title, commands)| group(title, commands)))
+            div().max_w_full().children(groups.iter().map(|(title, commands)| group(title, commands)))
         };
         let body = div()
             .id("help")

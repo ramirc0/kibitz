@@ -544,17 +544,19 @@ impl App {
                 state.flex().items_center().gap(theme.scaled(7.0))
             });
             let fate = fate(saved, theme);
+            let started = || div().child(when(saved)).debug_selector(|| "when".to_owned());
             let facts = div()
                 .flex()
                 .items_center()
                 .gap(theme.scaled(16.0))
                 .text_color(theme.dim)
                 .child(name(title, theme).min_w_0().truncate().text_color(theme.text))
-                .child(div().flex_none().child(when(saved)))
+                .children((!is_narrow).then(|| started().flex_none()))
                 .children((!is_narrow).then(|| div().flex_none().child(duration(saved.seconds))))
                 .children(state.map(|state| state.flex_none()))
                 .children(fate);
             let texts = div().flex_1().min_w_0().child(facts);
+            let texts = texts.children(is_narrow.then(|| started().truncate().text_color(theme.dim)));
             let texts = texts.child(self.stream_title(&about.title, cx).text_color(theme.dim));
             let row = div()
                 .id(("recording", place))
@@ -570,7 +572,7 @@ impl App {
                 .cursor_pointer()
                 .child(self.still_of(saved, 107.0, 60.0, theme, cx))
                 .child(texts)
-                .child(div().flex_none().child(size(taken)))
+                .child(div().flex_none().child(size(taken)).debug_selector(|| "size".to_owned()))
                 .on_click(cx.listener(move |app, event, window, cx| app.click_on_library(place, event, window, cx)));
             let row = match place == page.row {
                 true => row.bg(theme.picked).border_color(theme.current).debug_selector(|| "picked".to_owned()),
@@ -713,7 +715,7 @@ impl App {
             .justify_between()
             .gap(theme.scaled(16.0))
             .child(facts)
-            .child(search.flex_none());
+            .child(search.min_w_0().debug_selector(|| "search".to_owned()));
         // Deleted ones make room by themselves.
         let beyond = (room.used.saturating_sub(deleted) > rules.limit).then(|| {
             let count = page.beyond.len();
@@ -865,6 +867,22 @@ mod tests {
         trial.pass(Duration::from_millis(50));
         for keys in ["g", "Down", "G", "Up"] {
             picked_after(keys, &mut trial);
+        }
+    }
+
+    #[gpui::test]
+    fn a_recording_with_a_long_name_fits_into_a_narrow_window(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &[], cx);
+        record(&["wwwwwwwwwwwwwwwwwwwwwwwww"], &trial);
+        trial.app(|app, _, cx| app.show_library(cx));
+        for width in [1280.0, 700.0, 560.0, 400.0, 320.0] {
+            trial.cx.simulate_resize(gpui::size(px(width), px(640.0)));
+            trial.pass(Duration::from_millis(50));
+            let mut place = |name| trial.cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name} in {width}"));
+            let (when, size, search, picked) = (place("when"), place("size"), place("search"), place("picked"));
+            assert!(when.right() <= size.left(), "{when:?} beside {size:?} in {width}");
+            assert!(size.right() <= picked.right(), "{size:?} in {picked:?} in {width}");
+            assert!(search.right() <= picked.right(), "{search:?} above {picked:?} in {width}");
         }
     }
 

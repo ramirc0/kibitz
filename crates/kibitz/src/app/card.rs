@@ -211,7 +211,11 @@ impl App {
             div().px(theme.scaled(18.0)).py(theme.scaled(16.0)).flex().flex_col().gap(theme.scaled(11.0)).child(head);
         let body = body.children((!line.badges.is_empty()).then_some(badges)).child(note);
         let body = body.child(div().text_color(theme.dim).child(count)).child(messages);
-        let card = raised(theme).w(theme.scaled(WIDTH)).max_w(self.size.width).child(body).child(tips(actions, theme));
+        let card = raised(theme)
+            .w(theme.scaled(WIDTH))
+            .max_w(self.size.width - theme.scaled(16.0))
+            .child(body)
+            .child(tips(actions, theme));
         let card = card.on_mouse_down_out(cx.listener(|app, _, _, cx| app.close_page(cx)));
         let beside = self.room().map(|room| room.read(cx).cursor_area.get()).filter(|area| area.size.width > px(0.0));
         let Some(area) = beside else {

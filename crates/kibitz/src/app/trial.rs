@@ -114,6 +114,7 @@ mod tests {
     use chrono::Utc;
 
     use crate::app::Mode;
+    use crate::chat::Line;
     use crate::info::Info;
     use crate::keys::Command;
 
@@ -180,6 +181,33 @@ mod tests {
         let viewers = trial.cx.debug_bounds("viewers").expect("how many watch");
         let list = trial.cx.debug_bounds("box").expect("the picker");
         assert!(viewers.right() < list.right(), "{viewers:?} in {list:?}");
+    }
+
+    #[gpui::test]
+    fn boxes_fit_into_a_narrow_window(cx: &mut TestAppContext) {
+        const LONG: &str = "wwwwwwwwwwwwwwwwwwwwwwwww";
+        let mut trial = Trial::start("", &[LONG], cx);
+        trial.app(|app, _, cx| {
+            app.hear_info(LONG, Info { name: LONG.into(), since: Some(Utc::now()), ..Info::default() }, cx);
+        });
+        for width in [700.0, 400.0, 320.0] {
+            trial.cx.simulate_resize(size(px(width), px(640.0)));
+            for (command, end) in [(Command::PickChannel, "end of a row"), (Command::Help, "what a key does")] {
+                trial.app(|app, window, cx| app.do_now(command, window, cx));
+                trial.pass(Duration::from_millis(20));
+                let (outer, end) = (trial.cx.debug_bounds("box"), trial.cx.debug_bounds(end));
+                let (outer, end) = (outer.expect("a box"), end.expect("the end of a row"));
+                assert!(outer.left() >= px(0.0) && outer.right() <= px(width), "{outer:?} in {width}");
+                assert!(end.right() <= outer.right(), "{end:?} in {outer:?} in {width}");
+                trial.press("Escape");
+            }
+            let line = Line { login: LONG.into(), name: LONG.into(), text: LONG.repeat(9), ..Line::default() };
+            trial.app(|app, _, cx| app.show_card(Some(line), cx));
+            trial.pass(Duration::from_millis(20));
+            let card = trial.cx.debug_bounds("box").expect("a card");
+            assert!(card.left() > px(0.0) && card.right() < px(width), "{card:?} in {width}");
+            trial.press("Escape");
+        }
     }
 
     #[gpui::test]
