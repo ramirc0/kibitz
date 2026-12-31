@@ -387,16 +387,11 @@ mod tests {
 
     #[test]
     fn a_segment_that_comes_late_stops_the_picture() {
-        let (shelf, clock) = (Arc::new(shelf([0].into_iter())), clock(1_990));
-        thread::spawn({
-            let shelf = shelf.clone();
-            move || {
-                thread::sleep(Duration::from_millis(50));
-                shelf.put(segment(2));
-            }
-        });
-        let next = Some(Moment(2 * SECOND));
-        let (segment, follows) = segment_after(next, &shelf, &clock, true, &mut false).expect("a segment");
+        let (shelf, clock) = (shelf([0].into_iter()), clock(1_990));
+        let (next, mut has_waited) = (Some(Moment(2 * SECOND)), false);
+        assert!(segment_after(next, &shelf, &clock, true, &mut has_waited).is_none());
+        shelf.put(segment(2));
+        let (segment, follows) = segment_after(next, &shelf, &clock, true, &mut has_waited).expect("a segment");
         assert_eq!((segment.start, follows), (Moment(2 * SECOND), true));
         assert!(clock.stands_still(Instant::now()));
         assert_eq!(clock.due(Instant::now()), Moment(2 * SECOND));
