@@ -23,6 +23,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Wide emotes no longer cover the names in the list of emotes while writing.
 - The picture no longer stops at the end of an ad break when the stream does not follow yet.
 - The picture no longer gets small or stops for two seconds after some ad breaks, because of wrong dates from Twitch.
+- The picture no longer stops where Twitch leaves out a few seconds outside of ad breaks. They come from the recording that Twitch makes.
+- Full quality no longer waits for the end of some ad breaks because an earlier one had ended late.
 - The sound goes on in full quality where the small stream has none.
 - The picture no longer jumps ahead because it is a few seconds late.
 - With ads allowed, low latency no longer jumps ahead when an ad begins and stops when it ends.
