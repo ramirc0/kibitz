@@ -289,8 +289,7 @@ impl Session {
 
     /// Finds other copies of `variant` during ads.
     fn blocker(&self, variant: &Variant) -> AdBlocker {
-        let account = website_token().into_iter().collect();
-        let mut blocker = AdBlocker::new(true, &self.channel, self.parameters.clone(), self.device.clone(), account);
+        let mut blocker = AdBlocker::new(true, &self.channel, self.parameters.clone(), self.device.clone(), Vec::new());
         blocker.set_target_variant(variant);
         blocker
     }
@@ -672,7 +671,9 @@ impl Feed<'_> {
             self.copies.leave();
             return None;
         }
-        if !self.copies.are_worth_asking() || website_token().is_none() {
+        // Anything further behind gets the archive, which needs no sessions of the viewer.
+        let is_needed = IS_CLOSE.load(Ordering::Relaxed) && !self.wants_best;
+        if !is_needed || !self.copies.are_worth_asking() || website_token().is_none() {
             return None;
         }
         let (mut copies, client) = (std::mem::take(&mut self.copies), self.client.clone());
