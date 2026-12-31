@@ -8,6 +8,8 @@ A Twitch client for the keyboard.
 
 Open channels stay loaded in the background, so changing between them is instant. Kibitz plays the stream, shows chat, rewinds, cuts clips and records. Before the disk is full, recording stops or the oldest recordings go.
 
+Watching needs no account. Low latency without ads needs the login of your browser, because ads reach some streams that are not signed in. The [guide](docs/guide.html#latency) says what that means for your account.
+
 The keys follow Vim or Twitch. Settings, keys, filters, layouts and themes are text files.
 
 ## Getting Started

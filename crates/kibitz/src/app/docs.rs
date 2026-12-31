@@ -40,7 +40,10 @@ const NOTES: [(&str, &str); 8] = [
     ("chat.history", "Asks a service that is not part of Twitch."),
     ("video.preload", "Each one loads at 360p, about 0.7 Mbps."),
     ("video.block-ads", "Off shows the ads of Twitch without a stop. Recordings have none either way."),
-    ("video.low-latency", "4 s behind. With “Block ads”, it needs the token of the website."),
+    (
+        "video.low-latency",
+        "4 s behind. With “Block ads”, it needs a website token. When ads reach the stream, Kibitz opens about 15 to 30 short sessions with that login. The guide says why.",
+    ),
     ("recording.min-free", "Counts whoever fills the disk."),
     ("window.keep-running", "Called “Keep running when closed” on a Mac."),
 ];

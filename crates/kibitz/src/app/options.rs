@@ -20,10 +20,14 @@ use crate::keys::{Command, GROUPS};
 use crate::scheme::Scheme;
 use crate::settings::{
     ALERT_GAME, ALERT_LIVE, ALWAYS, BADGE_SIZE, CHAT_OPACITY, CHAT_WIDTH, EMOTE_SIZE, Kind, LAYOUT, LIST_WIDTH,
-    NIGHT_THEME, NONE, PAGES, PALETTE, ROW_GAP, Setting, TEXT_SIZE, THEME, Value,
+    LOW_LATENCY, NIGHT_THEME, NONE, PAGES, PALETTE, ROW_GAP, Setting, TEXT_SIZE, THEME, Value,
 };
 use crate::setup::log_path;
 use crate::theme::Theme;
+
+/// Why somebody would give the token of the website away, and what that means.
+const WEBSITE_TOKEN_NOTE: &str = "Optional. For low latency without ads and for video above 1080p. It gives full \
+    access to your Twitch account. Kibitz keeps it in your keyring and sends it only to Twitch.";
 
 /// The width below which the names of the pages go above the options.
 const NARROW: f32 = 560.0;
@@ -749,6 +753,7 @@ impl App {
     fn row(&self, place: usize, row: Row, options: &Options, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let is_picked = place == options.row;
         let text = |text: &str| div().child(SharedString::from(text.to_owned()));
+        let note = |text: &'static str| div().text_size(theme.scaled(12.0)).text_color(theme.dim).child(text);
         let push = |text: &'static str, is_main: bool| choice(text, is_main, theme);
         let path = |path: String| div().min_w_0().truncate().text_color(theme.dim).child(path);
         let (title, control) = match row {
@@ -760,6 +765,9 @@ impl App {
                     .pt(theme.scaled(22.0))
                     .pb(theme.scaled(8.0));
                 return heading.text_color(theme.dim).into_any_element();
+            }
+            Row::Setting(setting) if setting.path == LOW_LATENCY.path => {
+                (text(setting.name).child(note(self.low_latency_note())), self.control(setting, theme, cx))
             }
             Row::Setting(setting) => (text(setting.name), self.control(setting, theme, cx)),
             Row::Key(command) => {
@@ -805,7 +813,7 @@ impl App {
                 } else {
                     text(state)
                 });
-                (text("Website token"), line)
+                (text("Website token").child(note(WEBSITE_TOKEN_NOTE)), line)
             }
             Row::File(title, file) => (text(title), path(self.setup.folder.join(file).display().to_string())),
             Row::Log => (text("Log"), path(log_path().display().to_string())),

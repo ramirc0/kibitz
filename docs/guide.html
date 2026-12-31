@@ -32,7 +32,16 @@
 <p><kbd>Y</kbd> saves the last 30 seconds. <kbd>v</kbd> starts a selection on the timeline, and <kbd>y</kbd> saves it. <kbd>y2b</kbd> saves the last two minutes. <kbd>M</kbd> and a letter set a mark, and <kbd>y'a</kbd> saves everything since mark <kbd>a</kbd>.</p>
 
 <h2 id="latency">Low latency</h2>
-<p><kbd>D</kbd> keeps the picture 4 seconds behind the newest video. Without <b>Block ads</b>, it shows the ads. With <b>Block ads</b>, it needs the token of the website, because Twitch gives video without ads that early only to viewers who are signed in. Without the token, the picture stays 16 seconds behind.</p>
+<p><kbd>D</kbd> keeps the picture 4 seconds behind the newest video. Without <b>Block ads</b>, it shows the ads. With <b>Block ads</b>, it needs a <a href="#website-token">website token</a>. Without one, the picture stays 16 seconds behind.</p>
+<p><b>Why it needs one:</b> Kibitz opens streams signed out. Most ad breaks do not reach a stream like that. In our measurements, 151 of 180 copies came through without ads. The rest got them, and sometimes so did every new copy. A copy without ads is then only in the archive of the stream, which comes about 16 seconds late. A viewer who is signed in gets the stream itself for the first 3 to 8 seconds of each session. Kibitz opens the next session when the ads reach the one before.</p>
+<p><b>What that means for your account:</b> Such a break takes about 15 to 30 short sessions with your Twitch login. Video above 1080p comes only with the login, so there it happens in every break. We do not know whether Twitch minds. With low latency off, Kibitz does not do this.</p>
+<p><b>What it costs:</b> There are only 4 seconds in reserve. When Twitch or your connection is away for longer than about 3 seconds, the picture stops. At 16 seconds behind, it goes on.</p>
+
+<h2 id="website-token">Website token</h2>
+<p>This is optional. Watching, chat and recording work without it. It is not the account from <kbd>Space s</kbd>, because Twitch takes only logins of its own apps for video.</p>
+<p><b>What it is for:</b> Low latency without ads, and video above 1080p, which Twitch gives only to its own website. Once it is saved, Kibitz asks with it for every stream that it opens, so Twitch can see what you watch as on its website.</p>
+<p><b>What it can do:</b> It gives full access to your Twitch account, like a browser that is signed in. Never give it to anybody else. Kibitz keeps it in the keyring of your system and sends it only to Twitch. It is not in the settings and not in the log.</p>
+<p><b>How to get it:</b> Sign in on twitch.tv, open the developer tools of the browser, and copy the value of the cookie <code>auth-token</code>. Paste it in the settings under <b>Account</b>. To delete it, save an empty one there.</p>
 
 <h2 id="recording">Recording</h2>
 <p><kbd>R</kbd> starts and stops. Recordings take the best quality on offer, whatever the window shows. The files hold the video and sound of the stream unchanged, next to its chat.</p>

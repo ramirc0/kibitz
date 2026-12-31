@@ -21,7 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - The picture stays 16 seconds behind the newest video instead of 12. The small picture steps in less often during ad breaks.
-- Low latency works together with blocked ads if the token of the website is there. Without it, the picture stays 16 seconds behind, because it stopped in every ad break.
+- Low latency works together with blocked ads if a website token is there. When ads reach the stream, Kibitz opens about 15 to 30 short sessions with your Twitch login. The settings and the guide say why. Without the token, the picture stays 16 seconds behind.
 - The buffer is at least 16 seconds. With less, the picture could stop in ad breaks.
 - Streams open without the website token, unless the token gets a better picture or no ads. Most ad breaks do not reach a stream that opens like that.
 - In fullscreen, the status line shows only for a search, half a key command, a note or a problem.
