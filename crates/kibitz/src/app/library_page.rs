@@ -534,6 +534,7 @@ impl App {
 
     pub(super) fn library_page(&self, page: &LibraryPage, width: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let is_narrow = px(width) < theme.scaled(NARROW);
+        let still_width = if is_narrow { 71.0 } else { 107.0 };
         let shown = page.shown();
         let recordings = shown.iter().filter(|(saved, _)| !is_clip(saved)).count();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -578,7 +579,7 @@ impl App {
                 .border_1()
                 .rounded(theme.radius)
                 .cursor_pointer()
-                .child(self.still_of(saved, 107.0, 60.0, theme, cx))
+                .child(self.still_of(saved, still_width, still_width * 9.0 / 16.0, theme, cx))
                 .child(texts)
                 .child(div().flex_none().child(size(taken)).debug_selector(|| "size".to_owned()))
                 .on_click(cx.listener(move |app, event, window, cx| app.click_on_library(place, event, window, cx)));
@@ -658,7 +659,7 @@ impl App {
                 .into_any_element()
         });
         let keys = tips(keys, theme).px(theme.scaled(28.0));
-        let room = self.desk.room.map(|room| self.room_for_recordings(page, room, theme, cx));
+        let room = self.desk.room.map(|room| self.room_for_recordings(page, room, is_narrow, theme, cx));
         let page = div().size_full().flex().flex_col().children(room).child(list);
         page.child(keys)
     }
@@ -670,7 +671,14 @@ impl App {
     }
 
     /// How much room recordings take and have.
-    fn room_for_recordings(&self, page: &LibraryPage, room: Room, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn room_for_recordings(
+        &self,
+        page: &LibraryPage,
+        room: Room,
+        is_narrow: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let rules = rules(&self.setup.settings);
         let gigabytes = |bytes: u64| format!("{:.0} GB", bytes as f64 / 1e9);
         let booked = page.all.iter().map(|(saved, _)| saved.size.saturating_sub(self.written(saved)));
@@ -696,7 +704,7 @@ impl App {
                 .child(div().size(theme.scaled(10.0)).bg(color))
                 .child(text)
         };
-        let legend = div().flex().gap(theme.scaled(22.0)).text_color(theme.dim);
+        let legend = div().flex().flex_wrap().gap_x(theme.scaled(22.0)).text_color(theme.dim);
         let legend = legend.child(entry(theme.current, format!("Kept, {}", size(kept))));
         let legend = legend.child(entry(theme.faint, format!("Not kept, {}", size(others))));
         let legend = legend.children((deleted > 0).then(|| {
@@ -714,16 +722,17 @@ impl App {
             .on_click(cx.listener(|app, _, window, cx| app.press_on_library("/", window, cx)));
         let is_low = self.size.height < theme.scaled(LOW);
         let facts = facts.map(|fact| div().flex_none().child(fact));
-        let facts = div().flex().flex_wrap().gap_x(theme.scaled(22.0)).text_color(theme.dim).children(facts);
+        let facts = div().flex().flex_wrap().children(facts);
+        let facts = facts.gap_x(theme.scaled(22.0)).text_color(theme.dim);
         // What does not fit goes to a second line, which does not show then.
         let facts = if is_low { facts.h(theme.line_height).overflow_hidden() } else { facts };
-        let facts = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(theme.scaled(16.0))
-            .child(facts)
-            .child(search.min_w_0().debug_selector(|| "search".to_owned()));
+        let search = search.debug_selector(|| "search".to_owned());
+        let facts = if is_narrow {
+            div().flex().flex_col().gap(theme.scaled(8.0)).child(facts).child(search.w_full())
+        } else {
+            let facts = div().flex().items_center().justify_between().gap(theme.scaled(16.0)).child(facts);
+            facts.child(search.flex_none())
+        };
         // Deleted ones make room by themselves.
         let beyond = (room.used.saturating_sub(deleted) > rules.limit).then(|| {
             let count = page.beyond.len();
