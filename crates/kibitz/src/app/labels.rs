@@ -146,9 +146,12 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Render, TestAppContext};
+    use std::time::Duration;
+
+    use gpui::{Render, TestAppContext, size};
 
     use super::*;
+    use crate::app::trial::Trial;
 
     /// Two things that can be clicked, of which the second is cut off.
     struct Cut(Clickable);
@@ -161,6 +164,17 @@ mod tests {
             };
             div().flex().flex_col().h(px(40.0)).overflow_hidden().children([thing(0), thing(1)])
         }
+    }
+
+    #[gpui::test]
+    fn labels_go_away_when_the_window_changes(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.app(|app, _, cx| app.show_labels(cx));
+        trial.pass(Duration::from_millis(20));
+        assert!(trial.app(|app, _, _| app.labels.is_some()));
+        trial.cx.simulate_resize(size(px(700.0), px(600.0)));
+        trial.pass(Duration::from_millis(20));
+        assert!(trial.app(|app, _, _| app.labels.is_none()), "they would stand in the wrong places");
     }
 
     #[gpui::test]

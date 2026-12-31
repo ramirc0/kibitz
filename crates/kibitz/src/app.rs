@@ -1092,6 +1092,9 @@ impl App {
                 let shape = (window.viewport_size(), window.is_fullscreen());
                 let is_new_shape = shape != (app.size, app.is_fullscreen);
                 (app.size, app.is_fullscreen) = shape;
+                if is_new_shape {
+                    app.hide_labels(cx);
+                }
                 app.previewed = if app.mode == Mode::Picking { app.picked_channel(cx) } else { None };
                 app.open_screens(now);
                 app.log_what_shows(now);
