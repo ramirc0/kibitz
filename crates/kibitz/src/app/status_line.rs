@@ -145,7 +145,7 @@ impl App {
             _ => vec![label(self.watched())],
         };
         if let Some(notice) = &self.trouble {
-            facts.push(part(notice.text.clone()));
+            facts.push(part(notice.text()));
             return facts;
         }
         let Some(screen) = &tab.screen else { return facts };

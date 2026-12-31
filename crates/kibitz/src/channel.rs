@@ -26,6 +26,9 @@ pub const DELAY: f64 = 16.0;
 /// The same for somebody who talks with the streamer. One slow download can take 2 s.
 pub const SHORT_DELAY: f64 = 5.0;
 
+/// Seconds without a picture in an ad break that are over before a cover would help.
+const BRIEF: f64 = 1.0;
+
 /// Seconds behind the usual delay that nobody has to know about. Segments arrive a little early or late.
 const NEARLY_LIVE: f64 = 2.5;
 
@@ -136,6 +139,11 @@ pub struct Stream {
 }
 
 impl Stream {
+    /// Whether every copy has an ad at the moment.
+    pub fn has_only_ads(&self) -> bool {
+        self.warm.trouble() == Some(Trouble::NoCopy)
+    }
+
     /// The moment that is `delay` seconds behind the newest one, or the end of a recording.
     pub fn live(&self, delay: f64) -> Option<Moment> {
         self.warm.live(delay)
@@ -572,6 +580,13 @@ impl Screen {
         }
     }
 
+    /// For how many seconds there has been nothing to show because every copy has the ad.
+    pub fn without_picture_in_ad_break(&self) -> Option<f64> {
+        let (full, warm) = self.ahead();
+        let missing = -full.into_iter().chain(warm).reduce(f64::max)?;
+        (self.trouble() == Some(Trouble::NoCopy) && missing > BRIEF).then_some(missing)
+    }
+
     /// The moment that shows.
     pub fn moment(&self) -> Moment {
         self.clock.due(Instant::now())
@@ -739,6 +754,21 @@ mod tests {
         trial.watch(Duration::from_millis(100));
         assert!(trial.screen.is_sharp() && trial.screen.clock.stands_still(Instant::now()));
         assert!((trial.screen.moment() - Moment(6_000_000)).abs() < 0.01, "nothing is left out");
+    }
+
+    #[test]
+    fn an_ad_break_covers_the_picture_once_nothing_is_left_to_show() {
+        let trial = Trial::start(0..10, 0..6, 8.0);
+        assert_eq!(trial.screen.without_picture_in_ad_break(), None);
+        for shelf in [&trial.warm, &trial.full] {
+            shelf.note_trouble(Some(Trouble::NoCopy));
+        }
+        assert_eq!(trial.screen.without_picture_in_ad_break(), None, "the small stream has two seconds left");
+        trial.screen.clock.shift(12.0);
+        let missing = trial.screen.without_picture_in_ad_break().expect("nothing to show");
+        assert!((missing - 10.0).abs() < 0.1, "{missing}");
+        trial.warm.note_trouble(None);
+        assert_eq!(trial.screen.without_picture_in_ad_break(), None, "the small stream has no ad");
     }
 
     #[test]

@@ -122,11 +122,23 @@ impl Default for Floating {
 
 /// Why there is no new picture, or a worse one.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Notice {
+pub enum Notice {
+    /// It in a few words, beside the picture that still comes.
+    Note(SharedString),
+    /// Nothing can be seen before the ad break ends. It has been like this for so long, such as `0:48`.
+    AdBreak(SharedString),
+    /// Nothing more can be seen before the next stream, as these words say.
+    Ended(SharedString),
+}
+
+impl Notice {
     /// It in a few words.
-    pub text: SharedString,
-    /// Whether nothing more can be seen before the next stream.
-    pub is_over: bool,
+    pub fn text(&self) -> SharedString {
+        match self {
+            Self::Note(text) | Self::Ended(text) => text.clone(),
+            Self::AdBreak(time) => format!("Ad break, {time}").into(),
+        }
+    }
 }
 
 /// Remembers where its parent was drawn.
@@ -357,18 +369,32 @@ impl App {
     }
 
     fn trouble_note(&self, notice: &Notice, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        if !notice.is_over {
-            let note = div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .max_w_full()
-                .px(theme.scaled(16.0))
-                .py(theme.scaled(9.0))
-                .bg(theme.over);
-            let note = note.text_color(theme.over_text).text_size(theme.size).line_height(theme.line_height);
-            return note.font_weight(FontWeight::BOLD).child(notice.text.clone()).into_any_element();
+        let cover = div().absolute().inset_0().flex().items_center().justify_center();
+        match notice {
+            Notice::Note(text) => {
+                let note = div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .max_w_full()
+                    .px(theme.scaled(16.0))
+                    .py(theme.scaled(9.0))
+                    .bg(theme.over);
+                let note = note.text_color(theme.over_text).text_size(theme.size).line_height(theme.line_height);
+                note.font_weight(FontWeight::BOLD).child(text.clone()).into_any_element()
+            }
+            Notice::AdBreak(time) => {
+                let cover = cover.flex_col().gap(theme.scaled(8.0)).bg(theme.void).text_color(theme.text);
+                let cover = cover.debug_selector(|| "ad-break".to_owned());
+                let time = div().text_color(theme.dim).child(time.clone());
+                cover.child(heading("Ad break", 24.0, theme)).child(time).into_any_element()
+            }
+            Notice::Ended(text) => self.ended_cover(text, cover, theme, cx),
         }
+    }
+
+    /// Where to go from a stream that is over.
+    fn ended_cover(&self, text: &SharedString, cover: Div, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mut ways = vec![("ended-pick", Command::PickChannel)];
         if self.tabs.len() > 1 {
             ways.insert(0, ("ended-next", Command::NextChannel));
@@ -389,35 +415,43 @@ impl App {
         let ended =
             raised(theme).w(theme.scaled(400.0)).max_w(relative(0.94)).px(theme.scaled(28.0)).py(theme.scaled(24.0));
         let waits = div().mt(theme.scaled(8.0)).text_color(theme.dim).child("Waiting for the next stream");
-        let ended = ended.child(heading(notice.text.clone(), 24.0, theme)).child(waits).child(ways);
-        let shade = div().absolute().inset_0().bg(black().opacity(0.65)).flex().items_center().justify_center();
-        shade.child(ended).into_any_element()
+        let ended = ended.child(heading(text.clone(), 24.0, theme)).child(waits).child(ways);
+        cover.bg(black().opacity(0.65)).child(ended).into_any_element()
     }
 
     /// Why there is no new picture, or a worse one.
     pub(super) fn find_trouble(&self) -> Option<Notice> {
         let tab = self.tabs.get(self.watched())?;
         let is_offline = tab.info.as_ref().is_some_and(|info| info.since.is_none()) && tab.replay.is_none();
-        let notice = |text: String, is_over| Some(Notice { text: text.into(), is_over });
+        let note = |text: String| Some(Notice::Note(text.into()));
+        let ad_break = |seconds: f64| Some(Notice::AdBreak(duration(seconds)));
         let Some(screen) = &tab.screen else {
-            return match is_offline {
-                true => notice(format!("{} is offline", tab.title()), true),
-                false if self.since.elapsed() > PATIENCE => notice(format!("Waiting for {}", tab.title()), false),
-                false => None,
+            let waited = self.since.elapsed();
+            return match tab.channel.stream() {
+                _ if is_offline => Some(Notice::Ended(format!("{} is offline", tab.title()).into())),
+                Some(stream) if stream.has_only_ads() => ad_break(waited.as_secs_f64()),
+                _ if waited > PATIENCE => note(format!("Waiting for {}", tab.title())),
+                _ => None,
             };
         };
+        if let Some(missing) = screen.without_picture_in_ad_break() {
+            return ad_break(missing);
+        }
         match screen.trouble()? {
             Trouble::Lost(since) if !is_offline => {
                 let lost = since.elapsed();
                 if lost < PATIENCE {
                     return None;
                 }
-                notice(format!("No connection for {}", duration(lost.as_secs_f64())), false)
+                note(format!("No connection for {}", duration(lost.as_secs_f64())))
             }
             // What is saved still plays.
-            Trouble::Over | Trouble::Lost(_) => notice(format!("{} ended the stream", tab.title()), screen.is_at_end()),
-            Trouble::SmallCopy => notice("Ad break, lower quality".to_owned(), false),
-            Trouble::NoCopy => notice("Ad break".to_owned(), false),
+            Trouble::Over | Trouble::Lost(_) => {
+                let text = format!("{} ended the stream", tab.title()).into();
+                Some(if screen.is_at_end() { Notice::Ended(text) } else { Notice::Note(text) })
+            }
+            Trouble::SmallCopy => note("Ad break, lower quality".to_owned()),
+            Trouble::NoCopy => note("Ad break".to_owned()),
         }
     }
 
@@ -849,6 +883,22 @@ mod tests {
             let second = trial.cx.debug_bounds("second picture").expect("a second picture");
             assert_eq!(first.intersect(&second), second, "in {first:?}");
         }
+    }
+
+    #[gpui::test]
+    fn an_ad_break_without_a_picture_has_a_cover(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        let mut covered = |trouble: Option<Notice>| {
+            trial.app(|app, _, cx| {
+                app.trouble = trouble;
+                cx.notify();
+            });
+            let picture = trial.app(|app, _, _| app.areas.picture.get());
+            trial.cx.debug_bounds("ad-break").is_some_and(|cover| cover == picture)
+        };
+        assert!(!covered(Some(Notice::Note("Ad break".into()))), "the small stream still plays");
+        assert!(covered(Some(Notice::AdBreak("0:48".into()))));
+        assert!(!covered(None));
     }
 
     #[gpui::test]

@@ -10,12 +10,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- When every copy of a stream has the ad, a cover with the time replaces the picture that stood still. The stream comes back by itself.
 - Low latency and blocked ads can be on together. Most ad breaks do not reach the stream. An ad that does reach it shows, because nothing else comes in time. With a website token, Kibitz gets around those too. The guide says what it does with that login, and why only a login works.
 - Low latency stays 5 seconds behind the newest video instead of 4, so a slow download stops the picture less often.
 
 ### Fixed
 
 - A segment that stops coming goes on over another connection after 1 second. Before, everything after it waited too, and the picture once stood still for 22 seconds.
+- Ads that play stay out of the rewind buffer, so they take no space on the disk. Recordings had none before either.
 - `Enter` takes the picked emote or name while their list shows, like in Chatterino. It sent the message with `:` and the letters so far.
 
 ## [0.1.2] - 2026-12-31
