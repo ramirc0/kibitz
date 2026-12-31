@@ -113,7 +113,9 @@ impl App {
     /// What the last word of the message can become.
     pub(super) fn completions(&self, cx: &gpui::App) -> Vec<Completion> {
         let text = self.input().read(cx).value();
-        let Some(tab) = self.tabs.get(self.current).filter(|_| self.mode == Mode::Writing) else { return Vec::new() };
+        // A message that was sent before is complete, and the arrows go on through the history.
+        let is_open = self.mode == Mode::Writing && !self.history.shows_in(&text);
+        let Some(tab) = self.tabs.get(self.current).filter(|_| is_open) else { return Vec::new() };
         match asked_for(&text) {
             Some((':', wanted)) => {
                 let sources = [Some(tab.name.clone()), None];
@@ -153,10 +155,21 @@ impl App {
         true
     }
 
+    /// Takes the picked completion, or sends the message if there is nothing to complete.
+    pub(super) fn complete_or_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input().read(cx).value();
+        let is_done = |word: &str| {
+            let is_face = word.starts_with(':') && word.chars().count() == 2;
+            is_face || self.completions(cx).get(self.picked).is_some_and(|picked| picked.text == word)
+        };
+        if text.rsplit(char::is_whitespace).next().is_some_and(is_done) || !self.complete(window, cx) {
+            self.send(window, cx);
+        }
+    }
+
     /// Whether the keys for a list go through the messages that were sent.
     pub(super) fn is_recalling(&self, cx: &gpui::App) -> bool {
-        self.mode == Mode::Writing
-            && (self.history.shows_in(&self.input().read(cx).value()) || self.completions(cx).is_empty())
+        self.mode == Mode::Writing && self.completions(cx).is_empty()
     }
 
     /// Writes a message again that was sent before or after the one in the line. Like in Vim, the arrows keep to
@@ -266,6 +279,54 @@ mod tests {
         \x21\xf9\x04\0\x05\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\
         \x21\xf9\x04\0\x05\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x4c\x01\0\x3b";
 
+    fn emote(name: &str) -> Emote {
+        Emote {
+            id: "1".to_owned(),
+            name: name.to_owned(),
+            provider: Provider::Ffz,
+            scope: EmoteScope::Global,
+            url: "emote".to_owned(),
+            url_large: "emote".to_owned(),
+            url_static: "emote".to_owned(),
+            animated: false,
+            zero_width: false,
+            aspect: None,
+            owner: None,
+            unlisted: false,
+        }
+    }
+
+    #[gpui::test]
+    fn enter_takes_what_is_picked_before_it_sends(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.app(|app, window, cx| {
+            app.emotes.insert(None, vec![emote("Ferry"), emote("FerryDance")]);
+            app.history.keep("look :ferry".into());
+            let line = Line { name: "nightferry".into(), ..Line::default() };
+            app.tabs[0].room.update(cx, |room, _| room.add(line, 10));
+            app.enter(Mode::Writing, window, cx);
+        });
+        // Nobody is signed in here, so what is sent stays in the line, and the app says why.
+        let mut after = |typed: &'static str, keys: &str| {
+            trial.app(|app, window, cx| {
+                app.refusal = None;
+                app.input().clone().update(cx, |input, cx| input.set_value(typed, window, cx));
+            });
+            trial.press(keys);
+            trial.app(|app, _, cx| (app.input().read(cx).value().to_string(), app.refusal.is_some()))
+        };
+        let taken = |text: &str| (text.to_owned(), false);
+        let sent = |text: &str| (text.to_owned(), true);
+        assert_eq!(after("hey :ferry", "Enter"), taken("hey Ferry "));
+        assert_eq!(after("hey :ferry", "Down Enter"), taken("hey FerryDance "));
+        assert_eq!(after("hey :ferry", "Enter Enter"), sent("hey Ferry "));
+        assert_eq!(after("hey @night", "Enter"), taken("hey @nightferry "));
+        assert_eq!(after("hey @nightferry", "Enter"), sent("hey @nightferry"), "nothing is left to complete");
+        assert_eq!(after("hey :nothing", "Enter"), sent("hey :nothing"));
+        assert_eq!(after("ha :D", "Enter"), sent("ha :D"), "that is a face");
+        assert_eq!(after("", "Up Enter"), sent("look :ferry"), "it was sent like that before");
+    }
+
     #[gpui::test]
     fn wide_emotes_stay_beside_their_names(cx: &mut TestAppContext) {
         let wide = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="10"/>"#;
@@ -277,21 +338,7 @@ mod tests {
             (ImageFormat::Svg, &square[..], 1.0),
         ] {
             trial.app(|app, window, cx| {
-                let emote = Emote {
-                    id: "1".to_owned(),
-                    name: "Ferry".to_owned(),
-                    provider: Provider::Ffz,
-                    scope: EmoteScope::Global,
-                    url: "emote".to_owned(),
-                    url_large: "emote".to_owned(),
-                    url_static: "emote".to_owned(),
-                    animated: false,
-                    zero_width: false,
-                    aspect: None,
-                    owner: None,
-                    unlisted: false,
-                };
-                app.emotes.insert(None, vec![emote]);
+                app.emotes.insert(None, vec![emote("Ferry")]);
                 let image = Arc::new(Image::from_bytes(format, bytes.to_vec()));
                 cx.global_mut::<Images>().0.insert("emote".into(), image);
                 app.mode = Mode::Writing;

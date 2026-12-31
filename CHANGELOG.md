@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - `Up` and `Down` in the line for messages go through what you sent, like in Vim. They keep to messages that begin with what you typed. `Ctrl-p` and `Ctrl-n` go through all of them.
 
+### Fixed
+
+- `Enter` takes the picked emote or name while their list shows, like in Chatterino. It sent the message with `:` and the letters so far.
+
 ## [0.1.2] - 2026-12-31
 
 ### Added

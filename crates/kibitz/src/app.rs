@@ -1202,7 +1202,7 @@ impl App {
         match (event, self.mode) {
             // The viewer clicked on the line for messages.
             (InputEvent::Focus, Mode::Normal) => self.enter(Mode::Writing, window, cx),
-            (InputEvent::PressEnter { .. }, Mode::Writing) => self.send(window, cx),
+            (InputEvent::PressEnter { .. }, Mode::Writing) => self.complete_or_send(window, cx),
             (InputEvent::PressEnter { .. }, Mode::Commanding) => self.use_command_line(None, window, cx),
             (InputEvent::PressEnter { .. }, Mode::Asking) => self.answer(&text, window, cx),
             (InputEvent::Change, Mode::Writing | Mode::Commanding) => {
