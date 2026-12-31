@@ -467,11 +467,23 @@ impl Shelf {
 
     /// Adds the newest segment and drops those that are too old. This can take as long as the disk does.
     pub fn put(&self, segment: Segment) {
-        self.put_early(segment, 0.0);
+        let segment = self.hold(segment, 0.0);
+        if let Some((rewind, problem)) = self.rewind.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            let kept = rewind.put(segment.start, &segment.bytes, segment.duration).map_err(Into::into);
+            if let Some(problem) = problem.if_new(&kept) {
+                log::warn!("{} cannot be kept on disk: {problem}", self.name);
+            }
+            *self.on_disk() = rewind.pieces().cloned().collect();
+        }
     }
 
-    /// Adds the newest segment, which came `lead` seconds earlier than what follows it will.
-    pub fn put_early(&self, segment: Segment, lead: f64) {
+    /// Adds a part of an ad, which came `lead` seconds earlier than what follows it will. It stays out of the disk.
+    pub fn put_ad(&self, segment: Segment, lead: f64) {
+        self.hold(segment, lead);
+    }
+
+    /// Adds the newest segment to memory.
+    fn hold(&self, segment: Segment, lead: f64) -> Arc<Segment> {
         let segment = Arc::new(segment);
         let mut segments = self.segments();
         let oldest = segment.end() + -self.kept;
@@ -485,14 +497,7 @@ impl Shelf {
         drop(longest);
         drop(segments);
         self.arrival.notify_all();
-
-        if let Some((rewind, problem)) = self.rewind.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-            let kept = rewind.put(segment.start, &segment.bytes, segment.duration).map_err(Into::into);
-            if let Some(problem) = problem.if_new(&kept) {
-                log::warn!("{} cannot be kept on disk: {problem}", self.name);
-            }
-            *self.on_disk() = rewind.pieces().cloned().collect();
-        }
+        segment
     }
 
     /// A clock that stays `delay` seconds behind the stream, once the first segments are here.
@@ -633,6 +638,21 @@ mod tests {
         assert_eq!((start_at(1), start_at(7)), (Some(Moment(0)), Some(Moment(12_000_000))));
         drop(disk);
         assert_eq!(start_at(1), None, "a disk that was unplugged can come back");
+    }
+
+    #[test]
+    fn an_ad_never_gets_to_the_disk() {
+        let folder = std::env::temp_dir().join(format!("ads-{}", std::process::id()));
+        let disk = Rewind::open(&folder, Arc::new(RewindLimits::new(0, 60.0))).expect("a folder");
+        let shelf = Shelf::new(60.0, Some(disk), "test".to_owned());
+        let segment = |start: i64| Segment { bytes: vec![1; 2000], ..Segment::empty(Moment(start * 1_000_000), 2.0) };
+        shelf.put(segment(0));
+        shelf.put_ad(segment(2), 0.0);
+        shelf.put(segment(4));
+        let on_disk: Vec<i64> = shelf.on_disk().iter().map(|piece| piece.key.0 / 1_000_000).collect();
+        assert_eq!(on_disk, [0, 4]);
+        assert_eq!(shelf.newest(), Some(Moment(6_000_000)));
+        assert!(shelf.holds(Moment(3_000_000)), "the ad still plays");
     }
 
     #[test]

@@ -864,7 +864,11 @@ impl Feed<'_> {
     fn take(&mut self, placed: Segment, is_ad: bool) {
         if self.plays_ads {
             self.next = Some(placed.end());
-            self.shelf.put_early(placed, if is_ad { AD_LEAD } else { 0.0 });
+            if is_ad {
+                self.shelf.put_ad(placed, AD_LEAD)
+            } else {
+                self.shelf.put(placed)
+            }
             return;
         }
         let (origin, is_old) = (placed.origin, placed.is_old());
