@@ -30,6 +30,7 @@ mod moving;
 mod mp4;
 mod picture;
 mod playback;
+mod priority;
 mod record;
 mod recording;
 mod room;
@@ -322,6 +323,8 @@ async fn show(app: &Entity<App>, cx: &mut AsyncApp) -> Result<WindowHandle<App>>
         WindowOptions { inactive_frame_interval: None, app_id: Some("kibitz".to_owned()), ..WindowOptions::default() };
     let app = app.clone();
     let window = cx.update(|cx| {
+        // It draws.
+        priority::raise_this_thread();
         cx.open_window(options, move |window, cx| {
             app.update(cx, |app, cx| app.attach(window, cx));
             App::follow_the_display(app.clone(), window);

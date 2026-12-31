@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - A channel that you watch and record at the same time is downloaded once instead of twice.
+- Pictures and sound go before other programs, so fewer pictures come late while the computer is busy. On Linux, this needs RealtimeKit, which PipeWire uses too.
 
 ## [0.1.3] - 2026-12-31
 

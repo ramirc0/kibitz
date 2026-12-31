@@ -16,6 +16,7 @@ use ffmpeg_next::{ChannelLayout, codec, format, frame};
 use crate::decoder::have_one_format;
 use crate::log_file::Problem;
 use crate::moment::{Clock, Moment};
+use crate::priority::raise_this_thread;
 use crate::segment::{NOTICEABLE, Segment, Shelf};
 
 /// Seconds of sound that are decoded ahead.
@@ -282,6 +283,7 @@ impl Sound {
         thread::spawn({
             let shared = shared.clone();
             move || {
+                raise_this_thread();
                 let mut problem = Problem::default();
                 while !shared.ended.load(Ordering::Relaxed) {
                     if let Some(problem) = problem.if_new(&play(&shared)) {

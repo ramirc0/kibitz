@@ -14,6 +14,7 @@ use crate::decoder::Decoder;
 use crate::log_file::Problem;
 use crate::moment::{Clock, Moment};
 use crate::picture::Picture;
+use crate::priority::raise_this_thread;
 use crate::segment::{Facts, Segment, Shelf};
 
 /// Pictures decoded ahead of time.
@@ -176,7 +177,7 @@ fn needed_from(packets: &[Packet], moment: Moment) -> &[Packet] {
 fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue, stopped: Option<Moment>) {
     let mut decoding = Decoding { clock, queue, decoder: None, newest: Moment(i64::MIN) };
     let (mut next, mut has_waited) = (stopped, stopped.is_some());
-    let mut problem = Problem::default();
+    let (mut problem, mut is_raised) = (Problem::default(), false);
     while !queue.stopped() {
         let is_showing = queue.showing.load(Ordering::Relaxed);
         let Some((segment, follows)) = segment_after(next, shelf, clock, is_showing, &mut has_waited) else { continue };
@@ -184,6 +185,10 @@ fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue, stopped: Option<Moment>) 
             log::error!("{} cannot be decoded: {problem}", shelf.name);
         }
         next = Some(segment.end());
+        // A viewer who looks through the channels leaves most of them before that.
+        if follows && !std::mem::replace(&mut is_raised, true) {
+            raise_this_thread();
+        }
     }
 }
 
