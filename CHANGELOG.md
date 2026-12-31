@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-31
+
 ### Added
 
 - `Up` and `Down` in the line for messages go through what you sent, like in Vim. They keep to messages that begin with what you typed. `Ctrl-p` and `Ctrl-n` go through all of them.
@@ -86,6 +88,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The commands `record`, `recordings`, `status` and `run` for a shell.
 - Builds for Linux on x86-64 and for macOS on Apple silicon.
 
-[Unreleased]: https://github.com/ramirc0/kibitz/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/ramirc0/kibitz/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/ramirc0/kibitz/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ramirc0/kibitz/compare/v0.1.0...v0.1.2
 [0.1.0]: https://github.com/ramirc0/kibitz/releases/tag/v0.1.0
