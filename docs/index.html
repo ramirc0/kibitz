@@ -12,10 +12,22 @@
 <p class="lead">Kibitz is a Twitch client for the keyboard. Channels stay loaded, so changing between them is instant.</p>
 <p><a href="pictures/watching.webp"><img src="pictures/watching.webp" alt="A stream with its chat and four open channels"></a></p>
 
-<h2 id="build">Build and run</h2>
-<p>It needs Rust, FFmpeg 9 with its headers, libclang and pkg-config. It runs on Linux and macOS.</p>
-<pre>cargo run --release -- CHANNEL CHANNEL</pre>
-<p>Later starts open the channels of last time. A second start hands its channels to the app that runs.</p>
+<h2 id="install">Install</h2>
+<p>Download the file for your system from the <a href="https://github.com/ramirc0/kibitz/releases/latest">latest release</a>. Kibitz runs on Linux on x86-64 with Wayland, and on macOS 13 or newer on Apple silicon.</p>
+<p>On Linux, it needs glibc 2.35 or newer and libva. Unpack the file and put <code>kibitz</code> into a folder on your <code>PATH</code>:</p>
+<pre>tar -xf kibitz-*-linux.tar.zst
+install -Dm755 kibitz-*-linux/kibitz ~/.local/bin/kibitz
+install -Dm644 kibitz-*-linux/kibitz.desktop ~/.local/share/applications/kibitz.desktop</pre>
+<p>On a Mac, unpack the file and move <code>Kibitz.app</code> to the Applications folder. Apple has not checked the app, so macOS blocks it until you run this once:</p>
+<pre>xattr -dr com.apple.quarantine /Applications/Kibitz.app</pre>
+
+<h2 id="run">Run</h2>
+<pre>kibitz CHANNEL CHANNEL</pre>
+<p>Later starts open the channels of last time. A second start hands its channels to the app that runs. On a Mac, the program is <code>/Applications/Kibitz.app/Contents/MacOS/kibitz</code>.</p>
+
+<h2 id="build">Build</h2>
+<p>Building the <a href="https://github.com/ramirc0/kibitz">source</a> needs Rust, FFmpeg 9 with its headers, libclang and pkg-config.</p>
+<pre>cargo build --release</pre>
 
 <h2 id="first">First start</h2>
 <p>Pick a keybinding set. It can be changed at any time.</p>
