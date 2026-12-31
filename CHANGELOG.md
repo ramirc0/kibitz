@@ -4,11 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-### Fixed
-
-- The picture and the sound no longer skip up to a second after an ad break or a pause of the stream.
-
-## [0.1.1] - 2026-12-31
+## [0.1.2] - 2026-12-31
 
 ### Added
 
@@ -24,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- The picture and the sound no longer skip up to a second after an ad break or a pause of the stream.
 - The status line no longer covers the line for messages of a chat that was moved in fullscreen.
 - A chat that was moved in fullscreen no longer covers the controls.
 - Your own messages show in chat at once. They waited until the picture had caught up.
@@ -69,6 +66,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The commands `record`, `recordings`, `status` and `run` for a shell.
 - Builds for Linux on x86-64 and for macOS on Apple silicon.
 
-[Unreleased]: https://github.com/ramirc0/kibitz/compare/v0.1.1...HEAD
-[0.1.1]: https://github.com/ramirc0/kibitz/compare/v0.1.0...v0.1.1
+[Unreleased]: https://github.com/ramirc0/kibitz/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/ramirc0/kibitz/compare/v0.1.0...v0.1.2
 [0.1.0]: https://github.com/ramirc0/kibitz/releases/tag/v0.1.0
