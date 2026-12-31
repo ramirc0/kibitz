@@ -25,7 +25,10 @@ const PLAYLIST_INTERVAL: f64 = 1.0;
 const PATIENCE: u32 = 5;
 
 /// How long Twitch may be silent before a request starts over. The picture is further behind than that.
-const SILENCE: Duration = Duration::from_secs(6);
+const SILENCE: Duration = Duration::from_secs(3);
+
+/// How long the playlist of a stream may take before it is asked for again. Usually it takes less than 0.1 s.
+const PLAYLIST_SILENCE: Duration = Duration::from_secs(1);
 
 /// Bytes after which a download looks whether it is still wanted.
 const PIECE: u64 = 1 << 16;
@@ -419,7 +422,7 @@ impl Feed<'_> {
 
     /// The playlist as it is now, without ads.
     fn playlist(&mut self) -> Result<MediaPlaylist> {
-        let text = String::from_utf8(self.fetch(&self.variant.url)?)?;
+        let text = self.fetch_playlist(&self.variant.url)?;
         if !self.wants_best && !self.blocks_ads.load(Ordering::Relaxed) {
             if !std::mem::replace(&mut self.plays_ads, true) {
                 self.blocker = self.session.blocker(self.variant);
@@ -595,6 +598,22 @@ impl Feed<'_> {
             self.head = Some(Head { url: url.to_owned(), bytes: self.fetch(url)? });
         }
         Ok(self.head.as_ref().map(|head| head.bytes.clone()).unwrap_or_default())
+    }
+
+    /// The text of a playlist of the stream. Twitch leaves single requests for one unanswered, so another one follows
+    /// soon, over a new connection.
+    fn fetch_playlist(&mut self, url: &str) -> Result<String> {
+        let ask = |client: &Client, patience| {
+            let answer = client.get(url).timeout(patience).send().and_then(Response::error_for_status);
+            answer.and_then(Response::text).map_err(reqwest::Error::without_url)
+        };
+        match ask(&self.client, PLAYLIST_SILENCE) {
+            Err(error) if error.is_timeout() => {
+                self.client = client()?;
+                Ok(ask(&self.client, SILENCE)?)
+            }
+            text => Ok(text?),
+        }
     }
 
     /// Downloads this. It takes as long as something comes and somebody wants it.
@@ -1176,6 +1195,23 @@ mod tests {
             }
             assert!(!feed.look().expect("the archive"));
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8, 10]);
+        });
+    }
+
+    #[test]
+    fn a_playlist_that_does_not_come_is_asked_for_again_at_once() {
+        let requests = AtomicU32::new(0);
+        let address = serve(move |path, connection| match path {
+            // Twitch left one request of many unanswered and answered the next one.
+            "/playlist" if requests.fetch_add(1, Ordering::Relaxed) == 0 => {}
+            "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
+            _ => send(connection, "200 OK", &video(path), 1),
+        });
+        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+            let asked = Instant::now();
+            assert!(!feed.look().expect("the segments"));
+            assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
+            assert!(asked.elapsed() < Duration::from_secs(2));
         });
     }
 
