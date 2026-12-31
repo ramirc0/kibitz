@@ -49,7 +49,7 @@ Without a channel, it opens those of last time. On a Mac, the program is `/Appli
 
 Press `?` in the app for all keys. `kibitz --help` lists the commands for a shell.
 
-The [docs](docs/index.html) cover the settings, the files and recording.
+The [docs](https://ramirc0.github.io/kibitz/) cover the settings, the files and recording.
 
 ## Authors
 
