@@ -298,7 +298,7 @@ struct Feed<'a> {
     /// Where the next segment starts. Segments that end before it are left out.
     next: Option<Moment>,
     head: Option<Head>,
-    /// The addresses of the last segments, the newest one at the end.
+    /// The addresses of the last segments, the newest one at the end. Those of ads have the start too.
     seen: VecDeque<String>,
     archive: Archive,
     /// Whether a better copy is worth waiting for.
@@ -367,7 +367,12 @@ impl Feed<'_> {
         let from = self.next.map(|next| next + (-shift - error));
         let (mut refused, mut has_arrived) = (None, false);
         for (start, segment) in new_segments(&playlist, from) {
-            if self.seen.contains(&segment.url) {
+            // The same ad can come again in one break, from the same address.
+            let name = match self.plays_ads && !segment.is_live_content() {
+                true => format!("{} at {}", segment.url, start.0),
+                false => segment.url.clone(),
+            };
+            if self.seen.contains(&name) {
                 continue;
             }
             let asked = Instant::now();
@@ -376,7 +381,7 @@ impl Feed<'_> {
                 // What comes after it may be there.
                 Err(error) if self.refusals == PATIENCE && !is_unreachable(&error) => {
                     refused = Some(error);
-                    self.seen.push_back(segment.url.clone());
+                    self.seen.push_back(name);
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -398,7 +403,7 @@ impl Feed<'_> {
             if self.archive.is_used {
                 self.archive.taken = Some(segment.url.clone());
             }
-            self.seen.push_back(segment.url.clone());
+            self.seen.push_back(name);
             if self.seen.len() > SEEN {
                 self.seen.pop_front();
             }
@@ -875,6 +880,23 @@ mod tests {
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
             assert!(feed.ad_trouble().is_none());
             assert!(shelf.live(4.0) > Some(Moment(5_000_000)), "no long segment is to be expected");
+        });
+    }
+
+    #[test]
+    fn an_ad_that_comes_again_plays_again() {
+        static BLOCKS_THEM: AtomicBool = AtomicBool::new(false);
+        let mut playlist = PLAYLIST.replacen("EXTINF:2.000,live", "EXTINF:2.000,Amazon|1", 4);
+        playlist = playlist.replace("\n2.ts", "\n0.ts").replace("\n3.ts", "\n1.ts");
+        let address = serve(move |path, connection| match path {
+            "/playlist" => send(connection, "200 OK", playlist.as_bytes(), 1),
+            _ => send(connection, "200 OK", &video(path), 1),
+        });
+        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+            feed.blocks_ads = &BLOCKS_THEM;
+            assert!(!feed.look().expect("the segments"));
+            assert!(!feed.look().expect("nothing new"));
+            assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
         });
     }
 
