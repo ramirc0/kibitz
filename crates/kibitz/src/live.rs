@@ -24,6 +24,9 @@ const PLAYLIST_INTERVAL: f64 = 1.0;
 /// Refused requests in a row that a stream survives.
 const PATIENCE: u32 = 5;
 
+/// The same while the playlist is refused. The session is over then, and another one takes seconds to help.
+const PLAYLIST_PATIENCE: u32 = 1;
+
 /// How long Twitch may be silent before a request starts over. The picture is further behind than that.
 const SILENCE: Duration = Duration::from_secs(3);
 
@@ -270,6 +273,7 @@ impl Session {
             archive: Archive::default(),
             edge: None,
             wants_best: quality == Quality::Recorded,
+            has_playlist: false,
             refusals: 0,
             lost: None,
             looks: 0,
@@ -363,6 +367,8 @@ struct Feed<'a> {
     edge: Option<(Instant, Moment)>,
     /// Whether a better copy is worth waiting for.
     wants_best: bool,
+    /// Whether the last look got a playlist.
+    has_playlist: bool,
     /// How many requests in a row were refused.
     refusals: u32,
     /// Since when no request works.
@@ -387,13 +393,18 @@ impl Feed<'_> {
                     self.shelf.note_trouble(self.ad_trouble());
                     self.shelf.begin();
                 }
-                Err(error) if self.refusals > PATIENCE => return Err(error),
+                Err(error) if self.gives_up() => return Err(error),
                 Err(_) => self.shelf.note_trouble(self.lost.map(Trouble::Lost)),
             }
             let rest = PLAYLIST_INTERVAL - started.elapsed().as_secs_f64();
             thread::sleep(Duration::from_secs_f64(rest.max(0.0)));
         }
         Ok(())
+    }
+
+    /// Whether Twitch refused so often that the session is over.
+    fn gives_up(&self) -> bool {
+        self.refusals > if self.has_playlist { PATIENCE } else { PLAYLIST_PATIENCE }
     }
 
     /// Catches up, and notes how that went.
@@ -418,7 +429,9 @@ impl Feed<'_> {
     /// Fetches the segments that are new in the playlist. Says whether the stream is over.
     fn catch_up(&mut self) -> Result<bool> {
         let asked = Instant::now();
+        self.has_playlist = false;
         let playlist = self.playlist()?;
+        self.has_playlist = true;
         let listed = asked.elapsed().as_secs_f64();
         self.looks += 1;
         // The dates can jump back. What was here before is known by its address.
@@ -973,6 +986,7 @@ mod tests {
             archive: Archive { failed: Some(Instant::now()), ..Archive::default() },
             edge: None,
             wants_best: false,
+            has_playlist: false,
             refusals: 0,
             lost: None,
             looks: 0,
@@ -999,6 +1013,27 @@ mod tests {
             assert!(!feed.look().expect("the segments after it"));
             assert_eq!(arrived(shelf), [0, 2, 6, 8]);
         });
+    }
+
+    #[test]
+    fn a_session_without_a_playlist_is_given_up_sooner_than_a_segment() {
+        let refused = |path: &'static str| {
+            let address = serve(move |asked, connection| match asked {
+                _ if asked == path => send(connection, "500 Internal Server Error", b"", 1),
+                "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
+                _ => send(connection, "200 OK", &video(asked), 1),
+            });
+            let mut looks = 0;
+            follow(&format!("{address}/playlist"), client().expect("a client"), |_, feed| {
+                while !feed.gives_up() && looks < PATIENCE {
+                    assert!(feed.look().is_err());
+                    looks += 1;
+                }
+            });
+            looks
+        };
+        assert_eq!(refused("/playlist"), 2);
+        assert_eq!(refused("/2.ts"), PATIENCE, "it may come after all");
     }
 
     #[test]
