@@ -439,12 +439,14 @@ impl Feed<'_> {
         let mut playlist = hls::parse_media(&text, &self.variant.url);
         playlist.segments.retain(|segment| !segment.fmp4 || segment.is_live_content());
         let found_gap = std::mem::take(&mut self.archive.found_gap);
-        let gap = gap(&playlist, self.next.map(|next| next + -self.shift())).max(found_gap);
-        let newest = playlist.segments.iter().rfind(|segment| !segment.prefetch);
-        let is_quiet = match newest {
-            Some(newest) => self.seen.contains(&newest.url) && (was_used || self.looks >= QUIET_LOOKS),
-            None => was_used || before.showing_ad,
-        };
+        let next = self.next.map(|next| next + -self.shift());
+        let gap = gap(&playlist, next).max(found_gap);
+        // A session that lags or has wrong dates can list segments that are neither new nor known.
+        let has_new = new_segments(&playlist, next.map(|next| next + -DATE_ERROR))
+            .iter()
+            .any(|(_, segment)| !self.seen.contains(&segment.url));
+        let waits_in_ads = before.showing_ad && playlist.segments.iter().all(|segment| segment.prefetch);
+        let is_quiet = !has_new && (was_used || waits_in_ads || self.looks >= QUIET_LOOKS);
         let is_behind = is_quiet
             || match self.wants_best {
                 true => self.ad_trouble().is_some() || gap > GAP,
@@ -1195,6 +1197,30 @@ mod tests {
             }
             assert!(!feed.look().expect("the archive"));
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8, 10]);
+        });
+    }
+
+    #[test]
+    fn the_archive_goes_on_while_the_stream_lists_only_what_is_old() {
+        const ARCHIVE: &str = "#EXTM3U\n#ID3-EQUIV-TDTG:1970-01-01T00:00:12\n#EXTINF:2.000,\n5.ts\n";
+        const OLD: &str = "#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:00:01.000Z\n#EXTINF:2.000,live\nold.ts\n";
+        let playlists = AtomicU32::new(0);
+        let address = serve(move |path, connection| match path {
+            "/playlist" => {
+                let old = if playlists.fetch_add(1, Ordering::Relaxed) == 0 { "" } else { OLD };
+                send(connection, "200 OK", (PLAYLIST.to_owned() + old).as_bytes(), 1);
+            }
+            "/archive" => send(connection, "200 OK", ARCHIVE.as_bytes(), 1),
+            path => send(connection, "200 OK", &video(path), 1),
+        });
+        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+            feed.archive = Archive { url: Some(format!("{address}/archive")), ..Archive::default() };
+            for _ in 0..=QUIET_LOOKS + 1 {
+                assert!(!feed.look().expect("a playlist"));
+            }
+            assert_eq!(arrived(shelf), [0, 2, 4, 6, 8, 10]);
+            assert!(!feed.look().expect("nothing new"));
+            assert!(feed.archive.is_used, "what is old is no reason to leave the archive");
         });
     }
 
