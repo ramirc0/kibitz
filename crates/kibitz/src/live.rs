@@ -283,6 +283,9 @@ impl Session {
     ///
     /// This takes the login only for a quality that needs it.
     fn replacement(&self, client: &Client, variant: &Variant) -> Result<String> {
+        if cfg!(test) {
+            bail!("a test opens no session");
+        }
         let token = access::live_embed_access_token(client, &self.channel, &[])?;
         let offer = Offer::from(client, &self.channel, &self.parameters, &token, false)?;
         let mut variants = offer.variants.into_iter();
@@ -621,7 +624,9 @@ impl Feed<'_> {
                 self.shelf.forget_long_segments();
             }
             self.archive.is_used = false;
-            return Ok(hls::parse_media(&text, &self.address));
+            let playlist = hls::parse_media(&text, &self.address);
+            let replacement = if self.has_new(&playlist) { None } else { self.elsewhere() };
+            return Ok(replacement.unwrap_or(playlist));
         }
         self.plays_ads = false;
         // In an ad break, the text after this is that of a copy, which goes on without an end.
@@ -1866,6 +1871,28 @@ mod tests {
             assert!(!feed.look().expect("the next segment"));
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8, 10]);
         });
+    }
+
+    #[test]
+    fn a_quiet_stream_that_may_have_ads_looks_for_a_new_session() {
+        let address = serve(|path, connection| match path {
+            "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
+            path => send(connection, "200 OK", &video(path), 1),
+        });
+        static YES: AtomicBool = AtomicBool::new(true);
+        static NO: AtomicBool = AtomicBool::new(false);
+        for blocks_ads in [&YES, &NO] {
+            follow(&format!("{address}/playlist"), client(SILENCE).expect("a client"), |_, feed| {
+                (feed.is_close, feed.blocks_ads) = (&YES, blocks_ads);
+                assert!(feed.lets_ads_through());
+                assert!(!feed.look().expect("the segments"));
+                assert!(feed.moved.is_none());
+                for _ in 0..=QUIET_LOOKS_CLOSE {
+                    assert!(!feed.look().expect("nothing new"));
+                }
+                assert!(feed.moved.is_some(), "it waits in the quiet session");
+            });
+        }
     }
 
     #[test]
