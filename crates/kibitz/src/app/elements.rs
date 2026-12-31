@@ -248,8 +248,15 @@ pub fn switch(is_on: bool, theme: &Theme) -> Div {
 
 /// One of several things to choose from.
 pub fn choice(text: impl Into<SharedString>, is_chosen: bool, theme: &Theme) -> Div {
-    let choice =
-        div().flex_none().px(theme.scaled(10.0)).py(px(2.0)).rounded(theme.radius).cursor_pointer().child(text.into());
+    let choice = div()
+        .flex_none()
+        .max_w_full()
+        .truncate()
+        .px(theme.scaled(10.0))
+        .py(px(2.0))
+        .rounded(theme.radius)
+        .cursor_pointer()
+        .child(text.into());
     if is_chosen {
         choice.bg(theme.current).text_color(theme.on_current)
     } else {

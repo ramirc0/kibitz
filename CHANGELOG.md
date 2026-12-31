@@ -20,7 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Without a website token, low latency goes on in another session after 2 seconds without anything new. It waited for 12, and the picture stood still.
 - Ads that play stay out of the rewind buffer, so they take no space on the disk. Recordings had none before either.
 - Long names, titles and categories end with dots and leave room for what stands next to them. They ran over the edge in the list of emotes, the status line, the channel list and the list of recordings.
-- The help, the search for channels, the card of a viewer and the list of recordings fit into narrow windows. Parts of them were cut off.
+- The help, the settings, the search for channels, the card of a viewer and the list of recordings fit into narrow windows. Parts of them were cut off.
 - The labels of `F` go away when the window changes its size. They stayed in the old places.
 - `Enter` takes the picked emote or name while their list shows, like in Chatterino. It sent the message with `:` and the letters so far.
 

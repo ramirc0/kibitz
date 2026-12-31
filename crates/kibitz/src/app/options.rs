@@ -801,18 +801,14 @@ impl App {
                     let info = self.info_of(&account.login);
                     let title = div().flex().items_center().gap(theme.scaled(12.0));
                     let title = title.child(face(info, &account.login, theme.scaled(32.0), theme, cx));
-                    (title.child(name(account.login.clone(), theme)), push("Sign out", false))
+                    (title.child(name(account.login.clone(), theme).min_w_0().truncate()), push("Sign out", false))
                 }
                 None => (text("Twitch"), push("Sign in", true)),
             },
             Row::WebsiteToken => {
                 let is_asked = matches!(self.ask, Some(Ask::WebsiteToken));
                 let state = if self.memory.now.has_website_token { "Saved" } else { "None" };
-                let line = field(theme).child(if is_asked {
-                    self.text(theme, cx).w(theme.scaled(220.0))
-                } else {
-                    text(state)
-                });
+                let line = if is_asked { self.typed_value(theme, cx) } else { field(theme).child(text(state)) };
                 (text("Website token").child(note(WEBSITE_TOKEN_NOTE)), line)
             }
             Row::File(title, file) => (text(title), path(self.setup.folder.join(file).display().to_string())),
@@ -822,6 +818,7 @@ impl App {
         };
         let mut frame = div()
             .id(("row", place))
+            .debug_selector(move || format!("row {place}"))
             .w_full()
             .min_h(theme.scaled(38.0))
             .px(theme.scaled(12.0))
@@ -842,8 +839,11 @@ impl App {
                 }
                 cx.notify();
             }));
-        let title = title.flex_1().min_w(theme.scaled(120.0));
-        frame = frame.items_center().child(title).child(control.max_w(relative(0.66)));
+        let least = theme.scaled(92.0);
+        let title = title.flex_1().flex_basis(least).min_w(least).debug_selector(move || format!("title {place}"));
+        let control =
+            control.flex_shrink_1().min_w_0().max_w(relative(0.66)).debug_selector(move || format!("control {place}"));
+        frame = frame.items_center().child(title).child(control);
         if is_picked {
             frame = frame.bg(theme.picked);
         }
@@ -851,6 +851,11 @@ impl App {
             frame = frame.cursor_pointer();
         }
         frame.into_any_element()
+    }
+
+    /// The field in which the viewer types a value.
+    fn typed_value(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        field(theme).w(theme.scaled(242.0)).max_w_full().child(self.text(theme, cx))
     }
 
     /// What shows and changes the value of an option.
@@ -886,11 +891,7 @@ impl App {
                     button(shown, is_chosen, Value::Words(words))
                 });
                 let row = row.children(choices.collect::<Vec<_>>());
-                if self.asks_for(setting) {
-                    row.child(field(theme).child(self.text(theme, cx).w(theme.scaled(220.0))))
-                } else {
-                    row
-                }
+                if self.asks_for(setting) { row.child(self.typed_value(theme, cx)) } else { row }
             }
             Kind::Amount(_, unit, range) => {
                 let amount = self.shown_amount(setting, cx);
@@ -907,23 +908,24 @@ impl App {
                         }),
                     );
                 // Along a longer range, a pixel would be too much.
-                let line = (range[1] <= MOST_ON_A_LINE).then_some(line);
-                let number = field(theme).w(theme.scaled(76.0)).flex().justify_end().cursor_text();
+                let has_line = range[1] <= MOST_ON_A_LINE && self.size.width >= theme.scaled(NARROW);
+                let line = has_line.then_some(line);
+                let number = field(theme).flex_none().w(theme.scaled(76.0)).flex().justify_end().cursor_text();
                 let number = match self.asks_for(setting) {
                     true => number.border_color(theme.current).child(self.text(theme, cx)),
                     false => number.child(self.shown_number(setting, cx)),
                 };
                 let number = number.id(SharedString::from(format!("{} number", setting.path)));
+                let number = number.debug_selector(|| "number".to_owned());
                 let number = number.on_click(cx.listener(move |app, _, window, cx| {
                     cx.stop_propagation();
                     app.use_row(Some(Row::Setting(setting)), window, cx);
                 }));
-                let unit = div().w(theme.scaled(26.0)).whitespace_nowrap().text_color(theme.dim).child(unit);
-                row.flex_none().flex_nowrap().gap(theme.scaled(12.0)).children(line).child(number).child(unit)
+                let unit =
+                    div().flex_none().w(theme.scaled(26.0)).whitespace_nowrap().text_color(theme.dim).child(unit);
+                row.flex_nowrap().gap(theme.scaled(12.0)).children(line).child(number).child(unit)
             }
-            Kind::Text(_) if self.asks_for(setting) => {
-                row.child(field(theme).child(self.text(theme, cx).w(theme.scaled(220.0))))
-            }
+            Kind::Text(_) if self.asks_for(setting) => row.child(self.typed_value(theme, cx)),
             Kind::Text(_) => {
                 let text = Some(settings.text(setting)).filter(|text| !text.is_empty());
                 let is_word =
@@ -1026,6 +1028,32 @@ mod tests {
         assert_eq!(trial.app(|app, _, _| app.setup.settings.amount(&crate::settings::VOLUME)), 100.0);
         let written = std::fs::read_to_string(trial.folder.join("settings.kdl")).expect("a file");
         assert!(written.contains("video.volume 100"), "{written}");
+    }
+
+    #[gpui::test]
+    fn every_option_fits_into_a_narrow_window(cx: &mut gpui::TestAppContext) {
+        const LONG: &str = "wwwwwwwwwwwwwwwwwwwwwwwww";
+        let mut trial = crate::app::trial::Trial::start("", &[LONG, "averyveryverylongloginxyz"], cx);
+        trial.app(|app, _, cx| app.add_filter(&format!("hide word {LONG}{LONG}{LONG} in={LONG}"), cx));
+        trial.app(|app, _, _| app.show_options());
+        for (page, _) in PAGES {
+            for width in [700.0, 400.0] {
+                trial.cx.simulate_resize(gpui::size(px(width), px(4000.0)));
+                trial.pass(std::time::Duration::from_millis(20));
+                for place in 0.. {
+                    let mut bounds = |part: &str| trial.cx.debug_bounds(format!("{part} {place}").leak());
+                    let Some(row) = bounds("row") else { break };
+                    let (title, control) = (bounds("title").expect("a title"), bounds("control").expect("a control"));
+                    let seen = format!("{page}, {width}: {title:?}, {control:?} in {row:?}");
+                    assert!(title.left() >= row.left() && title.size.width > px(90.0), "{seen}");
+                    assert!(title.right() <= control.left() && control.right() <= row.right(), "{seen}");
+                }
+                if let Some(number) = trial.cx.debug_bounds("number") {
+                    assert!(number.right() < px(width - 32.0), "{page}, {width}: {number:?}");
+                }
+            }
+            trial.press("J");
+        }
     }
 
     #[test]
