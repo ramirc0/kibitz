@@ -1,6 +1,7 @@
 //! Live channels on Twitch: which qualities they offer, and following one of them.
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -47,6 +48,12 @@ const ARCHIVE_REACH: f64 = HEAD_START + 2.0;
 
 /// How many playlists without anything new are too many. One comes each second, and most segments have two seconds.
 const QUIET_LOOKS: u32 = 5;
+
+/// Looks without anything new after which another session has to help. The archive has not helped by then.
+const SILENT_LOOKS: u32 = 12;
+
+/// The same in an ad break and for a recording. A copy can take that long, and a recording can wait.
+const SILENT_LOOKS_IN_ADS: u32 = 30;
 
 /// Seconds by which the dates of an archive can be wrong.
 const DATE_ERROR: f64 = 5.0;
@@ -303,6 +310,18 @@ fn chosen<T>(variants: &[T], quality: Quality, lines: impl Fn(&T) -> u32) -> &T 
     }
 }
 
+/// A session that answers, but brings nothing new. The streamer may be away for a moment.
+#[derive(Debug)]
+pub struct Silence;
+
+impl fmt::Display for Silence {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("nothing new came")
+    }
+}
+
+impl std::error::Error for Silence {}
+
 /// The start that every segment of an fMP4 stream needs, and where it came from.
 struct Head {
     url: String,
@@ -389,6 +408,7 @@ impl Feed<'_> {
             }
             match result {
                 Ok(true) => return Ok(()),
+                Ok(false) if self.is_silent() => return Err(Silence.into()),
                 Ok(false) => {
                     self.shelf.note_trouble(self.ad_trouble());
                     self.shelf.begin();
@@ -400,6 +420,12 @@ impl Feed<'_> {
             thread::sleep(Duration::from_secs_f64(rest.max(0.0)));
         }
         Ok(())
+    }
+
+    /// Whether the session answers, but has brought nothing for too long.
+    fn is_silent(&self) -> bool {
+        let can_wait = self.blocker.status.showing_ad || self.wants_best;
+        !self.archive.is_used && self.looks >= if can_wait { SILENT_LOOKS_IN_ADS } else { SILENT_LOOKS }
     }
 
     /// Whether Twitch refused so often that the session is over.
@@ -517,6 +543,8 @@ impl Feed<'_> {
             return Ok(hls::parse_media(&text, &self.variant.url));
         }
         self.plays_ads = false;
+        // In an ad break, the text after this is that of a copy, which goes on without an end.
+        let has_ended = text.contains("#EXT-X-ENDLIST");
         let before = self.blocker.status.clone();
         let text = self.blocker.process(&self.client, text);
         self.note_ads(&before);
@@ -539,8 +567,9 @@ impl Feed<'_> {
         let is_wanted = self.blocker.status.using_archive || is_behind;
         if is_wanted && self.archive.is_worth_asking() {
             match self.archived() {
-                Ok(playlist) => {
+                Ok(mut playlist) => {
                     (self.archive.is_used, self.archive.failed) = (true, None);
+                    playlist.end_list &= has_ended;
                     return Ok(playlist);
                 }
                 Err(error) if is_unreachable(&error) => return Err(error),
@@ -555,6 +584,7 @@ impl Feed<'_> {
             let archive = self.fetch(&format!("{folder}/index-dvr.m3u8"))?;
             date_archive(&mut playlist, &String::from_utf8(archive)?);
         }
+        playlist.end_list |= has_ended;
         Ok(playlist)
     }
 
@@ -677,8 +707,6 @@ impl Feed<'_> {
         let text = String::from_utf8(self.fetch(&url)?)?;
         let mut playlist = hls::parse_media(&text, &url);
         date_archive(&mut playlist, &text);
-        // The stream goes on, and what follows comes from there.
-        playlist.end_list = false;
         self.archive.url = Some(url);
         self.archive.leave_new(&mut playlist, self.next.map(|next| next + -DATE_ERROR))?;
         Ok(playlist)
@@ -1403,6 +1431,47 @@ mod tests {
             }
             assert!(!feed.look().expect("the archive"));
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8, 10]);
+        });
+    }
+
+    #[test]
+    fn a_stream_that_ends_while_the_archive_helps_is_over() {
+        const ARCHIVE: &str = "#EXTM3U\n#ID3-EQUIV-TDTG:1970-01-01T00:00:12\n#EXTINF:2.000,\n5.ts\n#EXT-X-ENDLIST\n";
+        let looks = AtomicU32::new(0);
+        let address = serve(move |path, connection| match path {
+            "/playlist" => {
+                let end = if looks.fetch_add(1, Ordering::Relaxed) > 0 { "#EXT-X-ENDLIST\n" } else { "" };
+                send(connection, "200 OK", (PLAYLIST.to_owned() + end).as_bytes(), 1);
+            }
+            "/archive" => send(connection, "200 OK", ARCHIVE.as_bytes(), 1),
+            path => send(connection, "200 OK", &video(path), 1),
+        });
+        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+            feed.archive = Archive { url: Some(format!("{address}/archive")), ..Archive::default() };
+            assert!(!feed.look().expect("the segments"));
+            feed.archive.is_used = true;
+            assert!(feed.look().expect("the rest from the archive"));
+            assert_eq!(arrived(shelf), [0, 2, 4, 6, 8, 10]);
+        });
+    }
+
+    #[test]
+    fn a_silent_session_is_given_up() {
+        let address = serve(|path, connection| match path {
+            "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
+            path => send(connection, "200 OK", &video(path), 1),
+        });
+        follow(&format!("{address}/playlist"), client().expect("a client"), |_, feed| {
+            let looks_until_silent = |feed: &mut Feed| {
+                feed.looks = 0;
+                (0..SILENT_LOOKS_IN_ADS * 2)
+                    .take_while(|_| !feed.look().expect("a playlist") && !feed.is_silent())
+                    .count()
+            };
+            assert!(!feed.look().expect("the segments"));
+            assert_eq!(looks_until_silent(feed), SILENT_LOOKS as usize - 1);
+            feed.wants_best = true;
+            assert_eq!(looks_until_silent(feed), SILENT_LOOKS_IN_ADS as usize - 1, "a recording can wait");
         });
     }
 

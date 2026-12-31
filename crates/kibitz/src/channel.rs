@@ -10,6 +10,7 @@ use anyhow::Result;
 use recorder::{Piece, Rewind, RewindLimits};
 
 use crate::info::duration;
+use crate::live::Silence;
 use crate::log_file::Problem;
 use crate::moment::{Clock, Moment};
 use crate::picture::Picture;
@@ -173,7 +174,12 @@ impl Stream {
                 return followed;
             }
             match self.reopen(&source) {
-                Ok(()) => log::info!("{} goes on in a new session: {error:#}", self.name),
+                Ok(()) => {
+                    log::info!("{} goes on in a new session: {error:#}", self.name);
+                    if error.is::<Silence>() {
+                        alive = Instant::now();
+                    }
+                }
                 Err(_) => thread::sleep(GONE_AFTER / 30),
             }
         }
@@ -666,6 +672,19 @@ mod tests {
         let stream = Stream { name: "test".to_owned(), source, warm, past };
         assert!(stream.stay_warm(&AtomicBool::new(false)).is_err());
         assert_eq!(stream.warm.newest(), Some(Moment(8_000_000)), "every session goes on where the last one broke");
+        assert_eq!(stream.warm.trouble(), Some(Trouble::Over), "now the channel is offline");
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn a_streamer_who_is_away_does_not_end_the_stream() {
+        let cache = std::env::temp_dir().join(format!("silent-session-{}", process::id()));
+        let past = Arc::new(PastFolder::open(&cache, RewindLimits::new(0, 60.0)));
+        let warm = Arc::new(Shelf::new(KEPT, None, "test".to_owned()));
+        let source = Mutex::new(Arc::new(Source::Silent(6)));
+        let stream = Stream { name: "test".to_owned(), source, warm, past };
+        assert!(stream.stay_warm(&AtomicBool::new(false)).is_err());
+        assert!(matches!(*stream.source(), Source::Silent(0)), "it stays as long as the channel is online");
         assert_eq!(stream.warm.trouble(), Some(Trouble::Over), "now the channel is offline");
         let _ = fs::remove_dir_all(&cache);
     }

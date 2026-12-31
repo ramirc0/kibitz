@@ -40,6 +40,9 @@ pub enum Source {
     /// A live channel whose sessions break after one segment of two seconds. This many are left.
     #[cfg(test)]
     Fragile(u32),
+    /// A live channel whose sessions bring nothing. Its streamer is away. This many are left.
+    #[cfg(test)]
+    Silent(u32),
 }
 
 impl Source {
@@ -60,6 +63,8 @@ impl Source {
             Self::Twitch(session) => session.again().map(Self::Twitch),
             #[cfg(test)]
             Self::Fragile(left) => Ok(Self::Fragile(left.checked_sub(1).context("offline")?)),
+            #[cfg(test)]
+            Self::Silent(left) => Ok(Self::Silent(left.checked_sub(1).context("offline")?)),
             _ => Self::open(name),
         }
     }
@@ -81,6 +86,11 @@ impl Source {
                     shelf.put(crate::segment::Segment::empty(from.unwrap_or(Moment(0)), 2.0));
                 }
                 anyhow::bail!("broken")
+            }
+            #[cfg(test)]
+            Self::Silent(_) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                Err(crate::live::Silence.into())
             }
         }
     }
