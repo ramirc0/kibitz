@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - A segment that stops coming goes on over another connection after 1 second. Before, everything after it waited too, and the picture once stood still for 22 seconds.
 - Ads that play stay out of the rewind buffer, so they take no space on the disk. Recordings had none before either.
+- Long names in the list of emotes end with dots. They ran over the edge of the list.
 - `Enter` takes the picked emote or name while their list shows, like in Chatterino. It sent the message with `:` and the letters so far.
 
 ## [0.1.2] - 2026-12-31

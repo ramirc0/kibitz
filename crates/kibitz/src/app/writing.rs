@@ -240,6 +240,7 @@ impl App {
                 });
                 div().flex_none().w(width).h(theme.emote).flex().items_center().justify_center().children(image)
             });
+            let name = div().debug_selector(|| "name of an emote".to_owned()).flex_1().min_w_0().truncate();
             let row = div()
                 .flex()
                 .items_center()
@@ -248,9 +249,14 @@ impl App {
                 .px(theme.scaled(9.0))
                 .rounded(theme.radius)
                 .children(image)
-                .child(div().debug_selector(|| "name of an emote".to_owned()).child(completion.text))
-                .child(div().flex_1())
-                .child(div().text_color(theme.dim).child(completion.from));
+                .child(name.child(completion.text))
+                .child(
+                    div()
+                        .debug_selector(|| "source of an emote".to_owned())
+                        .flex_none()
+                        .text_color(theme.dim)
+                        .child(completion.from),
+                );
             let row = if place == picked { row.bg(theme.picked) } else { row.hover(|row| row.bg(theme.key)) };
             keeping_focus(row.id(("completion", place))).on_click(cx.listener(move |app, _, window, cx| {
                 app.picked = place;
@@ -294,6 +300,20 @@ mod tests {
             owner: None,
             unlisted: false,
         }
+    }
+
+    #[gpui::test]
+    fn a_long_name_leaves_room_for_where_an_emote_is_from(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.app(|app, window, cx| {
+            app.emotes.insert(None, vec![emote("ReadingButShakingMyHeadDisapprovinglyWhileNobodyLooks")]);
+            app.enter(Mode::Writing, window, cx);
+            app.input().clone().update(cx, |input, cx| input.set_value(":reading", window, cx));
+        });
+        trial.pass(Duration::from_millis(20));
+        let list = trial.app(|app, _, _| app.areas.completions.get());
+        let from = trial.cx.debug_bounds("source of an emote").expect("where it is from");
+        assert!(from.right() < list.right(), "{from:?} in {list:?}");
     }
 
     #[gpui::test]
