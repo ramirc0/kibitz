@@ -65,6 +65,10 @@ impl Waiting {
         }
         let missing = self.end(rate).map_or(0.0, |end| moment - end);
         let count = if missing.abs() > TOLERANCE { (missing.abs() * rate).round() as usize } else { 0 };
+        if count == 0 {
+            // The new sound knows best when it is due. What the speakers took is not a whole number of microseconds.
+            self.start = self.start.map(|start| start + missing);
+        }
         let (silent, known) = if missing > 0.0 { (count, 0) } else { (0, count) };
         self.missing += silent;
         self.pairs.extend(iter::repeat_n([0.0; 2], silent).chain(pairs.skip(known)));
@@ -583,6 +587,25 @@ mod tests {
                 assert!(out.iter().all(|pair| *pair == [1.0; 2]), "a hole in piece {piece} at {speed}");
             }
             assert_eq!(waiting.missing, 0, "{speed}");
+        }
+    }
+
+    #[test]
+    fn sound_stays_whole_for_hours() {
+        // What the speakers ask for is a little more or less than a whole number of microseconds.
+        let rate = 7_000.0;
+        for count in [100, 102] {
+            let mut waiting = Waiting::default();
+            let moment = |piece: usize| Moment(0) + (piece * count) as f64 / rate;
+            waiting.add(moment(0), iter::repeat_n([1.0; 2], count), rate);
+            for piece in 0..250_000 {
+                waiting.add(moment(piece + 1), iter::repeat_n([1.0; 2], count), rate);
+                let mut out = vec![[0.0; 2]; count];
+                waiting.fill(&mut out, moment(piece), rate);
+                let error = waiting.end(rate).expect("sound") - moment(piece + 2);
+                assert!(error.abs() < SLACK, "{error:.3} s off after {:.0} s", moment(piece) - Moment(0));
+            }
+            assert_eq!(waiting.missing, 0);
         }
     }
 
