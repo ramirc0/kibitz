@@ -632,6 +632,8 @@ impl Feed<'_> {
     }
 
     /// The segment where it belongs by the clock of the stream. Notes how wrong its date was.
+    ///
+    /// It may be left out after this, so only [`Self::take`] lets it bring another clock.
     fn placed(&self, arrived: Segment) -> Segment {
         // Every ad has a clock of its own.
         if self.plays_ads {
@@ -652,8 +654,19 @@ impl Feed<'_> {
             let age = Moment::now() - placed.start;
             log::info!("{channel} in {quality}: the dates are wrong by {shift:.1} s, and the video is {age:.1} s old");
         }
-        *self.timeline() = Some(Timeline { origin: placed.origin, shift, is_old: placed.is_old() });
+        let clock = before.unwrap_or(Timeline { origin: placed.origin, shift, is_old: placed.is_old() });
+        *self.timeline() = Some(Timeline { shift, ..clock });
         placed
+    }
+
+    /// Places what comes from now on by the clock that had its zero at `origin`.
+    fn go_by_the_clock_from(&self, origin: Moment, is_old: bool) {
+        let mut timeline = self.timeline();
+        if timeline.is_some_and(|before| (origin - before.origin).abs() > OVERLAP) {
+            log::info!("{} in {}: the stream has another clock", self.session.channel, self.variant.name);
+        }
+        let shift = timeline.map_or(0.0, |before| before.shift);
+        *timeline = Some(Timeline { origin, shift, is_old });
     }
 
     /// What the stream has come to by now.
@@ -684,6 +697,7 @@ impl Feed<'_> {
             self.shelf.put_early(placed, if is_ad { AD_LEAD } else { 0.0 });
             return;
         }
+        let (origin, is_old) = (placed.origin, placed.is_old());
         // After an interruption, Twitch sends segments again that came before it.
         let new = match self.next {
             Some(next) => (placed.end() - next > OVERLAP).then(|| placed.starting_at(next)),
@@ -693,6 +707,7 @@ impl Feed<'_> {
             if self.next.is_some_and(|next| new.start - next > GAP) {
                 log::info!("{} in {} has a gap", self.session.channel, self.variant.name);
             }
+            self.go_by_the_clock_from(origin, is_old);
             self.next = Some(new.end());
             self.edge = Some((Instant::now(), self.edge_now().map_or(new.end(), |edge| edge.max(new.end()))));
             self.shelf.put(new);
@@ -1465,6 +1480,38 @@ mod tests {
         assert_eq!(starts_after(60, 0.0, Archive::default()), [4, 6, 8], "the picture waits already");
         let failed = Archive { failed: Some(Instant::now()), ..Archive::default() };
         assert_eq!(starts_after(10, 0.0, failed), [4, 6, 8]);
+    }
+
+    #[test]
+    fn a_segment_that_is_left_out_does_not_change_the_clock() {
+        // The archive has the piece after 4 s, but its date is wrong by a second.
+        const ARCHIVE: &str = "#EXTM3U\n#ID3-EQUIV-TDTG:1970-01-01T00:00:07\n#EXTINF:2.000,\n2.ts\n";
+        const NO_ARCHIVE: &str = "#EXTM3U\n#ID3-EQUIV-TDTG:1970-01-01T00:00:04\n#EXTINF:2.000,\n1.ts\n";
+        const LATER: &str = "#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:00:08.000Z\n#EXTINF:2.000,live\n4.ts\n";
+        let looks = AtomicU32::new(0);
+        let address = serve(move |path, connection| match path {
+            "/playlist" => send(connection, "200 OK", LATER.as_bytes(), 1),
+            "/archive" => {
+                let archive = if looks.fetch_add(1, Ordering::Relaxed) == 0 { NO_ARCHIVE } else { ARCHIVE };
+                send(connection, "200 OK", archive.as_bytes(), 1);
+            }
+            // Ads have a clock of their own.
+            "/4.ts" => send(connection, "200 OK", &video("/1000.ts"), 1),
+            path => send(connection, "200 OK", &video(path), 1),
+        });
+        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+            feed.next = Some(Moment(4_000_000));
+            let origin = Segment::read(video("/0.ts"), Moment(0), 2.0).expect("a segment").origin;
+            // The dates hide the gap, so the segment is fetched before it is left out.
+            *feed.timeline() = Some(Timeline { origin, shift: -4.0, is_old: false });
+            let taken = Some(format!("{address}/1.ts"));
+            feed.archive = Archive { url: Some(format!("{address}/archive")), taken, ..Archive::default() };
+            feed.edge = Some((Instant::now(), Moment(10_000_000)));
+            assert!(!feed.look().expect("nothing yet"));
+            assert!(arrived(shelf).is_empty());
+            assert!(!feed.look().expect("the archive"));
+            assert_eq!(shelf.stretch(Moment(0), Moment(i64::MAX))[0].start(), Moment(4_000_000));
+        });
     }
 
     #[test]

@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- The picture and the sound no longer skip up to a second after an ad break or a pause of the stream.
+
 ## [0.1.1] - 2026-12-31
 
 ### Added
