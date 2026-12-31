@@ -547,6 +547,11 @@ impl Feed<'_> {
             None => arrived,
         };
         let shift = before.filter(|_| self.archive.is_used).map_or(placed.origin - dated, |before| before.shift);
+        if (shift - before.map_or(0.0, |before| before.shift)).abs() > DATE_ERROR {
+            let (channel, quality) = (&self.session.channel, &self.variant.name);
+            let age = Moment::now() - placed.start;
+            log::info!("{channel} in {quality}: the dates are wrong by {shift:.1} s, and the video is {age:.1} s old");
+        }
         *self.timeline() = Some(Timeline { origin: placed.origin, shift, is_old: placed.is_old() });
         placed
     }
