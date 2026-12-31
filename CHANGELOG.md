@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - `Up` and `Down` in the line for messages go through what you sent, like in Vim. They keep to messages that begin with what you typed. `Ctrl-p` and `Ctrl-n` go through all of them.
 
+### Changed
+
+- Low latency works with blocked ads for viewers with a website token. The guide says what Kibitz does with that login, and why it needs one.
+- Low latency stays 5 seconds behind the newest video instead of 4, so a slow download stops the picture less often.
+
 ### Fixed
 
 - `Enter` takes the picked emote or name while their list shows, like in Chatterino. It sent the message with `:` and the letters so far.

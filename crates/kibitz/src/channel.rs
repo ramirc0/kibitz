@@ -23,8 +23,8 @@ use crate::source::{Quality, Source};
 /// their end.
 pub const DELAY: f64 = 16.0;
 
-/// The same for somebody who talks with the streamer. Most ad breaks stop the picture then.
-pub const SHORT_DELAY: f64 = 4.0;
+/// The same for somebody who talks with the streamer. One slow download can take 2 s.
+pub const SHORT_DELAY: f64 = 5.0;
 
 /// Seconds behind the usual delay that nobody has to know about. Segments arrive a little early or late.
 const NEARLY_LIVE: f64 = 2.5;
@@ -772,7 +772,7 @@ mod tests {
         // The pictures after the hole are here already.
         let mut trial = Trial::start(0..20, 0..20, 19.6);
         for shelf in [&trial.warm, &trial.full] {
-            video(22..26).for_each(|segment| shelf.put(segment));
+            video(21..27).for_each(|segment| shelf.put(segment));
         }
         assert!(trial.screen.is_live());
         let longest = trial.watch(Duration::from_millis(1_500));

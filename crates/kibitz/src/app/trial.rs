@@ -153,11 +153,11 @@ mod tests {
             assert_eq!(app.delay(), 16.0);
             assert!(app.low_latency_note().contains("until there is a website token"));
             app.memory.now.has_website_token = true;
-            assert_eq!(app.delay(), 4.0);
+            assert_eq!(app.delay(), 5.0);
             assert!(app.low_latency_note().contains("with your Twitch login"));
         });
         let mut trial = Trial::start("video.low-latency #true\nvideo.block-ads #false", &["ferry"], cx);
-        trial.app(|app, _, _| assert_eq!(app.delay(), 4.0));
+        trial.app(|app, _, _| assert_eq!(app.delay(), 5.0));
     }
 
     #[gpui::test]

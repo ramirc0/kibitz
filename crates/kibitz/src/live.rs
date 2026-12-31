@@ -59,7 +59,7 @@ const SILENT_LOOKS: u32 = 12;
 /// The same in an ad break and for a recording. A copy can take that long, and a recording can wait.
 const SILENT_LOOKS_IN_ADS: u32 = 30;
 
-/// The same close to the stream, where only 4 s are in reserve.
+/// The same close to the stream, where little is in reserve.
 const QUIET_LOOKS_CLOSE: u32 = 2;
 
 /// How long a feed keeps a new session, even if that one is quiet too.
