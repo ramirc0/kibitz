@@ -7,9 +7,12 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use ffmpeg_next::codec::Parameters;
 use recorder::{RewindLimits, Rules};
+use tokio::runtime::Runtime;
 
-use crate::channel::{Channel, DELAY, PastFolder, Screen, is_outdated};
+use crate::account;
+use crate::channel::{Channel, PastFolder, SHORT_DELAY, Screen, is_outdated};
 use crate::decoder::Decoder;
+use crate::live;
 use crate::measure::{Measurements, effort};
 use crate::segment::Segment;
 use crate::setup::cache_folder;
@@ -24,8 +27,13 @@ const REFRESH: f64 = 1.0 / 60.0;
 const PATIENCE: f64 = 10.0;
 
 /// Decodes all channels at once for `seconds`, the first one in full quality, and with its sound at volume zero. The
-/// log says what a viewer of the first one would have noticed. Then changes channels `changes` times.
-pub fn measure(names: &[String], seconds: f64, changes: u32) -> Result<()> {
+/// log says what a viewer of the first one would have noticed. Then changes channels `changes` times. The picture is
+/// `delay` seconds behind. Close to the stream, the viewer is signed in to the website as in the app.
+pub fn measure(names: &[String], seconds: f64, changes: u32, delay: f64) -> Result<()> {
+    if delay <= SHORT_DELAY {
+        live::stay_close(true);
+        live::use_website_token(Runtime::new()?.block_on(account::website_token()));
+    }
     let past = Arc::new(PastFolder::open(&cache_folder(), RewindLimits::new(Rules::default().floor, 1800.0)));
     let channels: Vec<Channel> = names.iter().map(|name| Channel::open(name, &past)).collect();
     channels.iter().for_each(|channel| channel.stay_warm(true));
@@ -41,7 +49,7 @@ pub fn measure(names: &[String], seconds: f64, changes: u32) -> Result<()> {
             }
         }
     }
-    let screen = |channel: &Channel| channel.stream().and_then(|stream| Screen::open(stream, DELAY));
+    let screen = |channel: &Channel| channel.stream().and_then(|stream| Screen::open(stream, delay));
     let mut screens: Vec<_> = channels.iter().map(screen).collect();
     if let Some(Some(first)) = screens.first_mut() {
         first.sharpen(Quality::BEST);
@@ -77,7 +85,7 @@ pub fn measure(names: &[String], seconds: f64, changes: u32) -> Result<()> {
         if let Some(sums) = watching.minute(now) {
             let (processor, memory) = effort();
             let has_speakers = sound.has_speakers();
-            log::info!("{sums} delay={DELAY:.0} speakers={has_speakers} cpu_s={processor:.1} peak_mb={memory:.0}");
+            log::info!("{sums} delay={delay:.0} speakers={has_speakers} cpu_s={processor:.1} peak_mb={memory:.0}");
         }
         false
     });

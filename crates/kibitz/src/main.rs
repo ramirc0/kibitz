@@ -65,6 +65,7 @@ use gpui::{
 };
 
 use app::{App, Start, rules};
+use channel::{DELAY, SHORT_DELAY};
 use chat::{Event, Line};
 use icons::Icons;
 use instance::{Answer, Call, Request, Socket};
@@ -109,6 +110,9 @@ struct Arguments {
     /// Decode without a window, for a computer whose screen is locked. Takes --seconds and --changes.
     #[arg(long, hide = true)]
     windowless: bool,
+    /// Decode without a window as close to the stream as the app gets with low latency.
+    #[arg(long, hide = true, requires = "windowless")]
+    low_latency: bool,
     /// Start without a window, to record the channels that are on the list. Starting the app again opens one.
     #[arg(long)]
     background: bool,
@@ -156,7 +160,8 @@ fn start(arguments: Arguments) -> Result<()> {
         stage::open(folder)?;
     }
     if arguments.windowless {
-        return windowless::measure(&arguments.channels, arguments.seconds.unwrap_or(20.0), arguments.changes);
+        let delay = if arguments.low_latency { SHORT_DELAY } else { DELAY };
+        return windowless::measure(&arguments.channels, arguments.seconds.unwrap_or(20.0), arguments.changes, delay);
     }
     #[cfg(unix)]
     outlive_the_terminal();
