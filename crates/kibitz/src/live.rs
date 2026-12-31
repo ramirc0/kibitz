@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use player::access::{self, PlaybackAuth};
+use player::access::{self, AccessToken, PlaybackAuth};
 use player::adblock::{AdBlocker, AdStatus};
 use player::hls::{self, MediaPlaylist, Variant};
 use reqwest::blocking::{Client, Response};
@@ -142,6 +142,49 @@ struct Timeline {
     is_old: bool,
 }
 
+/// What Twitch gives one kind of viewer.
+struct Offer {
+    /// The best one first, and at least one.
+    variants: Vec<Variant>,
+    /// Whether this viewer pays for a stream without ads.
+    has_no_ads: bool,
+    uses_login: bool,
+}
+
+impl Offer {
+    fn from(
+        client: &Client,
+        channel: &str,
+        parameters: &[(String, String)],
+        token: &AccessToken,
+        uses_login: bool,
+    ) -> Result<Self> {
+        let url = access::live_master_url(channel, parameters, token);
+        let answer = client.get(&url).send().map_err(reqwest::Error::without_url)?;
+        if !answer.status().is_success() {
+            bail!("Twitch answered {}", answer.status());
+        }
+        let mut variants = hls::parse_master(&answer.text()?, &url);
+        variants.retain(|variant| !variant.is_audio_only());
+        if variants.is_empty() {
+            bail!("no picture on offer");
+        }
+        Ok(Self { variants, has_no_ads: token.value.contains(r#""hide_ads":true"#), uses_login })
+    }
+}
+
+/// The offer to a viewer who is signed out, unless the one to the website has a better picture or no ads.
+fn better_offer(signed_out: Result<Offer>, website: Option<Result<Offer>>) -> Result<Offer> {
+    let lines = |offer: &Offer| offer.variants[0].resolution.map_or(0, |(_, height)| height);
+    match (signed_out, website) {
+        (Ok(signed_out), Some(Ok(website))) if website.has_no_ads || lines(&website) > lines(&signed_out) => {
+            Ok(website)
+        }
+        (Err(_), Some(website)) => website,
+        (signed_out, _) => signed_out,
+    }
+}
+
 impl Session {
     /// Asks Twitch for the stream of `channel`.
     pub fn open(channel: &str) -> Result<Self> {
@@ -152,19 +195,20 @@ impl Session {
         parameters.push(("supported_codecs".to_owned(), "av1,h265,h264".to_owned()));
         let device = access::random_device_id();
         let account = website_token();
-        // As an embedded player, a clean copy is often there at once. Only the website gets more than 1080p.
-        let player = if account.is_some() { "site" } else { "embed" };
-        let token = access::live_access_token(&client, &device, channel, player, account.as_slice())?;
-        let url = access::live_master_url(channel, &parameters, &token);
-        let answer = client.get(&url).send().map_err(reqwest::Error::without_url)?;
-        if !answer.status().is_success() {
-            bail!("Twitch answered {}", answer.status());
-        }
-        let mut variants = hls::parse_master(&answer.text()?, &url);
-        variants.retain(|variant| !variant.is_audio_only());
-        if variants.is_empty() {
-            bail!("no picture on offer");
-        }
+        let (signed_out, website) = thread::scope(|scope| {
+            // Without the ID of a device, most breaks stay away from an embedded player that was open before.
+            let signed_out = scope.spawn(|| {
+                let token = access::live_embed_access_token(&client, channel, &[])?;
+                Offer::from(&client, channel, &parameters, &token, false)
+            });
+            let website = account.map(|account| {
+                let token = access::live_access_token(&client, &device, channel, "site", &[account])?;
+                Offer::from(&client, channel, &parameters, &token, true)
+            });
+            (signed_out.join().unwrap_or_else(|_| bail!("no answer")), website)
+        });
+        let Offer { variants, uses_login, .. } = better_offer(signed_out, website)?;
+        log::info!("{channel} opened {}", if uses_login { "with the website token" } else { "signed out" });
         Ok(Self { channel: channel.to_owned(), client, device, parameters, variants, timeline: Mutex::default() })
     }
 
@@ -788,6 +832,24 @@ mod tests {
             assert!(matches!(trouble_in(&status(copy, true), is_large), Some(Trouble::NoCopy)));
         }
         assert!(trouble_in(&AdStatus::default(), true).is_none());
+    }
+
+    #[test]
+    fn the_login_opens_a_stream_only_if_it_gets_more() {
+        let offer = |height: u32, has_no_ads, uses_login| {
+            let text = format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1x{height}\n{height}.m3u8\n");
+            Ok(Offer { variants: hls::parse_master(&text, "https://example.com/"), has_no_ads, uses_login })
+        };
+        let signed_out = || offer(1080, false, false);
+        let gone = || Err(anyhow::anyhow!("only for subscribers"));
+        let uses_login = |signed_out, website| better_offer(signed_out, website).map(|offer| offer.uses_login).ok();
+        assert_eq!(uses_login(signed_out(), None), Some(false));
+        assert_eq!(uses_login(signed_out(), Some(offer(1080, false, true))), Some(false));
+        assert_eq!(uses_login(signed_out(), Some(offer(1440, false, true))), Some(true));
+        assert_eq!(uses_login(signed_out(), Some(offer(1080, true, true))), Some(true), "Turbo or a subscription");
+        assert_eq!(uses_login(signed_out(), Some(gone())), Some(false));
+        assert_eq!(uses_login(gone(), Some(offer(1080, false, true))), Some(true));
+        assert_eq!(uses_login(gone(), None), None);
     }
 
     /// Five segments of two seconds.
