@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-31
+
 ### Added
 
 - The log says when the picture stops, jumps or gets small, when a stream ends, when sound is missing, and what each minute added up to.
@@ -63,5 +65,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The commands `record`, `recordings`, `status` and `run` for a shell.
 - Builds for Linux on x86-64 and for macOS on Apple silicon.
 
-[Unreleased]: https://github.com/ramirc0/kibitz/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ramirc0/kibitz/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/ramirc0/kibitz/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ramirc0/kibitz/releases/tag/v0.1.0
