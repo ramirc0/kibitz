@@ -115,7 +115,7 @@ impl Playback {
             }
             self.current = Some(picture);
             self.queue.showing.store(true, Ordering::Relaxed);
-            self.keep_in_step(delay, refresh);
+            self.clock.keep_in_step(delay, refresh);
         }
         self.current.clone()
     }
@@ -123,14 +123,6 @@ impl Playback {
     /// How punctual the pictures were so far.
     pub fn punctuality(&self) -> Punctuality {
         self.punctuality
-    }
-
-    /// Moves the clock a little, so that pictures become due halfway between two refreshes.
-    ///
-    /// A picture that is due right at a refresh would otherwise show one refresh early or late by chance.
-    fn keep_in_step(&self, delay: f64, refresh: f64) {
-        let off = delay.rem_euclid(refresh) - refresh / 2.0;
-        self.clock.shift(-off * 0.02);
     }
 }
 
