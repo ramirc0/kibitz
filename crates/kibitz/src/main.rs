@@ -10,6 +10,7 @@ mod channel;
 mod chat;
 mod copies;
 mod decoder;
+mod downloads;
 mod emoji;
 mod file;
 mod filter;

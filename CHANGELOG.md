@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- A channel that you watch and record at the same time is downloaded once instead of twice.
+
 ## [0.1.3] - 2026-12-31
 
 ### Added

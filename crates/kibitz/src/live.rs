@@ -17,6 +17,7 @@ use reqwest::blocking::{Client, Response};
 use reqwest::header::RANGE;
 
 use crate::copies::{self, FreshCopies};
+use crate::downloads::{self, Downloads};
 use crate::log_file::Problem;
 use crate::moment::Moment;
 use crate::segment::{Segment, Shelf, Trouble};
@@ -132,6 +133,9 @@ fn website_token() -> Option<PlaybackAuth> {
     let token = waited.unwrap_or_else(PoisonError::into_inner).0.token.clone()?;
     Some(PlaybackAuth { client_id: access::WEB_CLIENT_ID.to_owned(), token })
 }
+
+/// What the feeds of all sessions download.
+static DOWNLOADS: Downloads = Downloads::new();
 
 /// Whether the viewer sees other copies of a stream during ads. Recordings always have those.
 static BLOCKS_ADS: AtomicBool = AtomicBool::new(true);
@@ -337,6 +341,7 @@ impl Session {
             blocker: self.blocker(variant),
             blocks_ads: &BLOCKS_ADS,
             is_close: &IS_CLOSE,
+            downloads: &DOWNLOADS,
             plays_ads: false,
             variant,
             address: variant.url.clone(),
@@ -446,6 +451,8 @@ struct Feed<'a> {
     blocks_ads: &'a AtomicBool,
     /// Whether nothing can wait for the archive.
     is_close: &'a AtomicBool,
+    /// What the feeds of all sessions download.
+    downloads: &'a Downloads,
     /// Whether the newest playlist has the ads of Twitch.
     plays_ads: bool,
     variant: &'a Variant,
@@ -556,7 +563,7 @@ impl Feed<'_> {
                 continue;
             }
             let asked = Instant::now();
-            let bytes = match self.load(segment) {
+            let bytes = match self.load(start, segment) {
                 Ok(bytes) => bytes,
                 // What comes after it may be there.
                 Err(error) if self.refusals == PATIENCE && !is_unreachable(&error) => {
@@ -564,6 +571,7 @@ impl Feed<'_> {
                     self.seen.push_back(name);
                     continue;
                 }
+                Err(_) if self.ended.load(Ordering::Relaxed) => break,
                 Err(error) => return Err(error),
             };
             if self.ended.load(Ordering::Relaxed) {
@@ -605,10 +613,24 @@ impl Feed<'_> {
         }
     }
 
-    /// Fetches a segment, with the start that it needs.
-    fn load(&mut self, segment: &hls::Segment) -> Result<Vec<u8>> {
+    /// Fetches the segment that starts at `start`, with the head that it needs.
+    fn load(&mut self, start: Moment, segment: &hls::Segment) -> Result<Vec<u8>> {
         let mut bytes = self.head(segment.map.as_deref())?;
-        bytes.extend(self.fetch_segment(&segment.url)?);
+        let is_from_elsewhere = self.archive.is_used || self.copies.are_used() || self.blocker.status.showing_ad;
+        if is_from_elsewhere || !segment.is_live_content() {
+            bytes.extend(self.fetch_segment(&segment.url)?);
+            return Ok(bytes);
+        }
+        let (channel, quality) = (self.session.channel.clone(), self.variant.name.clone());
+        let shared = self.downloads.once(downloads::Name { channel, quality, start }, || {
+            let bytes = self.fetch_segment(&segment.url)?;
+            // It stops in the middle then, and another feed may want all of it.
+            if self.ended.load(Ordering::Relaxed) {
+                bail!("nobody wants it any more");
+            }
+            Ok(bytes)
+        });
+        bytes.extend(shared?);
         Ok(bytes)
     }
 
@@ -747,7 +769,7 @@ impl Feed<'_> {
         }
         let Some((start, segment)) = self.newest_from(playlist, 0.0) else { return };
         self.archive.checked = Some(Instant::now());
-        let arrived = self.load(segment).and_then(|bytes| Segment::read(bytes, start, segment.duration));
+        let arrived = self.load(start, segment).and_then(|bytes| Segment::read(bytes, start, segment.duration));
         if let Some(arrived) = arrived.ok().filter(|arrived| !self.is_hidden_ad(arrived)) {
             self.placed(arrived);
         }
@@ -1270,6 +1292,7 @@ mod tests {
             blocker: AdBlocker::new(true, "test", Vec::new(), String::new(), Vec::new()),
             blocks_ads: &BLOCKS_ADS,
             is_close: &IS_CLOSE,
+            downloads: &Downloads::new(),
             plays_ads: false,
             variant,
             address: variant.url.clone(),
@@ -1871,6 +1894,30 @@ mod tests {
             assert!(!feed.look().expect("the next segment"));
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8, 10]);
         });
+    }
+
+    #[test]
+    fn a_recording_takes_what_the_viewer_has() {
+        static DOWNLOADS: Downloads = Downloads::new();
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let address = serve(|path, connection| match path {
+            "/viewer" | "/recording" => {
+                let playlist = PLAYLIST.replace(",live\n", &format!(",live\n{path}"));
+                send(connection, "200 OK", playlist.as_bytes(), 1);
+            }
+            path => {
+                COUNT.fetch_add(1, Ordering::Relaxed);
+                send(connection, "200 OK", &video(path), 1);
+            }
+        });
+        for (session, wants_best) in [("viewer", false), ("recording", true)] {
+            follow(&format!("{address}/{session}"), client(SILENCE).expect("a client"), |shelf, feed| {
+                (feed.downloads, feed.wants_best) = (&DOWNLOADS, wants_best);
+                assert!(!feed.look().expect("the segments"));
+                assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
+            });
+        }
+        assert_eq!(COUNT.load(Ordering::Relaxed), 5);
     }
 
     #[test]
