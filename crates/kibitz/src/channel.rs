@@ -18,8 +18,9 @@ use crate::segment::{Arrived, NOTICEABLE, Segment, Shelf, Trouble};
 use crate::sound::Heard;
 use crate::source::{Quality, Source};
 
-/// Seconds between the newest segment and the picture. Copies without ads come in pieces of ten seconds.
-pub const DELAY: f64 = 14.0;
+/// Seconds between the newest segment and the picture. During ads, video comes in pieces of 10 to 12 s, up to 4 s after
+/// their end.
+pub const DELAY: f64 = 16.0;
 
 /// The same for somebody who talks with the streamer. Most ad breaks stop the picture then.
 pub const SHORT_DELAY: f64 = 4.0;

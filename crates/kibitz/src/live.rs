@@ -67,7 +67,7 @@ const OVERLAP: f64 = 0.25;
 const AD_LEAD: f64 = 5.0;
 
 /// Seconds of a stream to start with. The picture is about this far behind the newest segment.
-const HEAD_START: f64 = 14.0;
+const HEAD_START: f64 = 16.0;
 
 /// How long a session waits for the keyring, which the viewer may have to unlock first.
 const KEYRING_PATIENCE: Duration = Duration::from_secs(5);

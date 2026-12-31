@@ -10,9 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
-- The picture stays 14 seconds behind the newest video instead of 12. The small picture steps in less often during ad breaks.
+- The picture stays 16 seconds behind the newest video instead of 12. The small picture steps in less often during ad breaks.
 - Low latency and blocked ads are never on together. With both, the picture stopped in every ad break.
-- The buffer is at least 14 seconds. With less, the picture could stop in ad breaks.
+- The buffer is at least 16 seconds. With less, the picture could stop in ad breaks.
 - In fullscreen, the status line shows only for a search, half a key command, a note or a problem.
 
 ### Fixed

@@ -177,7 +177,7 @@ pages! {
             SHARPEN_AFTER = advanced("video.quality-delay", "Full quality delay", Kind::Amount(300.0, "ms", [0.0, 2000.0, 100.0]));
             BLOCK_ADS = setting("video.block-ads", "Block ads", Kind::Switch(true));
             LOW_LATENCY = setting("video.low-latency", "Low latency", Kind::Switch(false));
-            DELAY = advanced("video.delay", "Buffer", Kind::Amount(14.0, "s", [14.0, 30.0, 1.0]));
+            DELAY = advanced("video.delay", "Buffer", Kind::Amount(16.0, "s", [16.0, 30.0, 1.0]));
             REWIND = setting("video.rewind", "Rewind buffer", Kind::Amount(30.0, "min", [0.0, 120.0, 10.0]));
         }
         "Audio" {
@@ -302,7 +302,7 @@ fn node(setting: &Setting, value: &Value) -> KdlNode {
 
 /// The option that goes off when this one goes on.
 ///
-/// Video without ads can come 14 s late, so the short buffer of low latency would run dry in every ad break.
+/// Video without ads can come 16 s late, so the short buffer of low latency would run dry in every ad break.
 pub fn rival_of(setting: &Setting) -> Option<&'static Setting> {
     [(&BLOCK_ADS, &LOW_LATENCY), (&LOW_LATENCY, &BLOCK_ADS)]
         .into_iter()
@@ -461,7 +461,7 @@ mod tests {
     #[test]
     fn a_wrong_value_names_its_line() {
         let mistake = Settings::read("chat.history #true\nvideo.delay 99").expect_err("too much");
-        assert_eq!(mistake.to_string(), "line 2: video.delay is a number from 14 to 30 s");
+        assert_eq!(mistake.to_string(), "line 2: video.delay is a number from 16 to 30 s");
         assert!(Settings::read("chat.nothing 1").is_err());
         assert!(Settings::read("chat.deleted \"gone\"").is_err());
     }
@@ -505,7 +505,7 @@ mod tests {
 
         write(&file, &DELAY, None).expect("a removal");
         let settings = Settings::read(&fs::read_to_string(&file).expect("a file")).expect("settings");
-        assert_eq!((settings.amount(&DELAY), settings.is_on(&DESKTOP)), (14.0, false));
+        assert_eq!((settings.amount(&DELAY), settings.is_on(&DESKTOP)), (16.0, false));
         fs::remove_dir_all(folder).expect("cleaned up");
     }
 }
