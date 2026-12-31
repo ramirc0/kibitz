@@ -70,6 +70,7 @@ impl App {
         if self.mode != Mode::Writing {
             return;
         }
+        self.history.leave();
         let draft = self.input().read(cx).value();
         if let Some(tab) = self.tabs.get_mut(self.current) {
             tab.draft = draft;
@@ -127,6 +128,7 @@ impl App {
                     self.in_room(cx, Room::follow);
                 }
             }
+            "Up" | "Down" | "Ctrl-p" | "Ctrl-n" if self.is_recalling(cx) => self.recall(&name, window, cx),
             "Down" | "Ctrl-n" if let Some(last) = self.last_choice(cx) => self.picked = (self.picked + 1).min(last),
             "Up" | "Ctrl-p" if let Some(last) = self.last_choice(cx) => {
                 self.picked = self.picked.min(last).saturating_sub(1);

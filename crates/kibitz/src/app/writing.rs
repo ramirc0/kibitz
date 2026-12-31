@@ -26,6 +26,65 @@ pub struct Completion {
     from: SharedString,
 }
 
+/// Messages that can be written again. Vim keeps as many lines.
+const KEPT: usize = 50;
+
+/// What the viewer sent in any channel since the start, the oldest first.
+#[derive(Default)]
+pub struct History {
+    messages: Vec<SharedString>,
+    recalled: Option<Recalled>,
+}
+
+/// The message that the viewer went back to.
+struct Recalled {
+    place: usize,
+    /// What the line held before.
+    typed: SharedString,
+}
+
+impl History {
+    fn keep(&mut self, message: SharedString) {
+        self.messages.retain(|kept| *kept != message);
+        self.messages.push(message);
+        self.messages.drain(..self.messages.len().saturating_sub(KEPT));
+        self.recalled = None;
+    }
+
+    /// Whether the line still shows the message that was recalled.
+    fn shows_in(&self, line: &str) -> bool {
+        self.recalled.as_ref().is_some_and(|recalled| self.messages[recalled.place] == line)
+    }
+
+    /// Forgets where the viewer was.
+    pub(super) fn leave(&mut self) {
+        self.recalled = None;
+    }
+
+    /// The message before the one in `line`. With `same_start`, it begins with what was typed.
+    fn older(&mut self, line: &SharedString, same_start: bool) -> Option<SharedString> {
+        let recalled = self.recalled.take().filter(|recalled| self.messages[recalled.place] == *line);
+        let (end, typed) =
+            recalled.map_or((self.messages.len(), line.clone()), |recalled| (recalled.place, recalled.typed));
+        let fits = |message: &SharedString| message != line && (!same_start || message.starts_with(typed.as_ref()));
+        let found = self.messages[..end].iter().rposition(fits);
+        let place = found.or_else(|| (end < self.messages.len()).then_some(end))?;
+        self.recalled = Some(Recalled { place, typed });
+        Some(self.messages[place].clone())
+    }
+
+    /// The message after the one in `line`, and at last what was typed.
+    fn newer(&mut self, line: &SharedString, same_start: bool) -> Option<SharedString> {
+        let Recalled { place, typed } =
+            self.recalled.take().filter(|recalled| self.messages[recalled.place] == *line)?;
+        let fits = |message: &SharedString| !same_start || message.starts_with(typed.as_ref());
+        let Some(steps) = self.messages[place + 1..].iter().position(fits) else { return Some(typed) };
+        let place = place + 1 + steps;
+        self.recalled = Some(Recalled { place, typed });
+        Some(self.messages[place].clone())
+    }
+}
+
 /// The sign at the start of the last word, and what follows it. `:` asks for emotes and `@` for names.
 fn asked_for(text: &str) -> Option<(char, &str)> {
     let word = text.rsplit(char::is_whitespace).next()?;
@@ -94,6 +153,27 @@ impl App {
         true
     }
 
+    /// Whether the keys for a list go through the messages that were sent.
+    pub(super) fn is_recalling(&self, cx: &gpui::App) -> bool {
+        self.mode == Mode::Writing
+            && (self.history.shows_in(&self.input().read(cx).value()) || self.completions(cx).is_empty())
+    }
+
+    /// Writes a message again that was sent before or after the one in the line. Like in Vim, the arrows keep to
+    /// those that begin with what was typed.
+    pub(super) fn recall(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let line = self.input().read(cx).value();
+        let found = match key {
+            "Up" => self.history.older(&line, true),
+            "Ctrl-p" => self.history.older(&line, false),
+            "Down" => self.history.newer(&line, true),
+            _ => self.history.newer(&line, false),
+        };
+        if let Some(message) = found {
+            self.input().clone().update(cx, |input, cx| input.set_value(message, window, cx));
+        }
+    }
+
     /// Fetches the images of the completions, which may be in no message yet.
     pub(super) fn fetch_completions(&self, cx: &gpui::App) {
         for url in self.completions(cx).iter().filter_map(|completion| completion.url.as_ref()) {
@@ -112,6 +192,7 @@ impl App {
             Ok(()) => {
                 tab.answers = None;
                 tab.draft = SharedString::default();
+                self.history.keep(text.into());
                 self.input().clone().update(cx, |input, cx| input.set_value("", window, cx));
                 self.in_room(cx, crate::room::Room::follow);
             }
@@ -178,6 +259,7 @@ mod tests {
 
     use super::*;
     use crate::app::trial::Trial;
+    use crate::chat::Line;
 
     /// Two pictures of 40 by 10 points.
     const WIDE_GIF: &[u8] = b"GIF89a\x28\0\x0a\0\x80\0\0\0\0\0\xff\xff\xff\
@@ -226,6 +308,49 @@ mod tests {
             let drawn = emote.size.width / emote.size.height;
             assert!((drawn - shape).abs() < 0.1, "{drawn} instead of {shape}");
         }
+    }
+
+    #[gpui::test]
+    fn sent_messages_come_back_like_in_vim(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.app(|app, window, cx| {
+            for message in ["hello", "first", "hey @night", "first"] {
+                app.history.keep(message.into());
+            }
+            let line = Line { name: "nightferry".into(), ..Line::default() };
+            app.tabs[0].room.update(cx, |room, _| room.add(line, 10));
+            app.enter(Mode::Writing, window, cx);
+        });
+        let mut after = |typed: Option<&'static str>, keys: &str| {
+            if let Some(typed) = typed {
+                trial.app(|app, window, cx| {
+                    app.input().clone().update(cx, |input, cx| input.set_value(typed, window, cx));
+                });
+            }
+            trial.press(keys);
+            trial.app(|app, _, cx| app.input().read(cx).value())
+        };
+        assert_eq!(after(None, "Up"), "first");
+        assert_eq!(after(None, "Up"), "hey @night");
+        assert_eq!(after(None, "Up"), "hello", "a name at the end asks for no list then, and nothing is there twice");
+        assert_eq!(after(None, "Up"), "hello", "nothing is older");
+        assert_eq!(after(None, "Down Down"), "first");
+        assert_eq!(after(None, "Down"), "", "that was there before");
+
+        assert_eq!(after(Some("he"), "Up"), "hey @night", "it begins the same");
+        assert_eq!(after(None, "Up"), "hello");
+        assert_eq!(after(None, "Down Down"), "he");
+        assert_eq!(after(None, "Ctrl-p"), "first", "whatever it begins with");
+        assert_eq!(after(None, "Ctrl-n"), "he");
+        assert_eq!(after(Some("nothing like it"), "Up"), "nothing like it");
+        assert_eq!(after(None, "Down"), "nothing like it");
+    }
+
+    #[test]
+    fn a_long_history_forgets_its_beginning() {
+        let mut history = History::default();
+        (0..KEPT + 2).for_each(|number| history.keep(number.to_string().into()));
+        assert_eq!((history.messages.len(), history.messages[0].as_ref()), (KEPT, "2"));
     }
 
     #[test]

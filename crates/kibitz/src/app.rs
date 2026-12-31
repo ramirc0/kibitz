@@ -265,6 +265,8 @@ pub struct App {
     ask: Option<Ask>,
     /// What the line held when it began to ask.
     text_before: SharedString,
+    /// What was sent, to write it again.
+    history: writing::History,
     /// The labels on what can be clicked, while they show.
     labels: Option<Labels>,
     /// Where the stretch of video begins that the viewer picks.
@@ -394,6 +396,7 @@ impl App {
             page: None,
             ask: None,
             text_before: SharedString::default(),
+            history: writing::History::default(),
             labels: None,
             picked_from: None,
             focused: ChatPane::Current,

@@ -34,6 +34,7 @@ const ENTRIES = [
 {"link":"guide.html#chat","place":"Guide › Chat","text":""},
 {"link":"guide.html#chat","place":"Guide › Chat","text":"k and j move through the messages, and new ones wait until G . / searches. U opens the card of a chatter. Enter plays the video from the moment of the message."},
 {"link":"guide.html#chat","place":"Guide › Chat","text":"Writing needs an account: Space s shows a code for twitch.tv/activate."},
+{"link":"guide.html#chat","place":"Guide › Chat","text":"Up writes a message again that you sent before, and Down goes the other way. They keep to messages that begin with what you typed. Ctrl-p and Ctrl-n go through all of them. After : or @ , these keys choose an emote or a name."},
 {"link":"guide.html#rewind","place":"Guide › Rewind and clips","text":""},
 {"link":"guide.html#rewind","place":"Guide › Rewind and clips","text":"Every loaded channel keeps its last 30 minutes. h and l move 5 seconds, b and w a minute, and $ goes back to live."},
 {"link":"guide.html#rewind","place":"Guide › Rewind and clips","text":"Y saves the last 30 seconds. v starts a selection on the timeline, and y saves it. y2b saves the last two minutes. M and a letter set a mark, and y'a saves everything since mark a ."},
