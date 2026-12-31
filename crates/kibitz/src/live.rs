@@ -336,6 +336,7 @@ impl Session {
             copies: FreshCopies::default(),
             edge: None,
             wants_best: quality == Quality::Recorded,
+            known_shift: None,
             has_playlist: false,
             refusals: 0,
             lost: None,
@@ -447,6 +448,8 @@ struct Feed<'a> {
     edge: Option<(Instant, Moment)>,
     /// Whether a better copy is worth waiting for.
     wants_best: bool,
+    /// How wrong the dates of this quality are, once it has a segment. The other one can have another session.
+    known_shift: Option<f64>,
     /// Whether the last look got a playlist.
     has_playlist: bool,
     /// How many requests in a row were refused.
@@ -698,9 +701,7 @@ impl Feed<'_> {
         log::info!("{} in {} goes on in a new session", self.session.channel, self.variant.name);
         self.address = address;
         self.blocker = self.session.blocker(self.variant);
-        if let Some(timeline) = self.timeline().as_mut() {
-            timeline.shift = 0.0;
-        }
+        self.known_shift = Some(0.0);
         Ok(playlist)
     }
 
@@ -761,7 +762,7 @@ impl Feed<'_> {
     }
 
     fn shift(&self) -> f64 {
-        self.timeline().map_or(0.0, |timeline| timeline.shift)
+        self.known_shift.unwrap_or_else(|| self.timeline().map_or(0.0, |timeline| timeline.shift))
     }
 
     fn timeline(&self) -> MutexGuard<'_, Option<Timeline>> {
@@ -780,7 +781,7 @@ impl Feed<'_> {
     /// The segment where it belongs by the clock of the stream. Notes how wrong its date was.
     ///
     /// It may be left out after this, so only [`Self::take`] lets it bring another clock.
-    fn placed(&self, arrived: Segment) -> Segment {
+    fn placed(&mut self, arrived: Segment) -> Segment {
         // Every ad has a clock of its own.
         if self.plays_ads {
             return arrived;
@@ -789,17 +790,19 @@ impl Feed<'_> {
         let before = *self.timeline();
         let placed = match before {
             Some(before) => {
-                let shift = if self.archive.is_used { 0.0 } else { before.shift };
+                let shift = if self.archive.is_used { 0.0 } else { self.shift() };
                 on_the_clock_of(before.origin, arrived, shift, self.next)
             }
             None => arrived,
         };
-        let shift = before.filter(|_| self.archive.is_used).map_or(placed.origin - dated, |before| before.shift);
-        if (shift - before.map_or(0.0, |before| before.shift)).abs() > DATE_ERROR {
+        let known = self.shift();
+        let shift = if before.is_some() && self.archive.is_used { known } else { placed.origin - dated };
+        if (shift - known).abs() > DATE_ERROR {
             let (channel, quality) = (&self.session.channel, &self.variant.name);
             let age = Moment::now() - placed.start;
             log::info!("{channel} in {quality}: the dates are wrong by {shift:.1} s, and the video is {age:.1} s old");
         }
+        self.known_shift = Some(shift);
         let clock = before.unwrap_or(Timeline { origin: placed.origin, shift, is_old: placed.is_old() });
         *self.timeline() = Some(Timeline { shift, ..clock });
         placed
@@ -1199,6 +1202,7 @@ mod tests {
             copies: FreshCopies::default(),
             edge: None,
             wants_best: false,
+            known_shift: None,
             has_playlist: false,
             refusals: 0,
             lost: None,
@@ -1436,13 +1440,19 @@ mod tests {
             Segment { origin: segment.start + -(number as f64 * 2.0), ..segment }
         };
         follow("http://localhost/", client().expect("a client"), |shelf, feed| {
-            feed.take(feed.placed(segment(100, 50)), false);
+            let placed = feed.placed(segment(100, 50));
+            feed.take(placed, false);
             // The dates jump by ten seconds, and another quality starts after that.
-            feed.take(feed.placed(segment(112, 51)), false);
+            let placed = feed.placed(segment(112, 51));
+            feed.take(placed, false);
             (feed.next, feed.seen) = (Some(Moment(103_000_000)), VecDeque::new());
             assert_eq!(feed.shift(), -10.0);
-            feed.take(feed.placed(segment(114, 52)), false);
+            let placed = feed.placed(segment(114, 52));
+            feed.take(placed, false);
             assert_eq!(shelf.stretch(Moment(0), Moment(i64::MAX))[2].start(), Moment(104_000_000));
+            // The other quality may come from another session, whose dates are right.
+            feed.timeline().as_mut().expect("a timeline").shift = 0.0;
+            assert_eq!(feed.shift(), -10.0);
         });
     }
 
@@ -1728,7 +1738,7 @@ mod tests {
             assert!(feed.move_to(format!("{address}/playlist")).is_err(), "it is just as quiet");
             assert!(feed.move_to(format!("{address}/ads")).is_err());
             // What the quiet session said about its dates means nothing in the new one.
-            feed.timeline().as_mut().expect("a timeline").shift = -20.0;
+            feed.known_shift = Some(-20.0);
             assert!(feed.move_to(format!("{address}/other")).is_ok());
             assert!(!feed.look().expect("the next segment"));
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8, 10]);
