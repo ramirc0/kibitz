@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use player::access::{self, AccessToken, PlaybackAuth};
-use player::adblock::{AdBlocker, AdStatus};
+use player::adblock::{self, AdBlocker, AdStatus};
 use player::hls::{self, MediaPlaylist, Variant};
 use reqwest::blocking::{Client, Response};
 
@@ -546,9 +546,18 @@ impl Feed<'_> {
         // In an ad break, the text after this is that of a copy, which goes on without an end.
         let has_ended = text.contains("#EXT-X-ENDLIST");
         let before = self.blocker.status.clone();
+        let was_used = std::mem::replace(&mut self.archive.is_used, false);
+        // The search for a copy takes up to 4 s. Right after a piece came, there is time for that.
+        if was_used
+            && self.looks > 0
+            && before.showing_ad
+            && adblock::has_ad_tags(&text)
+            && let Some(playlist) = self.archived(has_ended)?
+        {
+            return Ok(playlist);
+        }
         let text = self.blocker.process(&self.client, text);
         self.note_ads(&before);
-        let was_used = std::mem::replace(&mut self.archive.is_used, false);
         let mut playlist = hls::parse_media(&text, &self.variant.url);
         playlist.segments.retain(|segment| !segment.fmp4 || segment.is_live_content());
         let found_gap = std::mem::take(&mut self.archive.found_gap);
@@ -565,19 +574,11 @@ impl Feed<'_> {
                 false => gap > GAP && self.is_in_reach(),
             };
         let is_wanted = self.blocker.status.using_archive || is_behind;
-        if is_wanted && self.archive.is_worth_asking() {
-            match self.archived() {
-                Ok(mut playlist) => {
-                    (self.archive.is_used, self.archive.failed) = (true, None);
-                    playlist.end_list &= has_ended;
-                    return Ok(playlist);
-                }
-                Err(error) if is_unreachable(&error) => return Err(error),
-                Err(error) => {
-                    log::info!("{} has no archive in {}: {error:#}", self.session.channel, self.variant.name);
-                    self.archive = Archive { failed: Some(Instant::now()), ..Archive::default() };
-                }
-            }
+        if is_wanted
+            && self.archive.is_worth_asking()
+            && let Some(playlist) = self.archived(has_ended)?
+        {
+            return Ok(playlist);
         }
         if self.blocker.status.using_archive {
             let (folder, _) = playlist.segments.last().and_then(|last| last.url.rsplit_once('/')).context("no copy")?;
@@ -698,8 +699,25 @@ impl Feed<'_> {
         }
     }
 
+    /// Goes on with the archive, unless it does not help. `has_ended` says whether the stream is over.
+    fn archived(&mut self, has_ended: bool) -> Result<Option<MediaPlaylist>> {
+        match self.archived_segments() {
+            Ok(mut playlist) => {
+                (self.archive.is_used, self.archive.failed) = (true, None);
+                playlist.end_list &= has_ended;
+                Ok(Some(playlist))
+            }
+            Err(error) if is_unreachable(&error) => Err(error),
+            Err(error) => {
+                log::info!("{} has no archive in {}: {error:#}", self.session.channel, self.variant.name);
+                self.archive = Archive { failed: Some(Instant::now()), ..Archive::default() };
+                Ok(None)
+            }
+        }
+    }
+
     /// What the archive has after the last segment from there, in the quality of the stream.
-    fn archived(&mut self) -> Result<MediaPlaylist> {
+    fn archived_segments(&mut self) -> Result<MediaPlaylist> {
         let url = match &self.archive.url {
             Some(url) => url.clone(),
             None => self.session.archive_url(&self.client, self.variant)?,
@@ -1104,6 +1122,40 @@ mod tests {
             assert!(!feed.look().expect("the segment from the archive"));
             assert!(!feed.look().expect("the segments after it"));
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
+        });
+    }
+
+    #[test]
+    fn a_piece_from_the_archive_does_not_wait_for_the_search_for_a_copy() {
+        const ARCHIVE: &str = "#EXTM3U\n#ID3-EQUIV-TDTG:1970-01-01T00:00:12\n#EXTINF:2.000,\n5.ts\n";
+        let ads = PLAYLIST.replace("#EXTM3U\n", "#EXTM3U\n#EXT-X-DATERANGE:CLASS=\"twitch-stitched-ad\"\n");
+        let ads = ads.replace("2.000,live", "2.000,Amazon|1");
+        let address = serve(move |path, connection| match path {
+            "/playlist" => send(connection, "200 OK", ads.as_bytes(), 1),
+            "/archive" => send(connection, "200 OK", ARCHIVE.as_bytes(), 1),
+            path => send(connection, "200 OK", &video(path), 1),
+        });
+        let searches = Arc::new(AtomicU32::new(0));
+        let twitch = serve({
+            let searches = searches.clone();
+            move |_, connection| {
+                searches.fetch_add(1, Ordering::Relaxed);
+                send(connection, "502 Bad Gateway", b"", 1);
+            }
+        });
+        let proxy = reqwest::Proxy::https(twitch).expect("a proxy");
+        let client = Client::builder().proxy(proxy).build().expect("a client");
+        follow(&format!("{address}/playlist"), client, |shelf, feed| {
+            feed.archive = Archive { url: Some(format!("{address}/archive")), is_used: true, ..Archive::default() };
+            let full = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1920x1080,FRAME-RATE=60\nfull\n";
+            feed.blocker.set_target_variant(&hls::parse_master(full, &address)[0]);
+            feed.blocker.status.showing_ad = true;
+            feed.next = Some(Moment(10_000_000));
+            feed.looks = 1;
+            assert!(!feed.look().expect("the piece"));
+            assert_eq!((arrived(shelf), searches.load(Ordering::Relaxed)), (vec![10], 0));
+            assert!(!feed.look().expect("nothing new"));
+            assert_ne!(searches.load(Ordering::Relaxed), 0, "now there is time");
         });
     }
 

@@ -24,6 +24,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Wide emotes no longer cover the names in the list of emotes while writing.
 - The picture no longer stops at the end of an ad break when the stream does not follow yet.
 - A server error of Twitch no longer ends the stream for half a minute. The picture goes on while Kibitz opens the stream again.
+- A stream that ends during an ad break counts as over. The last picture stayed for good.
+- The picture no longer stays still for good when Twitch sends one viewer nothing more. Kibitz opens the stream again after 12 seconds.
 - The small picture no longer steps in every few minutes, for hours after some ad breaks. Kibitz kept to the recording of Twitch, which comes later than the stream.
 - The end of an ad no longer shows after some breaks, and the picture no longer stops for two seconds after it. Twitch sent it as if it were the stream.
 - The picture no longer gets small or stops for two seconds after some ad breaks, because of wrong dates from Twitch.
