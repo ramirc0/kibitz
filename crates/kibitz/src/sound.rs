@@ -37,6 +37,9 @@ const GAP: f64 = 1.0;
 /// How long the speakers are left alone after they failed.
 const RETRY: Duration = Duration::from_secs(2);
 
+/// How many more pairs than expected can come at once, when the resampler has kept some for its filter.
+const SPARE_PAIRS: usize = 64;
+
 /// One sample for the left ear and one for the right.
 type Pair = [f32; 2];
 
@@ -487,7 +490,10 @@ impl Decoder {
                 self.rate,
             )?),
         };
-        let mut pairs = frame::Audio::empty();
+        // The resampler keeps what has no room for later, and an empty frame gets room for only as many as went in.
+        let count = decoded.samples() as f64 * f64::from(self.rate) / f64::from(decoded.rate());
+        let layout = ChannelLayout::STEREO;
+        let mut pairs = frame::Audio::new(resampler.output().format, count.ceil() as usize + SPARE_PAIRS, layout);
         resampler.run(decoded, &mut pairs)?;
         Ok(pairs)
     }
@@ -612,6 +618,26 @@ mod tests {
             let mut decoded = frame::Audio::new(format::Sample::F32(sample::Type::Planar), 1024, layout);
             decoded.set_rate(rate);
             assert!(decoder.resampled(&decoded).is_ok_and(|pairs| pairs.samples() > 900), "{rate}");
+        }
+    }
+
+    #[test]
+    fn no_sound_is_lost_between_the_rates_of_the_stream_and_the_speakers() {
+        let bytes = include_bytes!("../tests/files/stage/ferry/three-keyframes.ts").to_vec();
+        let audio = Segment::read(bytes, Moment(0), 6.0).expect("a segment").audio.expect("sound");
+        for (stream, speakers) in [(44_100, 48_000), (48_000, 44_100), (22_050, 96_000), (48_000, 48_000)] {
+            let mut decoder = Decoder::open(&audio.parameters, speakers).expect("a decoder");
+            let pieces = stream as usize * 10 / 1024;
+            let heard: usize = (0..pieces)
+                .map(|_| {
+                    let mut decoded =
+                        frame::Audio::new(format::Sample::F32(sample::Type::Planar), 1024, ChannelLayout::STEREO);
+                    decoded.set_rate(stream);
+                    decoder.resampled(&decoded).expect("pairs").samples()
+                })
+                .sum();
+            let seconds = (pieces * 1024) as f64 / f64::from(stream) - heard as f64 / f64::from(speakers);
+            assert!(seconds.abs() < 0.005, "{seconds:.3} s missing from {stream} to {speakers}");
         }
     }
 
