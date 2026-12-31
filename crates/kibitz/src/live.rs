@@ -14,7 +14,7 @@ use player::adblock::{self, AdBlocker, AdStatus};
 use player::hls::{self, MediaPlaylist, Variant};
 use reqwest::blocking::{Client, Response};
 
-use crate::copies::FreshCopies;
+use crate::copies::{self, FreshCopies};
 use crate::log_file::Problem;
 use crate::moment::Moment;
 use crate::segment::{Segment, Shelf, Trouble};
@@ -58,6 +58,12 @@ const SILENT_LOOKS: u32 = 12;
 
 /// The same in an ad break and for a recording. A copy can take that long, and a recording can wait.
 const SILENT_LOOKS_IN_ADS: u32 = 30;
+
+/// The same close to the stream, where only 4 s are in reserve.
+const QUIET_LOOKS_CLOSE: u32 = 2;
+
+/// How long a feed keeps a new session, even if that one is quiet too.
+const SESSION_RETRY: Duration = Duration::from_secs(10);
 
 /// Seconds by which the dates of an archive can be wrong.
 const DATE_ERROR: f64 = 5.0;
@@ -265,6 +271,19 @@ impl Session {
         Ok(chosen(&variants, Quality::UpTo(lines(variant)), lines).url.clone())
     }
 
+    /// Opens the stream once more and returns its playlist in the quality of `variant`.
+    ///
+    /// This takes the login only for a quality that needs it.
+    fn replacement(&self, client: &Client, variant: &Variant) -> Result<String> {
+        let token = access::live_embed_access_token(client, &self.channel, &[])?;
+        let offer = Offer::from(client, &self.channel, &self.parameters, &token, false)?;
+        let mut variants = offer.variants.into_iter();
+        match variants.find(|other| other.resolution == variant.resolution && other.codecs == variant.codecs) {
+            Some(same) => Ok(same.url),
+            None => self.copy(client, variant, &mut None),
+        }
+    }
+
     /// Opens a new session for the viewer and returns its playlist in the quality of `variant`.
     ///
     /// Small copies are those of previews, which stay free of ads. Others get them after a few seconds. One `permit`
@@ -307,6 +326,8 @@ impl Session {
             blocks_ads: &BLOCKS_ADS,
             plays_ads: false,
             variant,
+            address: variant.url.clone(),
+            moved: None,
             shelf,
             next: from,
             head: None,
@@ -410,6 +431,10 @@ struct Feed<'a> {
     /// Whether the newest playlist has the ads of Twitch.
     plays_ads: bool,
     variant: &'a Variant,
+    /// The playlist, which is that of `variant` until its session goes quiet.
+    address: String,
+    /// When a new session was last tried.
+    moved: Option<Instant>,
     shelf: &'a Shelf,
     /// Where the next segment starts. Segments that end before it are left out.
     next: Option<Moment>,
@@ -570,14 +595,17 @@ impl Feed<'_> {
 
     /// The playlist as it is now, without ads.
     fn playlist(&mut self) -> Result<MediaPlaylist> {
-        let text = self.fetch_playlist(&self.variant.url)?;
+        let text = match self.fetch_playlist(&self.address.clone()) {
+            Err(error) => return self.elsewhere().ok_or(error),
+            Ok(text) => text,
+        };
         if !self.wants_best && !self.blocks_ads.load(Ordering::Relaxed) {
             if !std::mem::replace(&mut self.plays_ads, true) {
                 self.blocker = self.session.blocker(self.variant);
                 self.shelf.forget_long_segments();
             }
             self.archive.is_used = false;
-            return Ok(hls::parse_media(&text, &self.variant.url));
+            return Ok(hls::parse_media(&text, &self.address));
         }
         self.plays_ads = false;
         // In an ad break, the text after this is that of a copy, which goes on without an end.
@@ -600,7 +628,7 @@ impl Feed<'_> {
         }
         let text = self.blocker.process(&self.client, text);
         self.note_ads(&before);
-        let mut playlist = hls::parse_media(&text, &self.variant.url);
+        let mut playlist = hls::parse_media(&text, &self.address);
         playlist.segments.retain(|segment| !segment.fmp4 || segment.is_live_content());
         let found_gap = std::mem::take(&mut self.archive.found_gap);
         if was_used && !self.has_new(&playlist) {
@@ -608,6 +636,9 @@ impl Feed<'_> {
         }
         let gap = gap(&playlist, self.next.map(|next| next + -self.shift())).max(found_gap);
         let has_new = self.has_new(&playlist);
+        if !has_new && let Some(playlist) = self.elsewhere() {
+            return Ok(playlist);
+        }
         let waits_in_ads = before.showing_ad && playlist.segments.iter().all(|segment| segment.prefetch);
         let is_quiet = !has_new && (was_used || waits_in_ads || self.looks >= QUIET_LOOKS);
         let is_behind = is_quiet && !IS_CLOSE.load(Ordering::Relaxed)
@@ -628,6 +659,48 @@ impl Feed<'_> {
             date_archive(&mut playlist, &String::from_utf8(archive)?);
         }
         playlist.end_list |= has_ended;
+        Ok(playlist)
+    }
+
+    /// Whether the next segment should be here by now, close to the stream.
+    fn is_overdue(&self) -> bool {
+        self.looks + self.refusals >= QUIET_LOOKS_CLOSE
+            && self.moved.is_none_or(|moved| moved.elapsed() > SESSION_RETRY)
+    }
+
+    /// What a new session has, if this one brings nothing in time close to the stream. Further behind, there is time.
+    fn elsewhere(&mut self) -> Option<MediaPlaylist> {
+        let is_close = IS_CLOSE.load(Ordering::Relaxed) && !self.wants_best;
+        if !is_close || self.blocker.status.showing_ad || !self.is_overdue() {
+            return None;
+        }
+        self.moved = Some(Instant::now());
+        let moved = self.session.replacement(&self.client, self.variant).and_then(|address| self.move_to(address));
+        moved
+            .inspect_err(|error| {
+                log::info!("{} in {} has no other session: {error:#}", self.session.channel, self.variant.name)
+            })
+            .ok()
+    }
+
+    /// Goes on with the session whose playlist is at `address`, if it is ahead.
+    ///
+    /// Twitch can leave one session without anything new for many seconds, and others go on.
+    fn move_to(&mut self, address: String) -> Result<MediaPlaylist> {
+        let text = self.fetch_playlist(&address)?;
+        let playlist = hls::parse_media(&text, &address);
+        if !copies::is_free_of_ads(&playlist) {
+            bail!("a new session has ads");
+        }
+        if self.newest_from(&playlist, 0.0).is_none() {
+            bail!("a new session is not ahead");
+        }
+        log::info!("{} in {} goes on in a new session", self.session.channel, self.variant.name);
+        self.address = address;
+        self.blocker = self.session.blocker(self.variant);
+        if let Some(timeline) = self.timeline().as_mut() {
+            timeline.shift = 0.0;
+        }
         Ok(playlist)
     }
 
@@ -1115,6 +1188,8 @@ mod tests {
             blocks_ads: &BLOCKS_ADS,
             plays_ads: false,
             variant,
+            address: variant.url.clone(),
+            moved: None,
             shelf: &shelf,
             next: None,
             head: None,
@@ -1627,6 +1702,35 @@ mod tests {
             assert!(!feed.look().expect("the segments"));
             feed.archive.is_used = true;
             assert!(feed.look().expect("the rest from the archive"));
+            assert_eq!(arrived(shelf), [0, 2, 4, 6, 8, 10]);
+        });
+    }
+
+    #[test]
+    fn a_new_session_goes_on_where_another_one_went_quiet() {
+        const LATER: &str = "#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:00:10.000Z\n#EXTINF:2.000,live\n5.ts\n";
+        let address = serve(|path, connection| match path {
+            "/playlist" => send(connection, "200 OK", PLAYLIST.as_bytes(), 1),
+            "/ads" => send(connection, "200 OK", (PLAYLIST.replace(",live", ",Amazon|1") + LATER).as_bytes(), 1),
+            "/other" => send(connection, "200 OK", (PLAYLIST.to_owned() + LATER).as_bytes(), 1),
+            path => send(connection, "200 OK", &video(path), 1),
+        });
+        follow(&format!("{address}/playlist"), client().expect("a client"), |shelf, feed| {
+            assert!(!feed.look().expect("the segments"));
+            assert!(!feed.is_overdue());
+            for _ in 0..QUIET_LOOKS_CLOSE {
+                assert!(!feed.look().expect("nothing new"));
+            }
+            assert!(feed.is_overdue());
+            (feed.looks, feed.refusals) = (0, QUIET_LOOKS_CLOSE);
+            assert!(feed.is_overdue(), "errors are no better than silence");
+            feed.refusals = 0;
+            assert!(feed.move_to(format!("{address}/playlist")).is_err(), "it is just as quiet");
+            assert!(feed.move_to(format!("{address}/ads")).is_err());
+            // What the quiet session said about its dates means nothing in the new one.
+            feed.timeline().as_mut().expect("a timeline").shift = -20.0;
+            assert!(feed.move_to(format!("{address}/other")).is_ok());
+            assert!(!feed.look().expect("the next segment"));
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8, 10]);
         });
     }
