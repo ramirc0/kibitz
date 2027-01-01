@@ -32,6 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The line for text shows the end of a long draft, where the cursor is. It showed the start.
 - Words below a card in the corner no longer shine through it, such as the name of a channel that is offline.
 - In a small window, the mouse reaches "Close tab" and the other choices after a stream. The controls lay over them as soon as it moved.
+- The cards beside a second picture show only what fits. In small windows, the time of the stream was cut off, and two cards stood in the space for one.
 - On Linux, a playback that is already over no longer asks for a higher priority. Each change of the channel left a refused request in the log.
 
 ## [0.1.4] - 2026-12-31

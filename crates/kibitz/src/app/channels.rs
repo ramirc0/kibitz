@@ -35,6 +35,9 @@ const HEADER: f32 = 112.0;
 /// The least height of a pane in which the headers of two channels have room below each other.
 const TWO_HEADERS: f32 = 300.0;
 
+/// The least width of a pane in which they have room beside each other.
+const TWO_HEADERS_WIDE: f32 = 360.0;
+
 /// The width below which that header has no buttons.
 const NARROW_HEADER: f32 = 620.0;
 
@@ -551,7 +554,8 @@ impl App {
         };
         let mut facts = Vec::new();
         facts.extend((!info.category.is_empty()).then(|| category(info.category.clone(), theme)));
-        facts.extend([viewers(info.viewers, theme), fact(Icon::Uptime, duration(uptime), theme)]);
+        let uptime = fact(Icon::Uptime, duration(uptime), theme).debug_selector(|| "uptime".to_owned());
+        facts.extend([viewers(info.viewers, theme), uptime]);
         (info.title.clone(), facts)
     }
 
@@ -559,15 +563,16 @@ impl App {
         div().flex().items_center().gap(theme.scaled(16.0)).overflow_hidden().children(facts)
     }
 
-    /// What is on in the watched channel, and in the second one.
+    /// What is on in the watched channel, and in the second one if there is room for it.
     pub(super) fn captions(&self, room: Size<f32>, theme: &Theme, cx: &mut Context<Self>) -> Div {
         if px(room.height) < theme.scaled(HEADER) {
             return self.caption_line(theme, cx);
         }
-        let second = self.tabs.iter().position(|tab| Some(&tab.name) == self.second.as_ref());
+        let is_column = px(room.height) >= theme.scaled(TWO_HEADERS);
+        let has_room = is_column || px(room.width) >= theme.scaled(TWO_HEADERS_WIDE);
+        let second = self.tabs.iter().position(|tab| has_room && Some(&tab.name) == self.second.as_ref());
         let shown: Vec<usize> =
             self.tabs.get(self.watched()).map(|_| self.watched()).into_iter().chain(second).collect();
-        let is_column = px(room.height) >= theme.scaled(TWO_HEADERS);
         let width = if is_column { room.width } else { room.width / shown.len().max(1) as f32 };
         let headers = shown.into_iter().map(|index| {
             let part = div().flex().min_w_0().child(self.channel_header(index, width, theme, cx));
@@ -628,7 +633,9 @@ impl App {
             .py(theme.scaled(14.0));
         if px(width) < theme.scaled(NARROW_HEADER) {
             let face = (px(width) >= theme.scaled(WIDTH_WITH_FACE)).then_some(face);
-            return header.children(face).child(texts.child(facts.mt(theme.scaled(6.0))));
+            // The time goes to another line if it does not fit, and that one is out of sight.
+            let facts = facts.when(live.is_some(), |facts| facts.flex_wrap().h(theme.line_height));
+            return header.children(face).child(texts.child(facts.mt(theme.scaled(6.0)).gap_x(theme.scaled(12.0))));
         }
         let can_act = tab.replay.is_none() && index == self.current;
         let buttons = can_act.then(|| self.channel_buttons(tab, theme, cx));
@@ -770,7 +777,7 @@ impl App {
 mod tests {
     use std::time::Duration;
 
-    use chrono::Utc;
+    use chrono::{TimeDelta, Utc};
     use gpui::{TestAppContext, size};
 
     use super::*;
@@ -816,14 +823,37 @@ mod tests {
     fn headers_of_two_channels_have_room_for_their_texts(cx: &mut TestAppContext) {
         let mut trial = Trial::start("", &["ferry", "offline"], cx);
         trial.press("s");
-        for (width, height) in [(1920.0, 1200.0), (1280.0, 800.0)] {
+        for (width, height, count) in [(1920.0, 1200.0, 2), (1920.0, 1040.0, 2), (1280.0, 800.0, 2), (1366.0, 768.0, 1)]
+        {
             trial.cx.simulate_resize(size(px(width), px(height)));
             trial.pass(Duration::from_millis(20));
-            for header in ["header 0", "header 1"] {
-                let header = trial.cx.debug_bounds(header).expect("a header");
+            let headers = ["header 0", "header 1"].map(|header| trial.cx.debug_bounds(header));
+            assert_eq!(headers.iter().flatten().count(), count, "in {width} x {height}");
+            for header in headers.into_iter().flatten() {
                 assert!(header.size.width > px(160.0), "{header:?} in {width} x {height}");
                 assert!(header.bottom() < px(height), "{header:?} in {width} x {height}");
             }
+        }
+    }
+
+    #[gpui::test]
+    fn a_narrow_header_shows_the_whole_time_or_none(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry", "offline"], cx);
+        trial.press("s");
+        trial.app(|app, _, cx| {
+            let since = Some(Utc::now() - TimeDelta::hours(12));
+            app.hear_info("ferry", Info { name: "Ferry".into(), viewers: 45_200, since, ..Info::default() }, cx);
+        });
+        for (width, height) in [(1280.0, 800.0), (1100.0, 800.0), (900.0, 700.0)] {
+            trial.cx.simulate_resize(size(px(width), px(height)));
+            trial.pass(Duration::from_millis(20));
+            let [header, uptime] =
+                ["header 0", "uptime"].map(|name| trial.cx.debug_bounds(name).unwrap_or_else(|| panic!("{name}")));
+            let is_out_of_sight = uptime.top() >= header.bottom();
+            assert!(
+                is_out_of_sight || uptime.right() <= header.right(),
+                "{uptime:?} in {header:?} in {width} x {height}"
+            );
         }
     }
 
