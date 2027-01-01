@@ -73,7 +73,7 @@ impl App {
         if settings::all().any(|setting| setting.path == line.trim()) {
             self.picked = 0;
             let line = format!("{} ", line.trim());
-            return self.input().clone().update(cx, |input, cx| input.set_value(line, window, cx));
+            return self.fill_line(line, window, cx);
         }
         self.obey(&line, window, cx);
     }
@@ -167,9 +167,9 @@ impl App {
         self.ask = Some(ask);
         self.input().clone().update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
-            input.set_value(text, window, cx);
             input.set_masked(is_secret, window, cx);
         });
+        self.fill_line(text, window, cx);
     }
 
     /// Leaves the line for text because the viewer clicked beside it. A value that was typed counts, as in any form.

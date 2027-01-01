@@ -1,7 +1,8 @@
 //! Writing messages: completing emotes and names, answering somebody, and sending.
 
 use gpui::{
-    Context, Div, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    Context, Div, InteractiveElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, point, px,
 };
 use gpui_component::input::Paste;
 
@@ -165,7 +166,7 @@ impl App {
         };
         let text = with_last_word(&self.input().read(cx).value(), &completion.text);
         self.picked = 0;
-        self.input().clone().update(cx, |input, cx| input.set_value(text, window, cx));
+        self.fill_line(text, window, cx);
         true
     }
 
@@ -197,7 +198,7 @@ impl App {
             _ => self.history.newer(&line, false),
         };
         if let Some(message) = found {
-            self.input().clone().update(cx, |input, cx| input.set_value(message, window, cx));
+            self.fill_line(message, window, cx);
         }
     }
 
@@ -206,6 +207,15 @@ impl App {
         for url in self.completions(cx).iter().filter_map(|completion| completion.url.as_ref()) {
             self.chat.fetch(url);
         }
+    }
+
+    /// Puts a text into the line, in the place of what is there.
+    pub(super) fn fill_line(&self, text: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        self.input().clone().update(cx, |input, cx| {
+            input.set_value(text.into(), window, cx);
+            // The line would show the start of a long text, but the cursor is at its end.
+            input.set_scroll_offset(point(Pixels::MIN, px(0.0)), cx);
+        });
     }
 
     /// Starts to write with what the clipboard has, after what is there already.
@@ -249,7 +259,7 @@ impl App {
                 tab.answers = None;
                 tab.draft = SharedString::default();
                 self.history.keep(text.into());
-                self.input().clone().update(cx, |input, cx| input.set_value("", window, cx));
+                self.fill_line("", window, cx);
                 self.in_room(cx, crate::room::Room::follow);
             }
             Err(seconds) => self.refuse(format!("Too fast, wait {seconds} s"), cx),

@@ -360,8 +360,7 @@ impl App {
                 // Its names are too many for this page.
                 Kind::Text(_) if setting.path == PALETTE.path => {
                     self.enter(Mode::Commanding, window, cx);
-                    let line = format!("{} ", setting.path);
-                    self.input().clone().update(cx, |input, cx| input.set_value(line, window, cx));
+                    self.fill_line(format!("{} ", setting.path), window, cx);
                 }
                 Kind::Text(_) => {
                     let text = self.setup.settings.chosen(setting).map(|_| self.setup.settings.text(setting));

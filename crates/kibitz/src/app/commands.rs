@@ -51,7 +51,7 @@ impl App {
         self.choose_warm();
         self.arrive(is_pinned);
         if self.mode == Mode::Writing {
-            self.input().clone().update(cx, |input, cx| input.set_value(draft, window, cx));
+            self.fill_line(draft, window, cx);
         }
     }
 
@@ -102,9 +102,9 @@ impl App {
         self.picked = 0;
         self.input().clone().update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
-            input.set_value(text, window, cx);
             input.focus(window, cx);
         });
+        self.fill_line(text, window, cx);
         cx.notify();
     }
 
@@ -263,7 +263,7 @@ impl App {
         if let Some(offer) = offers.get(self.picked.min(offers.len().saturating_sub(1))) {
             let text = offer.line.clone();
             self.picked = 0;
-            self.input().clone().update(cx, |input, cx| input.set_value(text, window, cx));
+            self.fill_line(text, window, cx);
         }
     }
 
@@ -930,7 +930,7 @@ mod tests {
     #[gpui::test]
     fn no_paste_is_so_long_that_video_waits_for_it(cx: &mut TestAppContext) {
         let mut trial = signed_in("", cx);
-        let mut after = |copied: usize, keys: &str| {
+        let after = |trial: &mut Trial, copied: usize| {
             trial.cx.write_to_clipboard(ClipboardItem::new_string("\u{e9}".repeat(copied)));
             trial.app(|app, _, _| app.refusal = None);
             trial.cx.dispatch_action(Paste);
