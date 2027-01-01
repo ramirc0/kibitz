@@ -112,7 +112,7 @@ impl App {
     }
 
     /// Whether the viewer has just done something, or picks a channel.
-    fn is_busy(&self) -> bool {
+    pub(super) fn is_busy(&self) -> bool {
         self.brief_until.is_some() || self.mode == Mode::Picking
     }
 
@@ -228,10 +228,12 @@ impl App {
         (names.pane, names.edges) = (pane, edges);
     }
 
-    /// The cards over the picture, which has this area.
-    fn cards(&self, room: Bounds<f32>, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let ended = self.ended_card(room.size.height, theme, cx);
-        place(room).children(ended).children(self.corner(room.size.height, theme, cx))
+    /// What the app says over the pane of the picture.
+    fn cards(&self, placed: &Placed, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let height = placed.area.size.height;
+        // A wall has this card over its large picture.
+        let ended = (placed.place.pane == Pane::Picture).then(|| self.ended_card(height, theme, cx)).flatten();
+        place(placed.area).child(self.reports(height, theme)).children(ended).children(self.corner(height, theme, cx))
     }
 
     fn pane(&self, placed: &Placed, controls_above: f32, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -258,11 +260,8 @@ impl App {
             }
             Pane::Picture => {
                 let picture = self.watched_picture(place(fitted(room)).bg(black()), theme, cx);
-                let nudge =
-                    self.nudge(theme).filter(|_| !self.is_busy() && !self.shows_stats && !self.shows_switcher());
-                let picture = picture.children(self.pinned_label(theme)).children(nudge);
                 let controls = self.shows_controls().then(|| self.controls(theme, cx).bottom(px(controls_above)));
-                picture.children(controls).into_any_element()
+                picture.children(self.pinned_label(theme)).children(controls).into_any_element()
             }
             Pane::Wall => area.child(self.wall(size, theme, cx)).into_any_element(),
             Pane::Second => self.second_pane(place(room), theme, cx).into_any_element(),
@@ -286,7 +285,7 @@ impl App {
     }
 
     /// Whether the layout itself says which channels are open.
-    fn shows_switcher(&self) -> bool {
+    pub(super) fn shows_switcher(&self) -> bool {
         let panes = self.layout().panes(self.shape(), self.second.is_some());
         have(panes, |pane| matches!(pane, Pane::Tabs | Pane::Channels | Pane::Stills | Pane::Wall))
     }
@@ -470,13 +469,13 @@ impl Render for App {
         let (placed, controls_above) = self.arranged(&places, &theme);
         let is_bare = placed.iter().any(|placed| placed.is_over);
         let mut panes: Vec<_> = placed.iter().map(|placed| self.pane(placed, controls_above, &theme, cx)).collect();
-        if let Some(picture) = placed.iter().find(|placed| placed.place.pane == Pane::Picture) {
+        if let Some(picture) = placed.iter().find(|placed| matches!(placed.place.pane, Pane::Picture | Pane::Wall)) {
             // Above the chat, and below what comes and goes.
             let is_below = |placed: &Placed| {
                 !placed.is_over || matches!(placed.place.pane, Pane::Second | Pane::Chat(_) | Pane::Mentions)
             };
             let above = placed.iter().take_while(|placed| is_below(placed)).count();
-            panes.insert(above, self.cards(picture.area, &theme, cx).into_any_element());
+            panes.insert(above, self.cards(picture, &theme, cx).into_any_element());
         }
         let beside = placed.iter().filter(|placed| placed.is_beside);
         let edges: Vec<_> = beside.filter_map(|placed| self.edge(placed, &theme, cx)).collect();

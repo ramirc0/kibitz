@@ -273,13 +273,8 @@ impl App {
         if self.shows_page() {
             return parts;
         }
-        if let Some(second) = self.second_picture(theme, cx) {
-            parts.push(second.into_any_element());
-        }
-        if self.shows_stats {
-            parts.push(self.stats(theme).into_any_element());
-        }
-        parts.extend(self.trouble.as_ref().map(|notice| Self::trouble_note(notice, theme).into_any_element()));
+        parts.extend(self.second_picture(theme, cx).map(IntoElement::into_any_element));
+        parts.extend(self.trouble.as_ref().and_then(|notice| cover(notice, theme)).map(IntoElement::into_any_element));
         parts
     }
 
@@ -298,8 +293,21 @@ impl App {
         Some(row.child(corner.child(card)))
     }
 
+    /// What the app says in the other corner of that pane, one below another.
+    pub(super) fn reports(&self, height: f32, theme: &Theme) -> Div {
+        let note = match &self.trouble {
+            Some(Notice::Note(text)) => Some(note(text.clone(), theme)),
+            _ => None,
+        };
+        let nudge = self.nudge(theme).filter(|_| !self.is_busy() && !self.shows_switcher());
+        let has_picture = !matches!(self.trouble, Some(Notice::AdBreak(_)));
+        let stats = (self.shows_stats && has_picture).then(|| self.stats(px(height) < theme.scaled(LOW), theme));
+        let column = div().size_full().flex().flex_col().items_start();
+        column.children(note).children(nudge).children(stats)
+    }
+
     /// The numbers behind the picture.
-    fn stats(&self, theme: &Theme) -> Div {
+    fn stats(&self, is_low: bool, theme: &Theme) -> Div {
         let mut lines = Vec::new();
         let tab = self.tabs.get(self.watched());
         if let Some(facts) = tab.and_then(|tab| tab.picture.as_ref()).map(|picture| &picture.facts) {
@@ -316,7 +324,6 @@ impl App {
         if let Some(change) = self.measurements.changes.last().and_then(|change| change.picture) {
             lines.push(("Last switch", format!("{change:.0} ms")));
         }
-        let is_low = self.areas.picture.get().size.height < theme.scaled(LOW);
         let rows = lines.into_iter().map(|(name, value)| {
             let name = div().min_w_0().truncate().text_color(theme.over_dim).child(name);
             let name = if is_low { name } else { name.w(theme.scaled(124.0)) };
@@ -324,18 +331,17 @@ impl App {
             // Side by side, short names and long values have room in a small picture too.
             if is_low { row.justify_between() } else { row }
         });
-        let stats = div()
+        let stats = card_over(theme)
             .debug_selector(|| "stats".to_owned())
             .max_w(relative(0.85))
-            .absolute()
-            .left(theme.scaled(16.0))
+            .ml(theme.scaled(16.0))
             .px(theme.scaled(16.0))
             .rounded(theme.radius);
         let stats = match is_low {
-            true => stats.top(theme.scaled(6.0)).py(theme.scaled(6.0)).line_height(theme.size * 1.3),
-            false => stats.top(theme.scaled(16.0)).py(theme.scaled(12.0)),
+            true => stats.mt(theme.scaled(6.0)).py(theme.scaled(6.0)).line_height(theme.size * 1.3),
+            false => stats.mt(theme.scaled(16.0)).py(theme.scaled(12.0)),
         };
-        stats.bg(theme.over).text_color(theme.over_text).children(rows)
+        stats.children(rows)
     }
 
     /// The latest alert, what a new recording takes, or that there is another version.
@@ -385,30 +391,6 @@ impl App {
         let panel = panel.child(title).child(facts);
         let panel = panel.children(room.map(|room| bar((room.used as f64 / limit) as f32, theme)));
         Some(panel.into_any_element())
-    }
-
-    fn trouble_note(notice: &Notice, theme: &Theme) -> Div {
-        match notice {
-            Notice::Note(text) => {
-                let note = div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .max_w_full()
-                    .px(theme.scaled(16.0))
-                    .py(theme.scaled(9.0))
-                    .bg(theme.over);
-                let note = note.text_color(theme.over_text).text_size(theme.size).line_height(theme.line_height);
-                note.font_weight(FontWeight::BOLD).child(text.clone())
-            }
-            Notice::AdBreak(time) => {
-                let cover = middle().flex_col().gap(theme.scaled(8.0)).bg(theme.void).text_color(theme.text);
-                let cover = cover.debug_selector(|| "ad-break".to_owned());
-                let time = div().text_color(theme.dim).child(time.clone());
-                cover.child(heading("Ad break", 24.0, theme)).child(time)
-            }
-            Notice::Ended(_) => div().absolute().inset_0().bg(black().opacity(0.65)),
-        }
     }
 
     /// Where to go from a stream that is over, in the middle of a pane with this height. It lies over the controls too.
@@ -893,6 +875,26 @@ fn is_paused(tab: &Tab) -> bool {
     tab.screen.as_ref().is_some_and(|screen| screen.is_paused())
 }
 
+/// Why the picture is not as it should be.
+fn note(text: SharedString, theme: &Theme) -> Div {
+    let note = card_over(theme).debug_selector(|| "trouble".to_owned()).max_w_full().font_weight(FontWeight::BOLD);
+    note.px(theme.scaled(16.0)).py(theme.scaled(9.0)).child(text)
+}
+
+/// What lies over the whole picture while there is none, or while the last one stays.
+fn cover(notice: &Notice, theme: &Theme) -> Option<Div> {
+    match notice {
+        Notice::Note(_) => None,
+        Notice::AdBreak(time) => {
+            let cover = middle().flex_col().gap(theme.scaled(8.0)).bg(theme.void).text_color(theme.text);
+            let cover = cover.debug_selector(|| "ad-break".to_owned());
+            let time = div().text_color(theme.dim).child(time.clone());
+            Some(cover.child(heading("Ad break", 24.0, theme)).child(time))
+        }
+        Notice::Ended(_) => Some(div().absolute().inset_0().bg(black().opacity(0.65))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{Modifiers, TestAppContext};
@@ -1006,6 +1008,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn what_stands_in_the_corner_of_the_picture_covers_nothing_there(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry", "heron"], cx);
+        trial.app(|app, window, cx| app.do_now(Command::Fullscreen, window, cx));
+        for (width, height) in [(1280.0, 800.0), (640.0, 770.0), (640.0, 385.0)] {
+            trial.cx.simulate_resize(gpui::size(px(width), px(height)));
+            trial.pass(Duration::from_millis(20));
+            for shows_stats in [false, true] {
+                trial.app(|app, _, cx| {
+                    app.trouble = Some(Notice::Note("Ad break, lower quality".into()));
+                    app.tabs[1].mentions = 1;
+                    app.shows_stats = shows_stats;
+                    (app.brief_until, app.names_until) = (None, None);
+                    cx.notify();
+                });
+                let parts = ["trouble", "nudge", "stats"].into_iter().take(if shows_stats { 3 } else { 2 });
+                let parts = parts.map(|part| trial.cx.debug_bounds(part).unwrap_or_else(|| panic!("no {part}")));
+                let parts: Vec<_> = parts.collect();
+                assert!(parts.is_sorted_by(|above, below| above.bottom() <= below.top()), "{width}: {parts:?}");
+                assert!(parts[parts.len() - 1].bottom() < px(height), "{width}: {parts:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
     fn the_stats_fit_into_a_small_picture(cx: &mut TestAppContext) {
         let mut trial = Trial::start("", &["ferry"], cx);
         trial.app(|app, window, cx| app.do_now(Command::Stats, window, cx));
@@ -1033,6 +1059,25 @@ mod tests {
             let card = trial.cx.debug_bounds("corner").expect("a card");
             assert!(px(0.0) < card.left() && card.right() < px(width), "{card:?} in {picture:?}");
             assert!(picture.top() < card.top() && card.bottom() < picture.bottom(), "{card:?} in {picture:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn cards_have_more_room_than_one_picture_of_a_wall(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry", "heron", "harbor"], cx);
+        trial.lay_out(WALL);
+        trial.app(|app, window, cx| {
+            app.do_now(Command::Record, window, cx);
+            app.do_now(Command::Stats, window, cx);
+            app.desk.room = Some(recorder::Room { used: 1, free: 2, left: 3 });
+        });
+        trial.cx.simulate_resize(gpui::size(px(640.0), px(385.0)));
+        trial.pass(Duration::from_millis(20));
+        let picture = trial.app(|app, _, _| app.areas.picture.get());
+        assert!(picture.size.height < px(120.0), "{picture:?}");
+        for card in ["corner", "stats"] {
+            let card = trial.cx.debug_bounds(card).expect("a card");
+            assert!(px(0.0) < card.left() && card.right() < px(300.0) && card.bottom() < px(385.0), "{card:?}");
         }
     }
 

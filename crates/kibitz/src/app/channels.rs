@@ -9,8 +9,8 @@ use gpui::{
 };
 
 use super::elements::{
-    card, category, chip, face, fact, heading, middle, name, push, quiet_key, recording_dot, ringed_face, small,
-    viewers,
+    card, card_over, category, chip, face, fact, heading, middle, name, push, quiet_key, recording_dot, ringed_face,
+    small, viewers,
 };
 use super::labels::{Target, clickable};
 use super::panes::screen;
@@ -434,8 +434,7 @@ impl App {
             let label = (!app.tabs.is_empty()).then(|| app.label_over(watched, Some(Icon::Sound), theme));
             let controls = app.shows_controls().then(|| app.controls(theme, cx));
             let picture = app.watched_picture(area.overflow_hidden().bg(black()), theme, cx);
-            let picture = picture.children(label).children(controls);
-            picture.children(app.ended_card(height, theme, cx)).children(app.corner(height, theme, cx))
+            picture.children(label).children(controls).children(app.ended_card(height, theme, cx))
         };
         if others.is_empty() {
             return large(self, area.relative(), size.height, cx);
@@ -742,27 +741,20 @@ impl App {
 
     /// The channels that mentioned the viewer, for a layout without tabs.
     pub(super) fn nudge(&self, theme: &Theme) -> Option<Div> {
+        let gap = theme.scaled(9.0);
         let named: Vec<_> = (0..self.tabs.len())
             .filter(|index| self.tabs[*index].mentions > 0)
-            .flat_map(|index| {
+            .map(|index| {
                 let number = div().text_color(theme.over_dim).child((index + 1).to_string());
-                [number, name(self.tabs[index].title(), theme)].into_iter().chain(self.marks(index, theme))
+                let named =
+                    div().flex().items_center().gap(gap).child(number).child(name(self.tabs[index].title(), theme));
+                named.children(self.marks(index, theme))
             })
             .collect();
         (!named.is_empty()).then(|| {
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .flex()
-                .items_center()
-                .gap(theme.scaled(9.0))
-                .px(theme.scaled(12.0))
-                .py(theme.scaled(5.0))
-                .bg(theme.over)
-                .text_color(theme.over_text)
-                .text_size(theme.size)
-                .children(named)
+            let nudge =
+                card_over(theme).debug_selector(|| "nudge".to_owned()).max_w_full().flex().flex_wrap().gap_x(gap);
+            nudge.px(theme.scaled(12.0)).py(theme.scaled(5.0)).children(named)
         })
     }
 

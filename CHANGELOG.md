@@ -36,7 +36,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - In a small window, "Close tab" and the other choices after a stream fit, and the mouse reaches them. They were cut off, and the controls lay over them as soon as it moved.
 - In a low window, the card of a chatter keeps its keys in sight. Its list of messages gets shorter instead.
 - The card of a new recording and the statistics fit over a small picture. Their lower end was cut off.
-- In fullscreen, the cards lie above the chat. In small windows, it covered them.
+- In fullscreen, the cards and the statistics lie above the chat. In small windows, it covered them.
+- Notes over the picture such as "Ad break", mentions in other channels and the statistics stand one below another. They covered each other.
 - A long name breaks onto the next line in a narrow chat. It ran over the edge.
 - In small windows, the status line has room for what Kibitz says, such as "1 message copied", and for the keys you have typed. A long name left none.
 - The cards beside a second picture show only what fits. In small windows, the time of the stream was cut off, and two cards stood in the space for one.
