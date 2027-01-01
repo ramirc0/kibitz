@@ -167,11 +167,13 @@ impl Options {
         let mut found = Vec::new();
         for (page, headings) in PAGES {
             let settings = headings.iter().flat_map(|(_, settings)| *settings).filter(|setting| self.offers(setting));
-            let mut settings = settings.filter(|setting| is_wanted(setting.name) || is_wanted(page)).peekable();
-            if settings.peek().is_some() {
+            let settings = settings.filter(|setting| is_wanted(setting.name) || is_wanted(page));
+            let version = (*page == "Updates" && (is_wanted("version") || is_wanted(page))).then_some(Row::Version);
+            let mut rows = version.into_iter().chain(settings.map(|setting| Row::Setting(setting))).peekable();
+            if rows.peek().is_some() {
                 found.push(Row::Heading(page));
             }
-            found.extend(settings.map(|setting| Row::Setting(setting)));
+            found.extend(rows);
         }
         for (group, commands) in &GROUPS {
             let mut commands = commands.iter().filter(|command| is_wanted(&command.does())).peekable();
@@ -995,6 +997,17 @@ mod tests {
         assert!(options.turn("K", 0) && options.turn("K", 0));
         assert_eq!(options.page, PAGES.len() - 1);
         assert!(!options.turn("L", 0) && !options.turn("H", 0));
+    }
+
+    #[test]
+    fn a_search_finds_the_version_that_runs() {
+        let mut options = Options::default();
+        let mut finds = |wanted: &str| {
+            options.look_for(wanted, 0);
+            options.rows(0).contains(&Row::Version)
+        };
+        assert!(finds("Update") && finds("version"));
+        assert!(!finds("layout"));
     }
 
     #[test]
