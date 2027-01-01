@@ -41,7 +41,8 @@ mod tests {
     use gpui::TestAppContext;
 
     use crate::Arguments;
-    use crate::app::trial::Trial;
+    use crate::app::trial::{Trial, start_in};
+    use crate::setup::Setup;
 
     #[gpui::test]
     fn a_restart_brings_back_channels_and_sound(cx: &mut TestAppContext) {
@@ -75,6 +76,17 @@ mod tests {
         assert_eq!(opened(&["tide"], true), ("ferry harbor tide".to_owned(), 2));
         assert_eq!(opened(&[], false), (String::new(), 0), "the settings count for any other start");
         assert_eq!(opened(&["tide", "ferry"], false), ("tide ferry".to_owned(), 0));
+    }
+
+    #[test]
+    fn a_restart_goes_on_without_a_theme_that_is_gone() {
+        let nowhere = std::env::temp_dir().join("no-such-folder");
+        let setup = Setup::open(&nowhere, gpui::FontFallbacks::from_fonts(Vec::new())).expect("a setup");
+        let mut start = start_in(&nowhere, &[]);
+        start.theme = Some("gone".into());
+        assert!(start.check(&setup).is_err(), "whoever types a name wants to hear that");
+        start.resumes = true;
+        start.check(&setup).expect("a start");
     }
 
     #[gpui::test]

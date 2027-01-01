@@ -122,12 +122,15 @@ pub struct Start {
 }
 
 impl Start {
-    /// Finds names that nothing has.
+    /// Finds names that nothing has. A restart goes on without them, because nobody would read the error.
     ///
     /// # Errors
     ///
     /// Fails if there is no such layout or theme.
     pub fn check(&self, setup: &Setup) -> Result<()> {
+        if self.resumes {
+            return Ok(());
+        }
         let has_name = |name: &Option<SharedString>, known: Vec<&SharedString>| match name {
             Some(name) => known.contains(&name).then_some(()).with_context(|| format!("no {name}")),
             None => Ok(()),

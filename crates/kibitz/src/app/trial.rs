@@ -43,18 +43,7 @@ impl Trial {
 
         let setup = Setup::open(&folder, FontFallbacks::from_fonts(Vec::new())).expect("a setup");
         assert!(setup.mistakes.is_empty(), "{:?}", setup.mistakes);
-        let start = Start {
-            channels: channels.iter().map(|name| (*name).to_owned()).collect(),
-            layout: None,
-            theme: None,
-            is_muted: false,
-            volume: None,
-            resumes: false,
-            memory: Memory::open(folder.join("remembered.kdl")),
-            cache: folder.join("cache"),
-            calls: mpsc::unbounded().0,
-            program: Program::running(),
-        };
+        let start = start_in(&folder, channels);
         // The app has threads of its own, which wake its tasks.
         cx.executor().allow_parking();
         cx.update(gpui_component::init);
@@ -98,6 +87,22 @@ impl Trial {
         self.cx.executor().advance_clock(time);
         self.cx.update(|window, cx| window.simulate_next_frame(cx));
         self.cx.run_until_parked();
+    }
+}
+
+/// What an app in this folder starts with.
+pub fn start_in(folder: &Path, channels: &[&str]) -> Start {
+    Start {
+        channels: channels.iter().map(|name| (*name).to_owned()).collect(),
+        layout: None,
+        theme: None,
+        is_muted: false,
+        volume: None,
+        resumes: false,
+        memory: Memory::open(folder.join("remembered.kdl")),
+        cache: folder.join("cache"),
+        calls: mpsc::unbounded().0,
+        program: Program::running(),
     }
 }
 
