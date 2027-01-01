@@ -556,6 +556,8 @@ impl Room {
         let text = if line.is_action { line.name.clone() } else { format!("{}:", line.name).into() };
         let name = div()
             .id(("name", number))
+            .debug_selector(|| "author".to_owned())
+            .min_w_0()
             .font(theme.name_font.clone())
             .text_size(theme.size + theme.name_growth)
             .text_color(color)
@@ -1062,6 +1064,28 @@ mod tests {
         cx.run_until_parked();
         let row = window.read_with(cx, |room, _| room.cursor_area.get()).expect("an open window");
         assert!(row.size.height >= px(60.0), "{row:?}");
+    }
+
+    #[gpui::test]
+    fn a_long_name_stays_inside_a_narrow_chat(cx: &mut gpui::TestAppContext) {
+        let theme =
+            Theme::read(include_str!("../files/themes/quiet.kdl"), &gpui::FontFallbacks::from_fonts(Vec::new()));
+        cx.update(|cx| {
+            cx.set_global(theme.expect("a theme that ships"));
+            cx.set_global(Settings::default());
+            cx.set_global(Images::default());
+        });
+        let size = gpui::size(px(240.0), px(400.0));
+        let window = cx.open_window(size, |_, _| {
+            let said = Line { pieces: vec![Piece::Word("a".into())], ..line("a".to_owned()) };
+            let mut room = Room::new(Kind::Single);
+            room.add(Line { name: "W".repeat(25).into(), ..said }, KEPT);
+            room
+        });
+        cx.run_until_parked();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let name = cx.debug_bounds("author").expect("a name");
+        assert!(name.right() <= size.width, "{name:?}");
     }
 
     #[gpui::test]
