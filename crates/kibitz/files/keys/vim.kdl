@@ -1,6 +1,6 @@
 // Keys as they are typed in a row, and what they do. A number before them counts, unless it starts with a digit
 // that has a command. The player has the keys of mpv.
-// `y` takes a motion after it: `yy` copies a message, `y5k` five of them, `y2b` saves the last two
+// `y` takes a motion after it: `yy` copies a message, `y5k` five more above it, `y2b` saves the last two
 // minutes, and `y'a` everything since the mark `a`.
 
 "g t" "next-channel"

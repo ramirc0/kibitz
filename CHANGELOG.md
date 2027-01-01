@@ -13,6 +13,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The command `restart` starts Kibitz again with the same channels and the same sound. While something records, it says so and does nothing.
 - `kibitz --volume 30` starts with that volume, and `kibitz --version` prints the version.
 
+### Changed
+
+- A copied message is only what was written, so you can paste it into chat. The name of its author came along. Several messages keep their names.
+
 ### Fixed
 
 - "Launch at login" and `kibitz record` start the newest version after an update. With Nix, they went on with the old one until its files were deleted.

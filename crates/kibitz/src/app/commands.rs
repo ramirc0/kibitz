@@ -741,7 +741,7 @@ impl App {
     }
 
     fn copy_text(&mut self, text: Option<String>, cx: &mut Context<Self>) {
-        let Some(text) = text else { return self.refuse("Nothing to copy", cx) };
+        let Some(text) = text.filter(|text| !text.is_empty()) else { return self.refuse("Nothing to copy", cx) };
         let lines = text.lines().count();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.say(format!("{lines} {} copied", if lines == 1 { "message" } else { "messages" }), cx);

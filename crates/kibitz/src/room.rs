@@ -455,12 +455,19 @@ impl Room {
         self.text_between(from, self.away_from(from, steps).unwrap_or(from))
     }
 
-    /// The text of the messages from one number to another one, the oldest first.
+    /// The text of the messages from one number to another one, the oldest first. Several have the names of their
+    /// authors. One alone has none, so that it can be written again.
     fn text_between(&self, one: usize, other: usize) -> Option<String> {
         let lines = (one.min(other)..=one.max(other)).filter(|number| self.shows(*number));
-        let lines = lines.map(|number| &self.lines[number - self.first()]);
-        let lines: Vec<String> = lines.map(|line| format!("{}: {}", line.name, line.text)).collect();
-        (!lines.is_empty()).then(|| lines.join("\n"))
+        let lines: Vec<&Line> = lines.map(|number| &self.lines[number - self.first()]).collect();
+        if let [line] = lines[..] {
+            return Some(line.content().to_owned());
+        }
+        let with_name = |line: &&Line| match line.text.as_str() {
+            "" => line.content().to_owned(),
+            text => format!("{}: {text}", line.name),
+        };
+        (!lines.is_empty()).then(|| lines.iter().map(with_name).collect::<Vec<_>>().join("\n"))
     }
 
     /// Whether a rule or a moderator took a message away.
@@ -759,7 +766,7 @@ mod tests {
         room.add(sent(8), KEPT);
         assert_eq!((room.left_at, room.newer()), (Some(5), 1));
         room.show_until(Some(3));
-        assert_eq!(room.text(0).as_deref(), Some("nightferry: 3"));
+        assert_eq!(room.text(0).as_deref(), Some("3"));
     }
 
     #[test]
@@ -798,7 +805,7 @@ mod tests {
             line.pieces = vec![Piece::Link("https://spam.example".into())];
         });
         room.hides_deleted = true;
-        assert_eq!((room.text(0).as_deref(), room.nearest_link()), (Some("nightferry: b"), None));
+        assert_eq!((room.text(0).as_deref(), room.nearest_link()), (Some("b"), None));
         room.go_to_oldest();
         assert_eq!(picked(&room), "a");
         assert_eq!(room.text(1).as_deref(), Some("nightferry: a\nnightferry: b"));
@@ -823,14 +830,14 @@ mod tests {
             room.add(Line { sent, ..line(sent.to_string()) }, KEPT);
         }
         room.show_until(Some(2));
-        assert_eq!(room.text(0).as_deref(), Some("nightferry: 2"));
+        assert_eq!(room.text(0).as_deref(), Some("2"));
         room.add(Line { sent: 5, ..line("5".to_owned()) }, KEPT);
-        assert_eq!(room.text(0).as_deref(), Some("nightferry: 2"));
+        assert_eq!(room.text(0).as_deref(), Some("2"));
         assert_eq!(room.list.item_count(), 3);
         room.show_until(Some(4));
-        assert_eq!(room.text(0).as_deref(), Some("nightferry: 4"));
+        assert_eq!(room.text(0).as_deref(), Some("4"));
         room.show_until(None);
-        assert_eq!((room.text(0).as_deref(), room.list.item_count()), (Some("nightferry: 5"), 6));
+        assert_eq!((room.text(0).as_deref(), room.list.item_count()), (Some("5"), 6));
     }
 
     #[test]
@@ -842,7 +849,7 @@ mod tests {
         room.show_until(Some(2));
         let id = "local-1".to_owned();
         room.add(Line { id, sent: 6, ..line("mine".to_owned()) }, KEPT);
-        assert_eq!(room.text(0).as_deref(), Some("nightferry: mine"));
+        assert_eq!(room.text(0).as_deref(), Some("mine"));
         // Twitch may say that it did not take the message.
         room.add(Line { sent: 7, notice: Some("Slow mode".into()), ..Line::default() }, KEPT);
         assert_eq!((room.shown, room.list.item_count()), (5, 5));
@@ -920,9 +927,19 @@ mod tests {
     fn copying_takes_the_messages_in_order() {
         let mut room = room(["a", "b", "c"].map(str::to_owned));
         room.move_by(-1);
-        assert_eq!(room.text(0).expect("a text"), "nightferry: c");
+        assert_eq!(room.text(0).expect("a text"), "c", "its words alone can be written again");
         assert_eq!(room.text(-1).expect("a text"), "nightferry: b\nnightferry: c");
         assert_eq!(room.text(-9).expect("a text").lines().count(), 3);
+        room.pick_several();
+        assert_eq!(room.take_picked().as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn what_twitch_says_can_be_copied() {
+        let mut room = room(["a"].map(str::to_owned));
+        room.add(Line { notice: Some("nightferry subscribed".into()), ..line(String::new()) }, KEPT);
+        assert_eq!(room.text(0).as_deref(), Some("nightferry subscribed"));
+        assert_eq!(room.text(-1).as_deref(), Some("nightferry: a\nnightferry subscribed"));
     }
 
     #[test]

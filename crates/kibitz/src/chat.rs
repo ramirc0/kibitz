@@ -175,6 +175,14 @@ impl Line {
         self.id.starts_with("local-") || (self.id.is_empty() && self.notice.is_some())
     }
 
+    /// What was written, or what Twitch says where nobody wrote anything.
+    pub fn content(&self) -> &str {
+        match &self.notice {
+            Some(notice) if self.text.is_empty() => notice,
+            _ => &self.text,
+        }
+    }
+
     /// The message to answer when somebody replies to this one.
     pub fn as_target(&self) -> ReplyTarget {
         ReplyTarget {

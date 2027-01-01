@@ -169,7 +169,7 @@ const ENTRIES = [
 {"link":"keys.html#grammar","place":"Keys and commands › Counts and motions","text":"5k Five messages up"},
 {"link":"keys.html#grammar","place":"Keys and commands › Counts and motions","text":"3b Three minutes back"},
 {"link":"keys.html#grammar","place":"Keys and commands › Counts and motions","text":"yy Copy the message"},
-{"link":"keys.html#grammar","place":"Keys and commands › Counts and motions","text":"y5k Copy five messages"},
+{"link":"keys.html#grammar","place":"Keys and commands › Counts and motions","text":"y5k Copy the message and five above it, with their names"},
 {"link":"keys.html#grammar","place":"Keys and commands › Counts and motions","text":"y2b Save the last two minutes as a clip"},
 {"link":"keys.html#change","place":"Keys and commands › Changing keys","text":""},
 {"link":"keys.html#change","place":"Keys and commands › Changing keys","text":"Press Enter on a key in the settings, or write it into keys.kdl . nothing frees a key. r resets one command, and “Restore defaults” resets all of them. Your old file then stays as keys.kdl.bak ."},
