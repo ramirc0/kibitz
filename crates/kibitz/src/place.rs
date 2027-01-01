@@ -72,7 +72,7 @@ impl Place {
         let found = version_of(&program).with_context(|| format!("Version {version} does not run on this system"))?;
         ensure!(found == *version, "The package of version {version} holds version {found}");
         File::open(&program)?.sync_all()?;
-        replace(&self.0, &new, workshop).with_context(|| format!("{} cannot be replaced", self.0.display()))
+        replace(&self.0, &new).with_context(|| format!("{} cannot be replaced", self.0.display()))
     }
 
     /// Removes what an installation has left behind.
@@ -118,13 +118,14 @@ fn unpack(package: &Path, folder: &Path) -> Result<PathBuf> {
     Ok(folder.join("Kibitz.app"))
 }
 
-/// Puts the new program in the place of the old one, and does the same with the licenses beside it.
+/// Puts the new program in the place of the old one, and does the same with its licenses in the folder beside it.
 #[cfg(target_os = "linux")]
-fn replace(old: &Path, new: &Path, workshop: &Path) -> Result<()> {
+fn replace(old: &Path, new: &Path) -> Result<()> {
     fs::rename(new, old)?;
     let (old, new) = (old.with_file_name("licenses"), new.with_file_name("licenses"));
     if old.join("Kibitz.txt").is_file() {
-        let replaced = fs::rename(&old, workshop.join("licenses")).and_then(|()| fs::rename(&new, &old));
+        let put_there = |file: fs::DirEntry| fs::rename(file.path(), old.join(file.file_name()));
+        let replaced = fs::read_dir(new).and_then(|mut files| files.try_for_each(|file| put_there(file?)));
         replaced.unwrap_or_else(|error| log::warn!("{} is not of this version: {error}", old.display()));
     }
     Ok(())
@@ -132,7 +133,7 @@ fn replace(old: &Path, new: &Path, workshop: &Path) -> Result<()> {
 
 /// Swaps the two bundles, so there is no moment without an app.
 #[cfg(target_os = "macos")]
-fn replace(old: &Path, new: &Path, _: &Path) -> Result<()> {
+fn replace(old: &Path, new: &Path) -> Result<()> {
     let [old, new] = [old, new].map(|path| CString::new(path.as_os_str().as_bytes()));
     // SAFETY: both paths end with a zero and outlive the call.
     let state = unsafe { libc::renamex_np(new?.as_ptr(), old?.as_ptr(), libc::RENAME_SWAP) };
@@ -211,6 +212,9 @@ mod tests {
         std::os::unix::fs::symlink(program_in(&place.0), &link).expect("a link");
         assert_eq!(Place::of(&link), Some(place.clone()));
 
+        let licenses = program_in(&place.0).with_file_name("licenses");
+        fs::write(licenses.join("Other.txt"), "of another program").expect("a file");
+
         let mut shares = Vec::new();
         let package = listed(pack("0.2.0", "echo kibitz 0.2.0"));
         place.install(&package, &Version::new(0, 2, 0), 0, |share| shares.push(share)).expect("an installation");
@@ -218,8 +222,8 @@ mod tests {
         assert_eq!(version_of(&link).expect("a version"), Version::new(0, 2, 0));
         assert!(shares.is_sorted() && shares.last() == Some(&1.0), "{shares:?}");
         if cfg!(target_os = "linux") {
-            let licenses = program_in(&place.0).with_file_name("licenses/Kibitz.txt");
-            assert_eq!(fs::read_to_string(licenses).expect("a file"), "0.2.0");
+            assert_eq!(fs::read_to_string(licenses.join("Kibitz.txt")).expect("a file"), "0.2.0");
+            assert!(licenses.join("Other.txt").exists());
         }
         place.tidy();
         assert!(!place.workshop().exists());
