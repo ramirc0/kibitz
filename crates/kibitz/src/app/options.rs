@@ -42,8 +42,11 @@ const COLUMN: f32 = 860.0;
 /// The width from which the file shows beside all options.
 const WIDE: f32 = 1100.0;
 
-/// The height from which the picture shows below the names of the pages.
-const HIGH: f32 = 640.0;
+/// The height of the name of a page in their column.
+const PAGE_NAME: f32 = 32.0;
+
+/// The height from which the picture shows below the names of the pages, without these names.
+const HIGH: f32 = 312.0;
 
 /// Where the viewer is on the page with all options.
 #[derive(Default)]
@@ -689,7 +692,7 @@ impl App {
     fn page_names(&self, options: &Options, width: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let shelf_width = if px(width) < theme.scaled(1000.0) { 200.0 } else { 224.0 };
         let entry = |id: &'static str| {
-            let entry = div().id(id).flex().items_center().gap(theme.scaled(10.0)).h(theme.scaled(32.0));
+            let entry = div().id(id).flex().items_center().gap(theme.scaled(10.0)).h(theme.scaled(PAGE_NAME));
             let entry = entry.mx(theme.scaled(6.0)).px(theme.scaled(12.0)).rounded(theme.radius);
             entry.cursor_pointer().hover(|entry| entry.bg(theme.picked))
         };
@@ -699,6 +702,7 @@ impl App {
         let search = if is_asked { self.left_by_a_click(search, cx) } else { search };
         let names = PAGES.iter().enumerate().map(|(place, (page, _))| {
             let row = entry(page).on_click(cx.listener(move |app, _, _, cx| app.turn_options_to(place, cx)));
+            let row = row.debug_selector(move || format!("page {place}"));
             let row = row.children(icon_of(page).map(|sign| icon(sign, theme.scaled(16.0))));
             if place == options.page && options.wanted.is_empty() {
                 row.bg(theme.picked).child(name(*page, theme))
@@ -713,6 +717,8 @@ impl App {
             .mb(theme.scaled(12.0))
             .on_click(cx.listener(|app, _, window, cx| app.press_on_options("/", window, cx)));
         let advanced = entry("advanced")
+            .debug_selector(|| "advanced".to_owned())
+            .flex_none()
             .mt(theme.scaled(14.0))
             .child(icon(Icon::Advanced, theme.scaled(16.0)))
             .child("Advanced")
@@ -723,23 +729,18 @@ impl App {
                 app.press_on_options("a", window, cx);
                 cx.notify();
             }));
-        let names = div()
-            .id("pages")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .pt(theme.scaled(14.0))
-            .child(search)
-            .children(names)
-            .child(advanced);
-        let has_picture = self.size.height > theme.scaled(HIGH) && !self.tabs.is_empty();
+        let names =
+            div().id("pages").min_h_0().overflow_y_scroll().pt(theme.scaled(14.0)).child(search).children(names);
+        let high = theme.scaled(HIGH + PAGE_NAME * PAGES.len() as f32);
+        let has_picture = self.size.height > high && !self.tabs.is_empty();
         let picture = has_picture.then(|| {
             let area =
                 div().relative().flex_none().w_full().h(theme.scaled(shelf_width) * (9.0 / 16.0)).overflow_hidden();
-            self.watched_picture(area.bg(black()), theme, cx)
+            self.watched_picture(area.bg(black()).debug_selector(|| "page picture".to_owned()), theme, cx)
         });
         let shelf = div().flex_none().w(theme.scaled(shelf_width)).h_full().flex().flex_col().bg(theme.shelf);
-        shelf.child(names).children(picture)
+        let shelf = shelf.debug_selector(|| "pages".to_owned());
+        shelf.child(names).child(advanced).child(div().flex_1()).children(picture)
     }
 
     /// The file as the choices make it, with the line of the option under the cursor.
@@ -1084,6 +1085,33 @@ mod tests {
                 }
             }
             trial.press("J");
+        }
+    }
+
+    #[gpui::test]
+    fn the_names_of_the_pages_leave_room_for_what_is_below(cx: &mut gpui::TestAppContext) {
+        for settings in ["", "theme.font-size 11", "theme.font-size 24"] {
+            let mut trial = crate::app::trial::Trial::start(settings, &["ferry"], cx);
+            trial.app(|app, _, _| app.show_options());
+            let mut pictures = 0;
+            for height in (300_u16..1700).step_by(50) {
+                trial.cx.simulate_resize(gpui::size(px(1700.0), px(height.into())));
+                trial.pass(std::time::Duration::from_millis(20));
+                let mut bounds = |part: String| trial.cx.debug_bounds(part.leak());
+                let last = bounds(format!("page {}", PAGES.len() - 1)).expect("a page");
+                let advanced = bounds("advanced".to_owned()).expect("a switch");
+                let pages = bounds("pages".to_owned()).expect("the pages");
+                let seen = format!("{settings:?}, {height}: {last:?}, {advanced:?} in {pages:?}");
+                assert!(advanced.bottom() <= pages.bottom(), "{seen}");
+                if let Some(picture) = bounds("page picture".to_owned()) {
+                    pictures += 1;
+                    assert!(
+                        last.bottom() <= advanced.top() && advanced.bottom() <= picture.top(),
+                        "{picture:?}, {seen}"
+                    );
+                }
+            }
+            assert!(pictures > 0, "{settings:?}");
         }
     }
 
