@@ -228,13 +228,15 @@ impl App {
         (names.pane, names.edges) = (pane, edges);
     }
 
+    /// The cards over the picture, which has this area.
+    fn cards(&self, room: Bounds<f32>, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let ended = self.ended_card(room.size.height, theme, cx);
+        place(room).children(ended).children(self.corner(room.size.height, theme, cx))
+    }
+
     fn pane(&self, placed: &Placed, controls_above: f32, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let room = placed.area;
         let size = room.size;
-        let place = |room: Bounds<f32>| {
-            let area = div().absolute().left(px(room.origin.x)).top(px(room.origin.y));
-            area.w(px(room.size.width)).h(px(room.size.height)).overflow_hidden()
-        };
         let area = place(room);
         let is_over = placed.is_over;
         match &placed.place.pane {
@@ -260,9 +262,7 @@ impl App {
                     self.nudge(theme).filter(|_| !self.is_busy() && !self.shows_stats && !self.shows_switcher());
                 let picture = picture.children(self.pinned_label(theme)).children(nudge);
                 let controls = self.shows_controls().then(|| self.controls(theme, cx).bottom(px(controls_above)));
-                let ended = self.ended_card(size.height, theme, cx).map(|card| place(room).child(card));
-                let corner = self.corner(theme, cx).map(|card| place(fitted(room)).child(card));
-                div().child(picture.children(controls)).children(ended).children(corner).into_any_element()
+                picture.children(controls).into_any_element()
             }
             Pane::Wall => area.child(self.wall(size, theme, cx)).into_any_element(),
             Pane::Second => self.second_pane(place(room), theme, cx).into_any_element(),
@@ -469,13 +469,27 @@ impl Render for App {
         let places = self.places(&theme);
         let (placed, controls_above) = self.arranged(&places, &theme);
         let is_bare = placed.iter().any(|placed| placed.is_over);
-        let panes: Vec<_> = placed.iter().map(|placed| self.pane(placed, controls_above, &theme, cx)).collect();
+        let mut panes: Vec<_> = placed.iter().map(|placed| self.pane(placed, controls_above, &theme, cx)).collect();
+        if let Some(picture) = placed.iter().find(|placed| placed.place.pane == Pane::Picture) {
+            // Above the chat, and below what comes and goes.
+            let is_below = |placed: &Placed| {
+                !placed.is_over || matches!(placed.place.pane, Pane::Second | Pane::Chat(_) | Pane::Mentions)
+            };
+            let above = placed.iter().take_while(|placed| is_below(placed)).count();
+            panes.insert(above, self.cards(picture.area, &theme, cx).into_any_element());
+        }
         let beside = placed.iter().filter(|placed| placed.is_beside);
         let edges: Vec<_> = beside.filter_map(|placed| self.edge(placed, &theme, cx)).collect();
         let labels = self.labels(&theme, cx);
         let frame = if is_bare { frame.bg(black()) } else { frame };
         frame.children(panes).children(edges).children(self.boxes(&theme, cx)).children(labels)
     }
+}
+
+/// A part of the window with this area.
+fn place(room: Bounds<f32>) -> Div {
+    let area = div().absolute().left(px(room.origin.x)).top(px(room.origin.y));
+    area.w(px(room.size.width)).h(px(room.size.height)).overflow_hidden()
 }
 
 /// A part that can be clicked while something is typed elsewhere.

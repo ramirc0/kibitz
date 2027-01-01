@@ -435,7 +435,7 @@ impl App {
             let controls = app.shows_controls().then(|| app.controls(theme, cx));
             let picture = app.watched_picture(area.overflow_hidden().bg(black()), theme, cx);
             let picture = picture.children(label).children(controls);
-            picture.children(app.ended_card(height, theme, cx)).children(app.corner(theme, cx))
+            picture.children(app.ended_card(height, theme, cx)).children(app.corner(height, theme, cx))
         };
         if others.is_empty() {
             return large(self, area.relative(), size.height, cx);

@@ -44,7 +44,7 @@ pub(super) const CONTROLS_HEIGHT: f32 = 74.0;
 /// The width of a picture below which the controls keep only what matters most.
 const NARROW: f32 = 480.0;
 
-/// The height of a pane below which the card about a stream that is over says less.
+/// The height of a picture below which what lies over it takes less room.
 const LOW: f32 = 260.0;
 
 /// The width of the second picture, as a share of the large one.
@@ -280,16 +280,18 @@ impl App {
         parts
     }
 
-    /// The card in the corner of the picture. It lies over the controls, because there may be no room beside them.
-    pub(super) fn corner(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let card = self.corner_card(theme, cx)?;
+    /// The card in the corner of a pane with this height. It lies over the controls, because there may be no room beside
+    /// them.
+    pub(super) fn corner(&self, height: f32, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let is_low = px(height) < theme.scaled(LOW);
+        let card = self.corner_card(is_low, theme, cx)?;
         let is_at_left = self.layout().has_chat_over_picture(self.shape());
         let row = div().absolute().left(theme.scaled(16.0)).right(theme.scaled(16.0)).flex();
         let row = match is_at_left {
             true => row.top(theme.scaled(44.0)),
-            false => row.top(theme.scaled(16.0)).justify_end(),
+            false => row.top(theme.scaled(if is_low { 8.0 } else { 16.0 })).justify_end(),
         };
-        let corner = div().w(theme.scaled(400.0)).max_w_full().debug_selector(|| "corner".to_owned());
+        let corner = div().occlude().w(theme.scaled(400.0)).max_w_full().debug_selector(|| "corner".to_owned());
         Some(row.child(corner.child(card)))
     }
 
@@ -311,27 +313,30 @@ impl App {
         if let Some(change) = self.measurements.changes.last().and_then(|change| change.picture) {
             lines.push(("Last switch", format!("{change:.0} ms")));
         }
+        let is_low = self.areas.picture.get().size.height < theme.scaled(LOW);
         let rows = lines.into_iter().map(|(name, value)| {
-            div()
-                .flex()
-                .gap(theme.scaled(16.0))
-                .child(div().w(theme.scaled(124.0)).min_w_0().truncate().text_color(theme.over_dim).child(name))
-                .child(div().flex_none().child(value))
+            let name = div().min_w_0().truncate().text_color(theme.over_dim).child(name);
+            let name = if is_low { name } else { name.w(theme.scaled(124.0)) };
+            let row = div().flex().gap(theme.scaled(16.0)).child(name).child(div().flex_none().child(value));
+            // Side by side, short names and long values have room in a small picture too.
+            if is_low { row.justify_between() } else { row }
         });
         let stats = div()
             .debug_selector(|| "stats".to_owned())
             .max_w(relative(0.85))
             .absolute()
             .left(theme.scaled(16.0))
-            .top(theme.scaled(16.0))
             .px(theme.scaled(16.0))
-            .py(theme.scaled(12.0))
             .rounded(theme.radius);
+        let stats = match is_low {
+            true => stats.top(theme.scaled(6.0)).py(theme.scaled(6.0)).line_height(theme.size * 1.3),
+            false => stats.top(theme.scaled(16.0)).py(theme.scaled(12.0)),
+        };
         stats.bg(theme.over).text_color(theme.over_text).children(rows)
     }
 
     /// The latest alert, what a new recording takes, or that there is another version.
-    fn corner_card(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn corner_card(&self, is_low: bool, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some((alert, _)) = &self.shown_alert {
             let info = alert.channel.as_ref().and_then(|channel| self.known.get(channel.as_ref()));
             let face = info.map(|info| face(Some(info), &info.name, theme.scaled(46.0), theme, cx));
@@ -360,19 +365,22 @@ impl App {
         let room = self.desk.room;
         rows.extend(room.map(|room| ("Space left", gigabytes(room.left as f64))));
         let rows = rows.into_iter().map(|(fact, value)| {
-            div()
-                .flex()
-                .gap(theme.scaled(16.0))
-                .child(div().w(theme.scaled(80.0)).text_color(theme.over_dim).child(fact))
-                .child(value)
+            let fact = div().flex_none().text_color(theme.over_dim).child(fact);
+            let fact = if is_low { fact } else { fact.w(theme.scaled(80.0)) };
+            div().flex().flex_none().gap(theme.scaled(if is_low { 8.0 } else { 16.0 })).child(fact).child(value)
         });
         let limit = self.setup.settings.amount(&LIMIT) * 1e9;
-        let title = heading(format!("Recording {}", self.display_name(channel)), 16.0, theme);
-        let panel = card_over(theme).px(theme.scaled(18.0)).py(theme.scaled(15.0));
-        let panel = panel
-            .child(div().flex().items_center().gap(theme.scaled(9.0)).child(dot(theme)).child(title.truncate()))
-            .child(div().mt(theme.scaled(9.0)).mb(theme.scaled(11.0)).flex().flex_col().gap(px(3.0)).children(rows))
-            .children(room.map(|room| bar((room.used as f64 / limit) as f32, theme)));
+        let title = heading(format!("Recording {}", self.display_name(channel)), 16.0, theme).truncate();
+        let title = div().flex().items_center().gap(theme.scaled(9.0)).child(dot(theme)).child(title);
+        let facts = div().flex().gap_y(px(3.0)).children(rows);
+        let panel = card_over(theme).px(theme.scaled(18.0)).flex().flex_col();
+        let panel = match is_low {
+            true => panel.py(theme.scaled(9.0)).gap(theme.scaled(6.0)).line_height(theme.size * 1.3),
+            false => panel.py(theme.scaled(15.0)).gap(theme.scaled(10.0)),
+        };
+        let facts = if is_low { facts.flex_wrap().gap_x(theme.scaled(20.0)) } else { facts.flex_col() };
+        let panel = panel.child(title).child(facts);
+        let panel = panel.children(room.map(|room| bar((room.used as f64 / limit) as f32, theme)));
         Some(panel.into_any_element())
     }
 
@@ -941,6 +949,25 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cards_lie_above_a_chat_over_the_picture(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.app(|app, window, cx| app.do_now(Command::Fullscreen, window, cx));
+        trial.cx.simulate_resize(gpui::size(px(640.0), px(770.0)));
+        trial.pass(Duration::from_millis(20));
+        trial.app(|app, window, cx| {
+            app.trouble = Some(Notice::Ended("Ferry ended the stream".into()));
+            app.do_now(Command::Record, window, cx);
+        });
+        // The chat is 380 pixels wide there, and 2 % away from the edge.
+        let chat = px(640.0 * 0.98 - 380.0);
+        let (card, way) = (trial.cx.debug_bounds("corner"), trial.cx.debug_bounds("go-to-channel"));
+        let (card, way) = (card.expect("a card"), way.expect("a way"));
+        assert!(card.right() > chat && way.right() > chat + px(8.0), "{card:?} and {way:?} have room beside the chat");
+        trial.cx.simulate_click(point(way.right() - px(4.0), way.center().y), Modifiers::default());
+        assert!(trial.app(|app, _, _| app.mode == crate::app::Mode::Picking));
+    }
+
+    #[gpui::test]
     fn the_ways_from_a_stream_that_is_over_fit_into_a_low_picture(cx: &mut TestAppContext) {
         const LONG: &str = "averyveryverylongloginxyz";
         let mut cut = Vec::new();
@@ -992,12 +1019,19 @@ mod tests {
     #[gpui::test]
     fn the_card_about_a_recording_fits_into_a_small_picture(cx: &mut TestAppContext) {
         let mut trial = Trial::start("", &["ferry"], cx);
-        trial.app(|app, window, cx| app.do_now(Command::Record, window, cx));
-        trial.cx.simulate_resize(gpui::size(px(1000.0), px(700.0)));
-        trial.pass(Duration::from_millis(20));
-        let picture = trial.app(|app, _, _| app.areas.picture.get());
-        let card = trial.cx.debug_bounds("corner").expect("a card");
-        assert!(picture.left() < card.left() && card.right() < picture.right(), "{card:?} in {picture:?}");
+        trial.app(|app, window, cx| {
+            app.do_now(Command::Record, window, cx);
+            app.desk.room = Some(recorder::Room { used: 1, free: 2, left: 3 });
+        });
+        for (width, height) in [(1000.0, 700.0), (640.0, 385.0)] {
+            trial.cx.simulate_resize(gpui::size(px(width), px(height)));
+            // The card knows from the last frame how low the picture is.
+            (0..2).for_each(|_| trial.pass(Duration::from_millis(20)));
+            let picture = trial.app(|app, _, _| app.areas.picture.get());
+            let card = trial.cx.debug_bounds("corner").expect("a card");
+            assert!(px(0.0) < card.left() && card.right() < px(width), "{card:?} in {picture:?}");
+            assert!(picture.top() < card.top() && card.bottom() < picture.bottom(), "{card:?} in {picture:?}");
+        }
     }
 
     #[gpui::test]
