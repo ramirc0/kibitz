@@ -39,6 +39,8 @@ mod saved;
 mod scheme;
 mod script;
 mod segment;
+#[cfg(test)]
+mod server;
 mod settings;
 mod setup;
 mod shell;
