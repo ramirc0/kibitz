@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FontWeight, Global, Image, InteractiveElement, IntoElement,
-    ListAlignment, ListState, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, img, list, px,
+    ListAlignment, ListState, MouseButton, ParentElement, Pixels, Render, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, img, list, px,
 };
 use twitch::emotes::Provider;
 
@@ -16,6 +16,8 @@ use crate::badges::is_shown;
 use crate::chat::{Line, Piece, address};
 use crate::filter::{Filter, Verdict};
 use crate::hint;
+use crate::icons::{Icon, icon};
+use crate::keys::Command;
 use crate::moving::Moving;
 use crate::settings::{ANIMATE, DELETED, EMOTES_FROM, KEPT_MESSAGES, LAST_READ, Settings};
 use crate::theme::Theme;
@@ -24,6 +26,8 @@ use crate::theme::Theme;
 pub enum Click {
     /// They clicked on the name of its author.
     Chatter,
+    /// They clicked on the button that copies it.
+    Copy,
 }
 
 impl EventEmitter<Click> for Room {}
@@ -664,6 +668,31 @@ impl Room {
     }
 }
 
+/// Copies the message with the cursor. It shows while the mouse is over that message, and covers the end of its first line.
+fn copy_button(room: Entity<Room>, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id("copy-message")
+        .absolute()
+        .top_0()
+        .right_0()
+        .h(theme.line_height + theme.gap * 2.0)
+        .px(theme.scaled(9.0))
+        .flex()
+        .items_center()
+        .bg(theme.key)
+        .text_color(theme.dim)
+        .cursor_pointer()
+        .invisible()
+        .group_hover(MESSAGE, |button| button.visible())
+        .hover(|button| button.text_color(theme.text))
+        .tooltip(hint::with_name(Command::CopyMessage.does()))
+        .child(div().debug_selector(|| "copy the message".to_owned()).child(icon(Icon::Copy, theme.scaled(14.0))))
+        .on_click(move |_, _, cx| room.update(cx, |_, cx| cx.emit(Click::Copy)))
+}
+
+/// What belongs to one message, for what shows while the mouse is over that.
+const MESSAGE: &str = "message";
+
 /// Two emotes, one on top of the other. Both take the width of the wider one.
 fn stacked(below: AnyElement, above: AnyElement) -> Div {
     let place = |emote| div().col_start(1).row_start(1).flex().justify_center().items_center().child(emote);
@@ -704,14 +733,19 @@ impl Render for Room {
             let target = shown.link(index).map_or(Target::Message(number), Target::Link);
             let area = clickable(&shown.clickable, target);
             let row = shown.row(index, &room, cx);
-            let cursor = (shown.cursor == Some(number)).then(|| remember(&shown.cursor_area));
+            let has_cursor = shown.cursor == Some(number);
+            let cursor = has_cursor.then(|| remember(&shown.cursor_area));
+            let copy = has_cursor.then(|| copy_button(room.clone(), cx.global()));
             div()
+                .group(MESSAGE)
                 .relative()
                 .children(cursor)
                 .w_full()
                 .child(area)
-                .on_mouse_down(MouseButton::Left, pick)
+                .on_mouse_down(MouseButton::Left, pick.clone())
+                .on_mouse_down(MouseButton::Right, pick)
                 .child(row)
+                .children(copy)
                 .into_any_element()
         });
         div()
@@ -1028,6 +1062,38 @@ mod tests {
         cx.run_until_parked();
         let row = window.read_with(cx, |room, _| room.cursor_area.get()).expect("an open window");
         assert!(row.size.height >= px(60.0), "{row:?}");
+    }
+
+    #[gpui::test]
+    fn the_button_to_copy_is_no_higher_than_a_row(cx: &mut gpui::TestAppContext) {
+        for text in [
+            include_str!("../files/themes/quiet.kdl"),
+            include_str!("../tests/files/themes/paper.kdl"),
+            include_str!("../tests/files/themes/roomy.kdl"),
+            include_str!("../tests/files/themes/terminal.kdl"),
+        ] {
+            let theme = Theme::read(text, &gpui::FontFallbacks::from_fonts(Vec::new()));
+            cx.update(|cx| {
+                cx.set_global(theme.expect("a theme that ships"));
+                cx.set_global(Settings::default());
+                cx.set_global(Images::default());
+            });
+            let window = cx.add_window(|_, _| {
+                let said = |text: &str| Line { pieces: vec![Piece::Word("a".into())], ..line(text.to_owned()) };
+                let mut room = Room::new(Kind::Single);
+                ["a", "b"].into_iter().for_each(|text| room.add(said(text), KEPT));
+                room.move_by(-2);
+                room
+            });
+            cx.run_until_parked();
+            let row = window.read_with(cx, |room, _| room.cursor_area.get()).expect("an open window");
+            let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+            cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
+            cx.run_until_parked();
+            let button = cx.debug_bounds("copy the message").expect("a button");
+            assert!((button.center().y - row.center().y).abs() < px(1.0), "{button:?} in {row:?}");
+            assert!(button.right() < row.right(), "{button:?} in {row:?}");
+        }
     }
 
     #[gpui::test]

@@ -646,6 +646,7 @@ impl App {
                 let line = room.read(cx).picked().cloned();
                 app.show_card(line, cx);
             }
+            Click::Copy => app.copy_from(&room, cx),
         })
         .detach();
         room

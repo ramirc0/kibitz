@@ -130,7 +130,7 @@ pub enum Command {
     PickMessages,
     /// Starts to pick a stretch of video, for the next `y`.
     PickMoments,
-    /// Copies the message with the cursor.
+    /// Copies the messages that were picked, or else the one with the cursor.
     CopyMessage,
     /// Shows who wrote this message.
     Chatter,

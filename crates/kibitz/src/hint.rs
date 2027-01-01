@@ -41,6 +41,11 @@ impl Render for Hint {
     }
 }
 
+/// Says what something does.
+pub fn with_name(does: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    show(None, does, None)
+}
+
 /// Says what something does and which key does it too.
 pub fn with_key(does: SharedString, key: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     show(None, does, Some(key.into()))

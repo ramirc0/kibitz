@@ -285,13 +285,16 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Modifiers, TestAppContext};
+    use std::time::Duration;
 
+    use gpui::{Bounds, Modifiers, Pixels, Point, TestAppContext, point, px};
+
+    use crate::app::ChatPane;
     use crate::app::trial::Trial;
     use crate::chat::{Event, Line, Piece};
 
-    #[gpui::test]
-    fn keys_act_on_the_chat_that_was_clicked(cx: &mut TestAppContext) {
+    /// An app with the chats of two channels. Each has one message with the name of its channel.
+    fn two_chats(cx: &mut TestAppContext) -> Trial {
         let mut trial = Trial::start("", &["ferry", "offline"], cx);
         let layouts = trial.folder.join("layouts");
         std::fs::create_dir_all(&layouts).expect("a folder");
@@ -302,16 +305,68 @@ mod tests {
             let said = |text: &str| Line {
                 text: text.to_owned(),
                 pieces: vec![Piece::Word(text.to_owned().into())],
+                sent: 0,
                 ..Line::made_up(0)
             };
             let said = ["ferry", "offline"].map(|channel| Event::Message(channel.to_owned(), said(channel)));
             app.hear(said.into(), cx);
         });
+        trial
+    }
+
+    /// Where the last message of a channel is.
+    fn message_of(channel: &str, trial: &mut Trial) -> Bounds<Pixels> {
+        trial.app(|app, _, cx| {
+            let tab = app.tabs.iter().find(|tab| tab.name == channel).expect("a channel");
+            tab.room.read(cx).clickable.borrow().last().expect("a message").0
+        })
+    }
+
+    #[gpui::test]
+    fn the_mouse_copies_the_message_that_it_is_over(cx: &mut TestAppContext) {
+        let mut trial = two_chats(cx);
+        let [ferry, offline] = ["ferry", "offline"].map(|channel| message_of(channel, &mut trial));
+        let button_at = |trial: &mut Trial, place: Point<Pixels>| {
+            trial.cx.simulate_mouse_move(place, None, Modifiers::default());
+            trial.pass(Duration::from_millis(20));
+            trial.cx.debug_bounds("copy the message")
+        };
+        assert_eq!(button_at(&mut trial, ferry.center()), None, "a message in a chat that goes on would move away");
+        for message in [ferry, offline] {
+            trial.cx.simulate_click(message.center(), Modifiers::default());
+        }
+        assert_eq!(button_at(&mut trial, point(px(640.0), px(780.0))), None, "the mouse is elsewhere");
+        let button = button_at(&mut trial, ferry.center()).expect("a button");
+        assert!(ferry.contains(&button.origin) && ferry.contains(&button.bottom_right()), "{button:?} in {ferry:?}");
+        trial.cx.simulate_click(button.center(), Modifiers::default());
+        let copied = trial.cx.read_from_clipboard().and_then(|copied| copied.text());
+        assert_eq!(copied.as_deref(), Some("ferry"), "the keys went to the other chat before");
+    }
+
+    #[gpui::test]
+    fn the_mouse_copies_all_messages_that_were_picked(cx: &mut TestAppContext) {
+        let mut trial = two_chats(cx);
+        trial.app(|app, _, cx| {
+            let said = Line { text: "more".to_owned(), sent: 0, ..Line::made_up(1) };
+            app.hear(vec![Event::Message("ferry".to_owned(), said)], cx);
+            app.focused = ChatPane::Current;
+        });
+        trial.press("V k");
+        trial.app(|app, _, cx| assert!(app.room().expect("a chat").read(cx).is_picking()));
+        let first = trial.app(|app, _, cx| app.room().expect("a chat").read(cx).cursor_area.get());
+        trial.cx.simulate_mouse_move(first.center(), None, Modifiers::default());
+        trial.pass(Duration::from_millis(20));
+        let button = trial.cx.debug_bounds("copy the message").expect("a button");
+        trial.cx.simulate_click(button.center(), Modifiers::default());
+        let copied = trial.cx.read_from_clipboard().and_then(|copied| copied.text());
+        assert_eq!(copied.expect("a text").lines().count(), 2);
+    }
+
+    #[gpui::test]
+    fn keys_act_on_the_chat_that_was_clicked(cx: &mut TestAppContext) {
+        let mut trial = two_chats(cx);
         for channel in ["ferry", "offline"] {
-            let place = trial.app(|app, _, cx| {
-                let tab = app.tabs.iter().find(|tab| tab.name == channel).expect("a channel");
-                tab.room.read(cx).clickable.borrow().last().expect("a message").0.center()
-            });
+            let place = message_of(channel, &mut trial).center();
             trial.cx.simulate_click(place, Modifiers::default());
             let picked = trial.app(|app, _, cx| Some(app.room()?.read(cx).picked()?.text.clone()));
             assert_eq!(picked.as_deref(), Some(channel));

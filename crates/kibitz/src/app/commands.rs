@@ -430,9 +430,9 @@ impl App {
                 };
             }
             Command::CopyMessage => {
-                let mut text = None;
-                self.in_room(cx, |room| text = room.text(0));
-                self.copy_text(text, cx);
+                if let Some(room) = self.room().cloned() {
+                    self.copy_from(&room, cx);
+                }
             }
             Command::OpenLink => match self.room().and_then(|room| room.read(cx).nearest_link()) {
                 Some(address) => cx.open_url(&address),
@@ -738,6 +738,15 @@ impl App {
         };
         let mut text = None;
         self.in_room(cx, |room| text = room.text(steps));
+        self.copy_text(text, cx);
+    }
+
+    /// Copies the messages that the viewer has picked in a chat, or else the one with the cursor.
+    pub(super) fn copy_from(&mut self, room: &Entity<Room>, cx: &mut Context<Self>) {
+        let text = room.update(cx, |room, cx| {
+            cx.notify();
+            room.take_picked().or_else(|| room.text(0))
+        });
         self.copy_text(text, cx);
     }
 

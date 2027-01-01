@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The command `restart` starts Kibitz again with the same channels and the same sound. While something records, it says so and does nothing.
 - `kibitz --volume 30` starts with that volume, and `kibitz --version` prints the version.
 - `P` starts a message with what the clipboard has, or `Ctrl-v` with the Twitch keys. With `yy` before it, you write a message of somebody else again.
+- A click on a message shows a button at its end that copies it.
 - The line for messages shows how long a message is once it has more than the 500 characters that Twitch takes. `Enter` then keeps it there, so you can shorten it.
 
 ### Changed
