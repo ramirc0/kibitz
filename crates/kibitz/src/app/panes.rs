@@ -440,6 +440,7 @@ impl Render for App {
         let frame = div()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::press_early))
+            .capture_action(cx.listener(Self::paste_into_line))
             .on_key_down(cx.listener(Self::press))
             .relative()
             .size_full()

@@ -927,6 +927,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn no_paste_is_so_long_that_video_waits_for_it(cx: &mut TestAppContext) {
+        let mut trial = signed_in("", cx);
+        let mut after = |copied: usize, keys: &str| {
+            trial.cx.write_to_clipboard(ClipboardItem::new_string("\u{e9}".repeat(copied)));
+            trial.app(|app, _, _| app.refusal = None);
+            trial.press(keys);
+            trial.app(|app, _, cx| (app.input().read(cx).value().chars().count(), app.refusal.clone()))
+        };
+        let refused = |length| (length, Some("Too long to paste".into()));
+        assert_eq!(after(2000, "P"), (2000, None));
+        assert_eq!(after(1, "Ctrl-v"), refused(2000));
+        assert_eq!(after(2000, "Ctrl-a Ctrl-v"), (2000, None), "it takes the place of what was there");
+        assert_eq!(after(2001, "Escape /"), (0, None));
+        assert_eq!(after(2001, "Ctrl-v"), refused(0));
+        assert_eq!(after(3, "Ctrl-v"), (3, None));
+    }
+
+    #[gpui::test]
     fn pasting_needs_an_account_like_writing(cx: &mut TestAppContext) {
         let mut trial = signed_in("hello", cx);
         trial.app(|app, _, _| {

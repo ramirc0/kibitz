@@ -27,6 +27,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - If 7TV, BetterTTV or FrankerFaceZ does not answer when a channel opens, Kibitz asks again until it does. Its emotes stayed plain words until the next start.
 - "Advanced" in the settings stays in sight in low windows. Only the names of the pages scroll.
 - "Overlay chat opacity" changes the chat over the picture alone. It changed the controls, the statistics and the cards in the corner too, so at 0 % they had no ground.
+- A very long text no longer stops the picture when you paste it. A line takes up to 2000 characters, and Kibitz says when a text is too long.
 - Words below a card in the corner no longer shine through it, such as the name of a channel that is offline.
 - On Linux, a playback that is already over no longer asks for a higher priority. Each change of the channel left a refused request in the log.
 

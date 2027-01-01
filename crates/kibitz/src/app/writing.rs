@@ -3,6 +3,7 @@
 use gpui::{
     Context, Div, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
+use gpui_component::input::Paste;
 
 use super::elements::raised;
 use super::panes::keeping_focus;
@@ -19,6 +20,9 @@ const MOST: usize = 9;
 
 /// Twitch takes no message with more characters.
 const LONGEST: usize = 500;
+
+/// The most characters in a line after a paste. Each change lays all of them out, and video waits for that.
+const MOST_PASTED: usize = 2000;
 
 /// Something that the last word can become.
 pub struct Completion {
@@ -206,16 +210,28 @@ impl App {
 
     /// Starts to write with what the clipboard has, after what is there already.
     pub(super) fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.do_now(Command::Write, window, cx);
+        if self.mode == Mode::Writing {
+            self.paste_into_line(&Paste, window, cx);
+        }
+    }
+
+    /// Puts what the clipboard has into the line for text, in the place of what is picked there.
+    pub(super) fn paste_into_line(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
         let copied = cx.read_from_clipboard().and_then(|copied| copied.text());
         let Some(text) = copied.filter(|text| !text.trim().is_empty()) else {
             return self.refuse("Nothing to paste", cx);
         };
-        self.do_now(Command::Write, window, cx);
-        if self.mode == Mode::Writing {
-            // The line for text drops line breaks, which would join the words around them.
-            let text = text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
-            self.input().clone().update(cx, |input, cx| input.insert(text, window, cx));
+        let input = self.input().clone();
+        let length = |text: &str| text.chars().count();
+        let stays = length(&input.read(cx).value()) - length(&input.read(cx).selected_value());
+        if stays + length(&text) > MOST_PASTED {
+            return self.refuse("Too long to paste", cx);
         }
+        // The line would drop tabs, which joins the words around them.
+        let text = text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
+        input.update(cx, |input, cx| input.replace(text, window, cx));
     }
 
     /// Sends what was written.
