@@ -79,7 +79,7 @@ use shell::ShellCommand;
 
 /// A Twitch client that changes channels as fast as an editor changes buffers.
 #[derive(Parser)]
-#[command(args_conflicts_with_subcommands = true)]
+#[command(name = "kibitz", version, args_conflicts_with_subcommands = true)]
 struct Arguments {
     #[command(subcommand)]
     command: Option<ShellCommand>,
@@ -409,7 +409,15 @@ fn flood(window: WindowHandle<App>, arguments: &Arguments, cx: &AsyncApp) {
 
 #[cfg(test)]
 mod tests {
+    use clap::CommandFactory;
+
     use super::*;
+
+    #[test]
+    fn the_version_follows_the_name_of_the_program() {
+        let version = Arguments::command().render_version();
+        assert_eq!(version, format!("kibitz {}\n", env!("CARGO_PKG_VERSION")));
+    }
 
     #[test]
     fn a_start_in_the_background_opens_no_window() {
