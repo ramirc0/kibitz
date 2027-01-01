@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::channel::Screen;
 use crate::moment::Moment;
-use crate::playback::Punctuality;
+use crate::playback::{Punctuality, SETTLING};
 use crate::segment::Trouble;
 
 /// Time between two lines with sums.
@@ -16,14 +16,8 @@ const MINUTE: Duration = Duration::from_secs(60);
 /// Seconds without a new picture that count as a stop.
 const STOP: f64 = 0.3;
 
-/// Seconds between two refreshes after which the window was hidden or stuck.
-const NOT_DRAWN: f64 = 1.0;
-
 /// Seconds by which the picture may be off before that counts as a jump.
 const JUMP: f64 = 0.3;
-
-/// How long the picture may jump after the viewer moved in the stream, or after the window was hidden.
-const SETTLING: Duration = Duration::from_secs(1);
 
 /// Seconds without more missing sound after which the sound is back.
 const SOUND_IS_BACK: f64 = 0.5;
@@ -41,6 +35,8 @@ pub struct Glimpse {
     pub is_paused: bool,
     /// Whether the stream is over, as far as the app knows.
     pub is_over: bool,
+    /// Whether the window comes back from out of sight.
+    pub is_back: bool,
     /// Seconds of video that have arrived beyond the picture, in the best quality.
     pub full_ahead: Option<f64>,
     /// The same in the small quality, which has the sound.
@@ -63,6 +59,7 @@ impl Glimpse {
             is_sharp: screen.is_sharp(),
             is_paused: screen.is_paused() || screen.trouble() == Some(Trouble::Over),
             is_over: screen.trouble() == Some(Trouble::Over),
+            is_back: false,
             full_ahead,
             warm_ahead,
             behind: screen.behind(),
@@ -160,7 +157,7 @@ impl Watching {
         }
         let sums = &mut self.sums;
         let frame = (now - watched.seen).as_secs_f64();
-        let is_drawn = frame < NOT_DRAWN;
+        let is_drawn = !glimpse.is_back;
         if is_drawn {
             sums.drawn += frame;
             sums.frame = sums.frame.max(frame);
@@ -286,6 +283,7 @@ mod tests {
                 is_sharp: true,
                 is_paused: false,
                 is_over: false,
+                is_back: false,
                 full_ahead: Some(5.0),
                 warm_ahead: Some(6.0),
                 behind: 14.0,
@@ -391,13 +389,17 @@ mod tests {
     #[test]
     fn a_window_that_was_hidden_is_neither_a_stop_nor_a_jump() {
         let mut trial = Trial::start();
-        trial.now += Duration::from_secs(30);
-        trial.run(0.1, false);
-        // The window has a few pictures from before.
-        trial.run(0.3, true);
-        trial.jump(29.0);
-        trial.run(1.0, true);
-        assert_eq!(trial.logged(), ["event=not-drawn seconds=30.10"]);
+        for (seconds, event) in [(30.0, "event=not-drawn seconds=30.10"), (0.5, "event=not-drawn seconds=0.60")] {
+            trial.now += Duration::from_secs_f64(seconds);
+            trial.glimpse.is_back = true;
+            trial.run(0.1, false);
+            trial.glimpse.is_back = false;
+            // The window has a few pictures from before.
+            trial.run(0.3, true);
+            trial.jump(seconds - 0.2);
+            trial.run(1.0, true);
+            assert_eq!(trial.logged(), [event]);
+        }
     }
 
     #[test]

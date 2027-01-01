@@ -345,14 +345,23 @@ pub struct App {
     updates: Updates,
 }
 
+/// Seconds between two refreshes up to which a window counts as drawn while it slides out of sight.
+const SLIDING: f64 = 0.1;
+
+/// Seconds between two refreshes after which the window was out of sight, even if the system does not say so.
+const OUT_OF_SIGHT: f64 = 1.0;
+
 /// How often the display refreshes.
 struct Refresh {
     last: Instant,
     seconds: f64,
+    /// Whether the window was out of sight at the last refresh or since then.
+    was_hidden: bool,
 }
 
 impl Refresh {
-    fn tick(&mut self, now: Instant) {
+    /// Notes a refresh at `now`. Returns whether the window comes back from out of sight.
+    fn tick(&mut self, now: Instant, is_visible: bool) -> bool {
         let passed = (now - self.last).as_secs_f64();
         if passed > 0.025 {
             log::debug!("a frame took {:.0} ms", passed * 1e3);
@@ -361,6 +370,8 @@ impl Refresh {
         if (0.5..1.5).contains(&(passed / self.seconds)) {
             self.seconds += (passed - self.seconds) * 0.01;
         }
+        let was_hidden = std::mem::replace(&mut self.was_hidden, !is_visible);
+        passed > if was_hidden { SLIDING } else { OUT_OF_SIGHT }
     }
 }
 
@@ -428,7 +439,7 @@ impl App {
             mouse_until: None,
             is_mouse_on_picture: false,
             mouse_on_timeline: None,
-            refresh: Refresh { last: now, seconds: 1.0 / 60.0 },
+            refresh: Refresh { last: now, seconds: 1.0 / 60.0, was_hidden: false },
             focus: cx.focus_handle(),
             chat,
             emotes: HashMap::new(),
@@ -493,6 +504,10 @@ impl App {
         self.follow_sound_settings();
         self.follow_media_keys(window, cx);
         cx.observe_window_appearance(window, |app, window, cx| app.wear(window, cx)).detach();
+        cx.observe_window_visibility(window, |app, visibility, _, _| {
+            app.refresh.was_hidden |= !visibility.is_visible();
+        })
+        .detach();
         let app = cx.entity();
         window.on_window_should_close(cx, move |_, cx| {
             app.update(cx, |app, cx| app.detach(cx));
@@ -1107,7 +1122,10 @@ impl App {
             let now = Instant::now();
             redraw_due(now, cx);
             app.update(cx, |app, cx| {
-                app.refresh.tick(now);
+                let is_back = app.refresh.tick(now, window.is_visible());
+                if is_back {
+                    app.tabs.iter_mut().filter_map(|tab| tab.screen.as_mut()).for_each(|screen| screen.settle(now));
+                }
                 app.is_active = window.is_window_active();
                 let shape = (window.viewport_size(), window.is_fullscreen());
                 let is_new_shape = shape != (app.size, app.is_fullscreen);
@@ -1117,7 +1135,7 @@ impl App {
                 }
                 app.previewed = if app.mode == Mode::Picking { app.picked_channel(cx) } else { None };
                 app.open_screens(now);
-                app.log_what_shows(now);
+                app.log_what_shows(now, is_back);
                 app.name_window(window);
                 let is_outdated = is_new_shape
                     | app.note.take_if(|(_, end)| *end < now).is_some()
@@ -1138,11 +1156,12 @@ impl App {
     }
 
     /// Logs what happens to the picture and the sound that the viewer follows.
-    fn log_what_shows(&mut self, now: Instant) {
+    fn log_what_shows(&mut self, now: Instant, is_back: bool) {
         let tab = self.tabs.get(self.watched());
         let glimpse = tab.and_then(|tab| Some((tab, tab.screen.as_ref()?))).map(|(tab, screen)| {
             let picture = tab.picture.as_ref().map(|picture| picture.moment);
-            Glimpse::of(&tab.channel.name, screen, picture, self.sound.as_ref().map_or(0.0, Sound::missing))
+            let silent = self.sound.as_ref().map_or(0.0, Sound::missing);
+            Glimpse { is_back, ..Glimpse::of(&tab.channel.name, screen, picture, silent) }
         });
         for event in self.watching.note(glimpse, now) {
             log::info!("{event}");
@@ -1302,12 +1321,46 @@ fn rewind_limits(settings: &settings::Settings) -> (u64, f64) {
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use std::thread;
+
+    use gpui::{TestAppContext, WindowVisibility};
     use recorder::Rewind;
 
     use super::trial::Trial;
     use super::*;
     use crate::settings::Value;
+
+    #[test]
+    fn a_window_that_slides_out_of_sight_is_back_when_it_is_drawn_again() {
+        let mut refresh = Refresh { last: Instant::now(), seconds: 1.0 / 60.0, was_hidden: false };
+        let mut is_back = |milliseconds: u64, is_visible: bool| {
+            refresh.tick(refresh.last + Duration::from_millis(milliseconds), is_visible)
+        };
+        assert!(!is_back(16, true) && !is_back(700, true), "a hitch");
+        assert!(!is_back(16, false) && !is_back(16, false), "it slides");
+        assert!(is_back(500, true));
+        assert!(!is_back(16, true) && !is_back(500, true));
+        assert!(is_back(1_200, true), "some systems do not say that it was out of sight");
+    }
+
+    #[gpui::test]
+    fn a_look_at_another_workspace_is_no_hitch(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        let start = Instant::now();
+        while trial.app(|app, _, _| app.tabs[0].screen.is_none()) {
+            assert!(start.elapsed() < Duration::from_secs(5), "a stream");
+            trial.pass(Duration::from_millis(20));
+        }
+        trial.pass(Duration::from_millis(20));
+        trial.cx.simulate_visibility_change(WindowVisibility::Hidden);
+        thread::sleep(Duration::from_millis(900));
+        trial.cx.simulate_visibility_change(WindowVisibility::Visible);
+        trial.pass(Duration::from_millis(20));
+        let now = Instant::now() + Duration::from_secs(60);
+        let minute = trial.app(|app, _, _| app.watching.minute(now)).expect("a minute");
+        let (_, longest) = minute.rsplit_once("frame_ms=").expect("the longest frame");
+        assert!(longest.parse::<f64>().expect("a number") < 900.0, "{minute}");
+    }
 
     #[gpui::test]
     fn a_shorter_rewind_buffer_counts_at_once(cx: &mut TestAppContext) {

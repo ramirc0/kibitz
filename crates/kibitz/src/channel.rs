@@ -613,6 +613,12 @@ impl Screen {
         self.is_saved() || !Arc::ptr_eq(&self.playback.shelf, &self.stream.warm)
     }
 
+    /// Notes that the window comes back into sight at `now`.
+    pub fn settle(&mut self, now: Instant) {
+        self.playback.settle(now);
+        self.next.iter_mut().for_each(|next| next.settle(now));
+    }
+
     /// How punctual the pictures were so far.
     pub fn punctuality(&self) -> Punctuality {
         self.earlier + self.playback.punctuality()

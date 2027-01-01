@@ -23,6 +23,10 @@ const AHEAD: usize = 5;
 /// Seconds after the end of a segment up to which its pictures count. Its length is rounded.
 const ROUNDING: f64 = 1.0;
 
+/// How long the picture may take to be in step again after the viewer moved in the stream, or after the window was out of
+/// sight.
+pub const SETTLING: Duration = Duration::from_secs(1);
+
 /// How many pictures were due, and how many of them came late or were left out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Punctuality {
@@ -79,6 +83,8 @@ pub struct Playback {
     queue: Arc<Queue>,
     current: Option<Picture>,
     punctuality: Punctuality,
+    /// Until when nothing counts as late.
+    settles_until: Instant,
 }
 
 impl Playback {
@@ -89,7 +95,8 @@ impl Playback {
             let (shelf, clock, queue) = (shelf.clone(), clock.clone(), queue.clone());
             move || decode(&shelf, &clock, &queue, stopped, raise_this_thread)
         });
-        Self { shelf, clock, queue, current: None, punctuality: Punctuality::default() }
+        let punctuality = Punctuality::default();
+        Self { shelf, clock, queue, current: None, punctuality, settles_until: Instant::now() }
     }
 
     /// Whether another picture is due at `now`.
@@ -110,7 +117,7 @@ impl Playback {
             let delay = due - picture.moment;
             // The first picture after changing channels is not late. Its past was left out on purpose.
             let left_out = self.queue.left_out.swap(0, Ordering::Relaxed);
-            if self.current.is_some() {
+            if self.current.is_some() && now > self.settles_until {
                 self.punctuality.due += count as u64 + left_out;
                 self.punctuality.late += count as u64 - 1 + left_out + u64::from(delay > refresh);
             }
@@ -119,6 +126,11 @@ impl Playback {
             self.clock.keep_in_step(delay, refresh);
         }
         self.current.clone()
+    }
+
+    /// Notes that the window comes back into sight at `now`. What was due before is not late, because nobody missed it.
+    pub fn settle(&mut self, now: Instant) {
+        self.settles_until = now + SETTLING;
     }
 
     /// How punctual the pictures were so far.
@@ -325,6 +337,28 @@ mod tests {
         // The decoder keeps two pictures back until it knows what follows.
         let segments = video("stage/ferry/three-keyframes.ts", 0);
         assert_eq!(first_pictures(18, segments), (0..18).map(|index| index * 2).collect::<Vec<i64>>());
+    }
+
+    #[test]
+    fn what_was_due_while_nobody_could_see_it_is_not_late() {
+        let shelf = shelf([].into_iter());
+        video("stage/ferry/three-keyframes.ts", 0).into_iter().for_each(|segment| shelf.put(segment));
+        let mut playback = Playback::start(Arc::new(shelf), Arc::new(clock(0)), None);
+        let watch = |playback: &mut Playback| {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(400) {
+                playback.picture(Instant::now(), 0.02);
+                thread::sleep(Duration::from_millis(1));
+            }
+            playback.punctuality()
+        };
+        let before = watch(&mut playback);
+        assert!(before.due > 0);
+        thread::sleep(Duration::from_millis(500));
+        playback.settle(Instant::now());
+        assert_eq!(watch(&mut playback), before);
+        playback.picture(Instant::now() + SETTLING, 0.02);
+        assert!(playback.punctuality().late > before.late, "after a moment, it counts again");
     }
 
     #[test]
