@@ -201,8 +201,7 @@ impl App {
                 return;
             }
         }
-        let newest = self.newest_release().map(|release| &release.version);
-        let is_missing = newest.is_some_and(|newest| *newest > *RUNNING && *newest > self.updates.installed);
+        let is_missing = self.newest_release().is_some_and(|newest| newest.version > *self.newest_here());
         if is_missing && self.setup.settings.is_on(&UPDATE_ITSELF) && self.install_newest(cx) {
             self.updates.is_shown |= is_by_hand;
             return;
@@ -210,13 +209,17 @@ impl App {
         let step = self.next_update_step();
         let is_other = step != before;
         match step {
-            Step::Look if is_by_hand => self.say(format!("Version {} is the newest", *RUNNING), cx),
+            Step::Look if is_by_hand => self.say_it_is_the_newest(cx),
             Step::Read(version) | Step::Install(version) => {
                 let is_news = is_other && self.memory.now.put_off != Some(version);
                 self.updates.is_shown |= is_news || is_by_hand;
             }
             _ => {}
         }
+    }
+
+    fn say_it_is_the_newest(&mut self, cx: &mut Context<Self>) {
+        self.say(format!("Version {} is the newest", *RUNNING), cx);
     }
 
     fn takes_every_change(&self) -> bool {
@@ -226,6 +229,11 @@ impl App {
     /// The newest version on the channel that the viewer follows.
     fn newest_release(&self) -> Option<&Release> {
         newest(self.updates.out.as_deref()?, self.takes_every_change())
+    }
+
+    /// The newest version on this computer.
+    fn newest_here(&self) -> &Version {
+        (&self.updates.installed).max(&RUNNING)
     }
 
     /// What is next until the newest version runs.
@@ -257,17 +265,19 @@ impl App {
         // If the app quits before the end, it asks again soon.
         self.memory.now.next_look = Some(Utc::now() + SHORT_PAUSE);
         let (address, takes_every_change) = (self.updates.address.clone(), self.takes_every_change());
-        let floor = rules(&self.setup.settings).floor;
+        let (newest_here, floor) = (self.newest_here().clone(), rules(&self.setup.settings).floor);
         let (sender, mut shares) = mpsc::unbounded();
         let installing = cx.background_executor().spawn(async move {
             // What was out at the last look can be gone by now, because another version has replaced it.
             let out = releases(&address)?;
-            let release = newest(&out, takes_every_change).context("No version is out")?;
-            let package = release.package.as_ref();
-            let package = package.with_context(|| format!("Version {} has no package", release.version))?;
-            place.install(package, &release.version, floor, |share| {
-                let _ = sender.unbounded_send(share);
-            })
+            if let Some(release) = newest(&out, takes_every_change).filter(|newest| newest.version > newest_here) {
+                let package = release.package.as_ref();
+                let package = package.with_context(|| format!("Version {} has no package", release.version))?;
+                place.install(package, &release.version, floor, |share| {
+                    let _ = sender.unbounded_send(share);
+                })?;
+            }
+            Ok(out)
         });
         cx.spawn(async move |app, cx| {
             while let Some(share) = shares.next().await {
@@ -287,13 +297,22 @@ impl App {
         true
     }
 
-    fn end_installation(&mut self, installed: Result<()>, cx: &mut Context<Self>) {
+    /// Goes on with what was out when the installation began.
+    fn end_installation(&mut self, out: Result<Vec<Release>>, cx: &mut Context<Self>) {
         self.updates.arriving = None;
         self.memory.now.next_look = Some(Utc::now() + USUAL_PAUSE);
-        if let Err(error) = installed {
-            log::warn!("not updated: {error:#}");
-            self.updates.problem = Some(error.to_string().into());
-            self.updates.is_shown = true;
+        match out {
+            Ok(out) => {
+                self.updates.out = Some(out);
+                if self.next_update_step() == Step::Look {
+                    self.say_it_is_the_newest(cx);
+                }
+            }
+            Err(error) => {
+                log::warn!("not updated: {error:#}");
+                self.updates.problem = Some(error.to_string().into());
+                self.updates.is_shown = true;
+            }
         }
         cx.notify();
     }
@@ -561,6 +580,23 @@ mod tests {
         });
         trial.hear(Command::Update);
         assert_eq!(trial.app(|app, _, _| app.next_update_step()), Step::Restart(Version::new(9, 0, 1)));
+    }
+
+    #[gpui::test]
+    fn no_older_version_takes_the_place_of_this_one(cx: &mut TestAppContext) {
+        let mut trial = start_with_package("echo kibitz 9.0.0", cx);
+        trial.pass(LOOK_INTERVAL);
+        assert!(trial.shows("way Install"));
+        // That one had a flaw, so its release is gone.
+        trial.app(|app, _, _| {
+            app.updates.address = serve_packages(&[("0.1.0", Some(pack("0.1.0", "echo kibitz 0.1.0")))]);
+        });
+        let before = std::fs::read(trial.program()).expect("a program");
+        assert_eq!(trial.hear(Command::Update), Some(format!("Version {} is the newest", *RUNNING)));
+        assert_eq!(trial.app(|app, _, _| app.next_update_step()), Step::Look);
+        assert_eq!(std::fs::read(trial.program()).expect("a program"), before);
+        assert_eq!(trial.app(|app, _, _| app.update_notes()), ["Up to date"]);
+        assert!(!trial.shows("card"));
     }
 
     #[gpui::test]
