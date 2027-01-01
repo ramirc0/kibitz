@@ -152,6 +152,7 @@ const ENTRIES = [
 {"link":"settings.html#notifications.category","place":"Settings › Notifications","text":"Changes category notifications.category any number of words"},
 {"link":"settings.html#updates","place":"Settings › Updates","text":""},
 {"link":"settings.html#updates.check","place":"Settings › Updates","text":"Check for updates Asks GitHub which versions there are. The request holds nothing about you. updates.check daily, on startup, never daily"},
+{"link":"settings.html#updates.automatic","place":"Settings › Updates","text":"Install automatically Only for a copy from the release page. A package manager installs its own. updates.automatic on, off off"},
 {"link":"settings.html#updates.channel","place":"Settings › Updates","text":"Channel “Every change” adds what is new since the last release. It is tested less. updates.channel releases, every change releases"},
 {"link":"settings.html#account","place":"Settings › Account","text":""},
 {"link":"settings.html#account.client-id","place":"Settings › Account","text":"Client ID advanced account.client-id text"},

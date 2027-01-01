@@ -111,7 +111,7 @@ fn start_path(name: &Path, mut folders: impl Iterator<Item = PathBuf>, running: 
 }
 
 /// The app for a Mac that has this file inside.
-fn bundle_around(file: &Path) -> Option<&Path> {
+pub fn bundle_around(file: &Path) -> Option<&Path> {
     file.ancestors().find(|folder| folder.extension().is_some_and(|end| end == "app"))
 }
 

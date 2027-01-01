@@ -6,7 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- Kibitz asks GitHub once a day whether a newer version is out, and a card says so. The request holds nothing about you. The new page "Updates" in the settings turns it off, looks at once, or follows every change instead of only releases. The command `update` does what is next.
+- Kibitz updates itself. Once a day it asks GitHub whether a newer version is out, and a card offers to install it. The download gives way to video, and the new version starts when you say so. With "Install automatically" in the settings, the card comes when the new version is ready.
+- The new page "Updates" in the settings turns the daily question off, asks at once, or follows every change instead of only releases. The command `update` does what is next. The request to GitHub holds nothing about you.
+- A copy from a package manager only says that a newer version is out, and links to what is new.
 - Kibitz notices when another version was installed while it runs, such as by a package manager. A card offers a restart. If only its icon in the tray is left, the next window opens in the new version.
 - The command `restart` starts Kibitz again with the same channels and the same sound. While something records, it says so and does nothing.
 - `kibitz --volume 30` starts with that volume, and `kibitz --version` prints the version.

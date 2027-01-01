@@ -137,6 +137,11 @@ fn website_token() -> Option<PlaybackAuth> {
 /// What the feeds of all sessions download.
 static DOWNLOADS: Downloads = Downloads::new();
 
+/// Waits until no segment is on its way, but not longer than this. What is less urgent than video asks before it goes on.
+pub fn give_way_to_video(patience: Duration) {
+    DOWNLOADS.wait_for_a_pause(patience);
+}
+
 /// Whether the viewer sees other copies of a stream during ads. Recordings always have those.
 static BLOCKS_ADS: AtomicBool = AtomicBool::new(true);
 

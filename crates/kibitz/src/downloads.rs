@@ -79,6 +79,14 @@ impl Downloads {
         latest.iter().find(|download| download.name == *name)?.bytes.clone()
     }
 
+    /// Waits until no segment is on its way, but not longer than this.
+    pub fn wait_for_a_pause(&self, patience: Duration) {
+        let is_busy = |latest: &mut Vec<Download>| {
+            latest.iter().any(|download| download.bytes.is_none() && download.began.elapsed() < KEPT)
+        };
+        drop(self.changed.wait_timeout_while(self.latest(), patience, is_busy));
+    }
+
     fn latest(&self) -> MutexGuard<'_, Vec<Download>> {
         self.latest.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -112,6 +120,31 @@ mod tests {
         assert_eq!(count.load(Ordering::Relaxed), 1);
         downloads.once(name(2), download).expect("another segment");
         assert_eq!(count.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn others_wait_while_a_segment_is_on_its_way() {
+        let downloads = Downloads::new();
+        let waited = |patience| {
+            let begun = Instant::now();
+            downloads.wait_for_a_pause(patience);
+            begun.elapsed()
+        };
+        assert!(waited(PATIENCE) < Duration::from_millis(50));
+        let is_on_its_way = std::sync::Barrier::new(2);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                downloads.once(name(0), || {
+                    is_on_its_way.wait();
+                    thread::sleep(Duration::from_millis(200));
+                    Ok(vec![1])
+                })
+            });
+            is_on_its_way.wait();
+            assert!(waited(Duration::from_millis(50)) < Duration::from_millis(150), "not longer than it may");
+            assert!(waited(PATIENCE) < Duration::from_secs(1), "the segment is here");
+        });
+        assert!(waited(PATIENCE) < Duration::from_millis(50));
     }
 
     #[test]

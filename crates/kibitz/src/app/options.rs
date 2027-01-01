@@ -21,7 +21,7 @@ use crate::program::RUNNING;
 use crate::scheme::Scheme;
 use crate::settings::{
     ALERT_GAME, ALERT_LIVE, ALWAYS, BADGE_SIZE, CHAT_OPACITY, CHAT_WIDTH, EMOTE_SIZE, Kind, LAYOUT, LIST_WIDTH,
-    LOW_LATENCY, NIGHT_THEME, NONE, PAGES, PALETTE, ROW_GAP, Setting, TEXT_SIZE, THEME, Value,
+    LOW_LATENCY, NIGHT_THEME, NONE, PAGES, PALETTE, ROW_GAP, Setting, TEXT_SIZE, THEME, UPDATE_ITSELF, Value,
 };
 use crate::setup::log_path;
 use crate::theme::Theme;
@@ -62,6 +62,8 @@ pub struct Options {
     deleting: Option<usize>,
     /// What the next filter does, and the place of what it is about.
     new_filter: (usize, usize),
+    /// Whether a package manager installs the app, and not the app itself.
+    is_managed: bool,
 }
 
 /// Keys that the viewer presses for a command.
@@ -155,11 +157,16 @@ impl Options {
         self.go_to_first(filters);
     }
 
+    /// Whether an option means something for this copy of the app.
+    fn offers(&self, setting: &Setting) -> bool {
+        !(self.is_managed && setting.path == UPDATE_ITSELF.path)
+    }
+
     fn found(&self) -> Vec<Row> {
         let is_wanted = |name: &str| name.to_lowercase().contains(&self.wanted);
         let mut found = Vec::new();
         for (page, headings) in PAGES {
-            let settings = headings.iter().flat_map(|(_, settings)| *settings);
+            let settings = headings.iter().flat_map(|(_, settings)| *settings).filter(|setting| self.offers(setting));
             let mut settings = settings.filter(|setting| is_wanted(setting.name) || is_wanted(page)).peekable();
             if settings.peek().is_some() {
                 found.push(Row::Heading(page));
@@ -197,6 +204,7 @@ impl Options {
         };
         for (heading, settings) in PAGES[self.page].1 {
             let shown = settings.iter().filter(|setting| self.shows_all || !setting.is_advanced);
+            let shown = shown.filter(|setting| self.offers(setting));
             let mut shown = shown.map(|setting| Row::Setting(setting)).peekable();
             if shown.peek().is_some() && !heading.is_empty() {
                 own.push(Row::Heading(heading));
@@ -280,7 +288,7 @@ impl App {
         self.page = match self.page {
             Some(Page::Options(_)) => None,
             _ => {
-                let mut options = Options::default();
+                let mut options = Options { is_managed: !self.can_update_itself(), ..Options::default() };
                 options.turn_to(0, 0);
                 Some(Page::Options(options))
             }
@@ -803,7 +811,7 @@ impl App {
                 (title.child(icon(Icon::Add, theme.scaled(15.0))).child("Add filter"), key("o", theme))
             }
             Row::Version => {
-                let title = text(&format!("Version {}", *RUNNING)).children(self.update_note().map(note));
+                let title = text(&format!("Version {}", *RUNNING)).children(self.update_notes().into_iter().map(note));
                 (title, self.update_control(theme))
             }
             Row::Account => match &self.account {

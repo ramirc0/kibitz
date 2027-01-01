@@ -222,6 +222,7 @@ pages! {
     "Updates" {
         "" {
             LOOK_FOR_UPDATES = setting("updates.check", "Check for updates", Kind::Choice("daily", &["daily", "on startup", "never"]));
+            UPDATE_ITSELF = setting("updates.automatic", "Install automatically", Kind::Switch(false));
             UPDATE_CHANNEL = setting("updates.channel", "Channel", Kind::Choice("releases", &["releases", EVERY_CHANGE]));
         }
     }

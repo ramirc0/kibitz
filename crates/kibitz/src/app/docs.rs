@@ -34,7 +34,7 @@ const MENU: [(&str, &str); 7] = [
 ];
 
 /// What the name of an option leaves open.
-const NOTES: [(&str, &str); 10] = [
+const NOTES: [(&str, &str); 11] = [
     ("keys.timeout", "How long a started sequence waits for its next key. With 0, it waits forever."),
     ("channels.width", "Dragging the edge of the list changes it too."),
     ("chat.history", "Asks a service that is not part of Twitch."),
@@ -47,6 +47,7 @@ const NOTES: [(&str, &str); 10] = [
     ("recording.min-free", "Counts whoever fills the disk."),
     ("window.keep-running", "Called “Keep running when closed” on a Mac."),
     ("updates.check", "Asks GitHub which versions there are. The request holds nothing about you."),
+    ("updates.automatic", "Only for a copy from the release page. A package manager installs its own."),
     ("updates.channel", "“Every change” adds what is new since the last release. It is tested less."),
 ];
 

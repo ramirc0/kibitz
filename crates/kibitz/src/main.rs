@@ -29,6 +29,7 @@ mod moment;
 mod moving;
 mod mp4;
 mod picture;
+mod place;
 mod playback;
 mod priority;
 mod program;
