@@ -61,6 +61,9 @@ jobs:
           # The tests of the recorder count blocks. ext4 takes one more for a file in many pieces, and tmpfs does not.
           if [ "$RUNNER_OS" = Linux ]; then export TMPDIR=/dev/shm; fi
           cargo test --locked --workspace --features kibitz-gpui/static-ffmpeg
+      - name: Number the change
+        if: matrix.task == 'pack' && github.ref == 'refs/heads/main'
+        run: release/number.sh "$GITHUB_RUN_NUMBER"
       - if: matrix.task == 'pack'
         run: cargo build --locked --release -p kibitz-gpui --features static-ffmpeg
       - name: Pack
@@ -96,6 +99,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=${GITHUB_REF_NAME#v}
-          awk -v heading="## [$version]" 'index($0, "## [") == 1 { shows = index($0, heading) == 1; next } shows' \
-            CHANGELOG.md > notes.md
+          release/notes.sh "$version" > notes.md
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Kibitz $version" --notes-file notes.md dist/*
+
+  # The app offers it to those who take every change. Only the newest one stays.
+  publish-change:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Replace the last change
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          package=$(basename dist/kibitz-*-x86_64-linux.tar.zst -x86_64-linux.tar.zst)
+          version=${package#kibitz-}
+          old=$(gh release list --json tagName,isPrerelease --jq '.[] | select(.isPrerelease) | .tagName')
+          release/notes.sh Unreleased > notes.md
+          gh release create "v$version" --target "$GITHUB_SHA" --prerelease --title "Kibitz $version" \
+            --notes-file notes.md dist/*
+          for tag in $old; do gh release delete "$tag" --cleanup-tag --yes; done
