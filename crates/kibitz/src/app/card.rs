@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement;
 
-use super::elements::{action, heading, key, raised, tips};
+use super::elements::{action, heading, key, middle, raised, tips};
 use super::{App, Ask, Page};
 use crate::badges::is_shown;
 use crate::chat::{Line, Person};
@@ -219,7 +219,7 @@ impl App {
         let card = card.on_mouse_down_out(cx.listener(|app, _, _, cx| app.close_page(cx)));
         let beside = self.room().map(|room| room.read(cx).cursor_area.get()).filter(|area| area.size.width > px(0.0));
         let Some(area) = beside else {
-            return div().absolute().inset_0().flex().items_center().justify_center().child(card);
+            return middle().child(card);
         };
         let (corner, position) = if area.left() > theme.scaled(WIDTH) {
             (Anchor::TopRight, point(area.left() - theme.scaled(8.0), area.top() - theme.scaled(32.0)))

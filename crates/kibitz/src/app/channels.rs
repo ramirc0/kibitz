@@ -9,7 +9,8 @@ use gpui::{
 };
 
 use super::elements::{
-    card, category, chip, face, fact, heading, name, push, quiet_key, recording_dot, ringed_face, small, viewers,
+    card, category, chip, face, fact, heading, middle, name, push, quiet_key, recording_dot, ringed_face, small,
+    viewers,
 };
 use super::labels::{Target, clickable};
 use super::panes::screen;
@@ -419,10 +420,7 @@ impl App {
     /// Says why a small picture is black.
     fn offline_note(&self, index: usize, theme: &Theme) -> Option<Div> {
         let is_offline = self.tabs[index].info.as_ref().is_some_and(|info| info.since.is_none());
-        is_offline.then(|| {
-            let note = div().absolute().inset_0().flex().items_center().justify_center();
-            note.text_color(theme.over_dim).text_size(small(theme)).child("Offline")
-        })
+        is_offline.then(|| middle().text_color(theme.over_dim).text_size(small(theme)).child("Offline"))
     }
 
     pub(super) fn wall(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -432,7 +430,8 @@ impl App {
         let large = |app: &Self, area: Div, cx: &mut Context<Self>| {
             let label = (!app.tabs.is_empty()).then(|| app.label_over(watched, Some(Icon::Sound), theme));
             let controls = app.shows_controls().then(|| app.controls(theme, cx));
-            app.watched_picture(area.overflow_hidden().bg(black()), theme, cx).children(label).children(controls)
+            let picture = app.watched_picture(area.overflow_hidden().bg(black()), theme, cx);
+            picture.children(label).children(controls).children(app.cards(theme, cx))
         };
         if others.is_empty() {
             return large(self, area.relative(), cx);

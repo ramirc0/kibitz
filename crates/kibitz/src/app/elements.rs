@@ -117,9 +117,14 @@ pub fn card(theme: &Theme) -> Div {
         .shadow(vec![shadow])
 }
 
-/// A card over the picture. Words can be below it, so hardly anything shines through.
+/// Lies over the whole area around it, with its content in the middle.
+pub fn middle() -> Div {
+    div().absolute().inset_0().flex().items_center().justify_center()
+}
+
+/// A card over the picture. Words can be below it, so nothing shines through.
 pub fn card_over(theme: &Theme) -> Div {
-    let card = div().bg(theme.over.alpha(0.96)).text_color(theme.over_text);
+    let card = div().bg(theme.over.alpha(1.0)).text_color(theme.over_text);
     card.text_size(theme.size).line_height(theme.line_height)
 }
 

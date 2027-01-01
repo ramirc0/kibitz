@@ -13,7 +13,7 @@ use gpui::{
 
 use souvlaki::MediaControlEvent;
 
-use super::elements::{bar, card_over, dot, face, heading, key, name, raised};
+use super::elements::{bar, card_over, dot, face, heading, key, middle, name, raised};
 use super::labels::Clickable;
 use super::panes::{have, screen};
 use super::{App, Tab};
@@ -260,7 +260,7 @@ impl App {
         }
     }
 
-    /// What lies over the watched picture.
+    /// What lies over the watched picture, below its controls.
     pub(super) fn over_picture(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut parts = vec![remember(&self.areas.picture).into_any_element()];
         // On a page, the picture is too small for them.
@@ -273,8 +273,15 @@ impl App {
         if self.shows_stats {
             parts.push(self.stats(theme).into_any_element());
         }
-        if let Some(notice) = &self.trouble {
-            parts.push(self.trouble_note(notice, theme, cx));
+        parts.extend(self.trouble.as_ref().map(|notice| Self::trouble_note(notice, theme).into_any_element()));
+        parts
+    }
+
+    /// What lies over the picture and its controls, because there may be no room beside them.
+    pub(super) fn cards(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Div> {
+        let mut cards = Vec::new();
+        if let Some(Notice::Ended(text)) = &self.trouble {
+            cards.push(self.ended_card(text, theme, cx));
         }
         if let Some(card) = self.corner_card(theme, cx) {
             let is_at_left = self.layout().has_chat_over_picture(self.shape());
@@ -284,9 +291,9 @@ impl App {
                 false => row.top(theme.scaled(16.0)).justify_end(),
             };
             let corner = div().w(theme.scaled(400.0)).max_w_full().debug_selector(|| "corner".to_owned());
-            parts.push(row.child(corner.child(card)).into_any_element());
+            cards.push(row.child(corner.child(card)));
         }
-        parts
+        cards
     }
 
     /// The numbers behind the picture.
@@ -372,8 +379,7 @@ impl App {
         Some(panel.into_any_element())
     }
 
-    fn trouble_note(&self, notice: &Notice, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let cover = div().absolute().inset_0().flex().items_center().justify_center();
+    fn trouble_note(notice: &Notice, theme: &Theme) -> Div {
         match notice {
             Notice::Note(text) => {
                 let note = div()
@@ -385,20 +391,20 @@ impl App {
                     .py(theme.scaled(9.0))
                     .bg(theme.over);
                 let note = note.text_color(theme.over_text).text_size(theme.size).line_height(theme.line_height);
-                note.font_weight(FontWeight::BOLD).child(text.clone()).into_any_element()
+                note.font_weight(FontWeight::BOLD).child(text.clone())
             }
             Notice::AdBreak(time) => {
-                let cover = cover.flex_col().gap(theme.scaled(8.0)).bg(theme.void).text_color(theme.text);
+                let cover = middle().flex_col().gap(theme.scaled(8.0)).bg(theme.void).text_color(theme.text);
                 let cover = cover.debug_selector(|| "ad-break".to_owned());
                 let time = div().text_color(theme.dim).child(time.clone());
-                cover.child(heading("Ad break", 24.0, theme)).child(time).into_any_element()
+                cover.child(heading("Ad break", 24.0, theme)).child(time)
             }
-            Notice::Ended(text) => self.ended_cover(text, cover, theme, cx),
+            Notice::Ended(_) => div().absolute().inset_0().bg(black().opacity(0.65)),
         }
     }
 
     /// Where to go from a stream that is over.
-    fn ended_cover(&self, text: &SharedString, cover: Div, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn ended_card(&self, text: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let mut ways = vec![("ended-pick", Command::PickChannel)];
         if self.tabs.len() > 1 {
             ways.insert(0, ("ended-next", Command::NextChannel));
@@ -419,8 +425,7 @@ impl App {
         let ended =
             raised(theme).w(theme.scaled(400.0)).max_w(relative(0.94)).px(theme.scaled(28.0)).py(theme.scaled(24.0));
         let waits = div().mt(theme.scaled(8.0)).text_color(theme.dim).child("Waiting for the next stream");
-        let ended = ended.child(heading(text.clone(), 24.0, theme)).child(waits).child(ways);
-        cover.bg(black().opacity(0.65)).child(ended).into_any_element()
+        middle().child(ended.occlude().child(heading(text.clone(), 24.0, theme)).child(waits).child(ways))
     }
 
     /// Why there is no new picture, or a worse one.
@@ -867,7 +872,7 @@ fn is_paused(tab: &Tab) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{Modifiers, TestAppContext};
 
     use super::*;
     use crate::app::trial::Trial;
@@ -903,6 +908,23 @@ mod tests {
         assert!(!covered(Some(Notice::Note("Ad break".into()))), "the small stream still plays");
         assert!(covered(Some(Notice::AdBreak("0:48".into()))));
         assert!(!covered(None));
+    }
+
+    #[gpui::test]
+    fn the_ways_from_a_stream_that_is_over_lie_above_the_controls(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry", "heron"], cx);
+        trial.cx.simulate_resize(gpui::size(px(400.0), px(640.0)));
+        trial.pass(Duration::from_millis(20));
+        trial.app(|app, _, cx| {
+            app.trouble = Some(Notice::Ended("Ferry ended the stream".into()));
+            app.show_controls();
+            cx.notify();
+        });
+        let way = trial.cx.debug_bounds("close-tab").expect("a way");
+        let both = way.intersect(&trial.cx.debug_bounds("mute").expect("a control"));
+        assert!(!both.is_empty(), "there is room for both");
+        trial.cx.simulate_click(both.center(), Modifiers::default());
+        assert_eq!(trial.app(|app, _, _| app.tabs.len()), 1);
     }
 
     #[gpui::test]

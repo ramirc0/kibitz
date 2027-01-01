@@ -260,7 +260,7 @@ impl App {
                     self.nudge(theme).filter(|_| !self.is_busy() && !self.shows_stats && !self.shows_switcher());
                 let picture = picture.children(self.pinned_label(theme)).children(nudge);
                 let controls = self.shows_controls().then(|| self.controls(theme, cx).bottom(px(controls_above)));
-                div().child(picture.children(controls)).into_any_element()
+                div().child(picture.children(controls).children(self.cards(theme, cx))).into_any_element()
             }
             Pane::Wall => area.child(self.wall(theme, cx)).into_any_element(),
             Pane::Second => self.second_pane(place(room), theme, cx).into_any_element(),

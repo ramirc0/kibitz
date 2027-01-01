@@ -31,6 +31,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A very long text no longer stops the picture when you paste it. A line takes up to 2000 characters, and Kibitz says when a text is too long.
 - The line for text shows the end of a long draft, where the cursor is. It showed the start.
 - Words below a card in the corner no longer shine through it, such as the name of a channel that is offline.
+- In a small window, the mouse reaches "Close tab" and the other choices after a stream. The controls lay over them as soon as it moved.
 - On Linux, a playback that is already over no longer asks for a higher priority. Each change of the channel left a refused request in the log.
 
 ## [0.1.4] - 2026-12-31
