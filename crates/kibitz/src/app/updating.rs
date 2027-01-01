@@ -12,7 +12,7 @@ use gpui::{
 };
 use semver::Version;
 
-use super::elements::{bar, choice, key, name};
+use super::elements::{bar, card_over, choice, key, name};
 use super::labels::{Target, clickable};
 use super::{App, rules};
 use crate::icons::{Icon, icon};
@@ -372,15 +372,11 @@ impl App {
         };
         let problem = self.updates.problem.clone().filter(|_| matches!(step, Step::Install(_)));
         let problem = problem.map(|problem| div().text_color(theme.over_dim).child(problem));
-        let card = div()
+        let card = card_over(theme)
             .debug_selector(|| "card".to_owned())
             .occlude()
             .px(theme.scaled(16.0))
             .py(theme.scaled(14.0))
-            .bg(theme.over)
-            .text_color(theme.over_text)
-            .text_size(theme.size)
-            .line_height(theme.line_height)
             .border_l(px(3.0))
             .border_color(theme.alert);
         Some(card.child(name(title, theme).truncate()).children(problem).child(ways).into_any_element())

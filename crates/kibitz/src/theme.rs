@@ -105,6 +105,8 @@ pub struct Theme {
     pub over_text: Hsla,
     /// Text over a picture that matters less.
     pub over_dim: Hsla,
+    /// How much of a picture the chat over it hides, from 0 to 1.
+    pub chat_opacity: f32,
 }
 
 /// How the current channel stands out in the tabs.
@@ -224,6 +226,7 @@ impl Theme {
             over: color("over")?,
             over_text: color("over-text")?,
             over_dim: color("over-dim")?,
+            chat_opacity: color("over")?.a,
         })
     }
 
@@ -275,7 +278,7 @@ impl Theme {
             _ => NameColors::Readable,
         };
         if settings.chosen(&CHAT_OPACITY).is_some() {
-            self.over = self.over.alpha(settings.amount(&CHAT_OPACITY) as f32 / 100.0);
+            self.chat_opacity = settings.amount(&CHAT_OPACITY) as f32 / 100.0;
         }
         self
     }
@@ -388,6 +391,16 @@ mod tests {
         let scheme = Scheme::open("miami").expect("a scheme");
         let painted = theme(THEMES[0].1).expect("a theme").painted(&scheme);
         assert_eq!((painted.panel, painted.text), (scheme.0[0], scheme.0[5]));
+    }
+
+    #[test]
+    fn the_opacity_of_chat_leaves_everything_else_over_the_picture() {
+        let before = theme(THEMES[0].1).expect("a theme");
+        let mut settings = Settings::default();
+        settings.choose(&CHAT_OPACITY, Some(crate::settings::Value::Amount(0.0)));
+        let after = before.clone().changed_by(&settings);
+        assert_eq!((before.chat_opacity, after.chat_opacity), (before.over.a, 0.0));
+        assert_eq!(after.over, before.over);
     }
 
     #[test]

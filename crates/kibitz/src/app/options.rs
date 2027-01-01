@@ -607,7 +607,7 @@ impl App {
             (&BADGE_SIZE, f32::from(theme.badge)),
             (&CHAT_WIDTH, 400.0),
             (&LIST_WIDTH, f32::from(theme.list_width.round())),
-            (&CHAT_OPACITY, theme.over.a * 100.0),
+            (&CHAT_OPACITY, theme.chat_opacity * 100.0),
         ];
         let found = from_theme.iter().find(|(known, _)| known.path == setting.path);
         found.map_or(self.setup.settings.amount(setting), |(_, amount)| f64::from(*amount))

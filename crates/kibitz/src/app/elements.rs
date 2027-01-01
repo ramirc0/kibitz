@@ -117,6 +117,12 @@ pub fn card(theme: &Theme) -> Div {
         .shadow(vec![shadow])
 }
 
+/// A card over the picture. Words can be below it, so hardly anything shines through.
+pub fn card_over(theme: &Theme) -> Div {
+    let card = div().bg(theme.over.alpha(0.96)).text_color(theme.over_text);
+    card.text_size(theme.size).line_height(theme.line_height)
+}
+
 /// Something to press, with its icon.
 pub fn push(sign: Icon, text: Option<&'static str>, theme: &Theme) -> Div {
     let push = div()

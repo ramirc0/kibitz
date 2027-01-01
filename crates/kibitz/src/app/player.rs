@@ -13,7 +13,7 @@ use gpui::{
 
 use souvlaki::MediaControlEvent;
 
-use super::elements::{bar, dot, face, heading, key, name, raised};
+use super::elements::{bar, card_over, dot, face, heading, key, name, raised};
 use super::labels::Clickable;
 use super::panes::{have, screen};
 use super::{App, Tab};
@@ -328,8 +328,6 @@ impl App {
 
     /// The latest alert, what a new recording takes, or that there is another version.
     fn corner_card(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let card =
-            || div().bg(theme.over).text_color(theme.over_text).text_size(theme.size).line_height(theme.line_height);
         if let Some((alert, _)) = &self.shown_alert {
             let info = alert.channel.as_ref().and_then(|channel| self.known.get(channel.as_ref()));
             let face = info.map(|info| face(Some(info), &info.name, theme.scaled(46.0), theme, cx));
@@ -338,8 +336,12 @@ impl App {
                 .min_w_0()
                 .child(name(alert.title.clone(), theme).truncate())
                 .child(div().truncate().text_color(theme.over_dim).child(alert.text.clone()));
-            let row =
-                card().flex().items_center().gap(theme.scaled(14.0)).px(theme.scaled(16.0)).py(theme.scaled(14.0));
+            let row = card_over(theme)
+                .flex()
+                .items_center()
+                .gap(theme.scaled(14.0))
+                .px(theme.scaled(16.0))
+                .py(theme.scaled(14.0));
             let row = row.border_l(px(3.0)).border_color(theme.alert).children(face).child(text);
             return Some(self.button("alert", row, Command::LatestAlert, cx).into_any_element());
         }
@@ -362,7 +364,7 @@ impl App {
         });
         let limit = self.setup.settings.amount(&LIMIT) * 1e9;
         let title = heading(format!("Recording {}", self.display_name(channel)), 16.0, theme);
-        let panel = card().px(theme.scaled(18.0)).py(theme.scaled(15.0));
+        let panel = card_over(theme).px(theme.scaled(18.0)).py(theme.scaled(15.0));
         let panel = panel
             .child(div().flex().items_center().gap(theme.scaled(9.0)).child(dot(theme)).child(title.truncate()))
             .child(div().mt(theme.scaled(9.0)).mb(theme.scaled(11.0)).flex().flex_col().gap(px(3.0)).children(rows))

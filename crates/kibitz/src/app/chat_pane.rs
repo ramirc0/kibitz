@@ -137,7 +137,7 @@ impl App {
             .children(note);
         let body = div().size_full().flex().flex_col();
         if is_over {
-            return area.bg(theme.over).text_color(text).child(fill(body.child(head)));
+            return area.bg(theme.over.alpha(theme.chat_opacity)).text_color(text).child(fill(body.child(head)));
         }
         let head = head.border_b_1().border_color(theme.line);
         area.bg(theme.panel).border_l_1().border_color(theme.line).child(fill(body.child(head)))
