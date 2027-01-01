@@ -42,6 +42,9 @@ const MESSAGE_WINDOW: Duration = Duration::from_secs(31);
 /// How long the messages of a channel wait for its emotes and badges.
 const PATIENCE: Duration = Duration::from_secs(5);
 
+/// Time until a service is asked again that did not answer. It doubles each time, up to an hour.
+const FIRST_PAUSE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+
 /// Messages from before the viewer came that a channel shows.
 const PAST_MESSAGES: u32 = 200;
 
@@ -285,6 +288,7 @@ impl Chat {
             seventv,
             words: words.clone(),
             refused: refused.clone(),
+            fetching: HashMap::new(),
         };
         runtime.spawn(reader.run(arriving, spoken, badges_arriving));
         let looked_at = Arc::new(Mutex::new(Vec::new()));
@@ -547,6 +551,8 @@ enum Word {
     Loaded(Load),
     /// Nobody reads this channel any more.
     Left(String),
+    /// A service that was down has emotes for a channel, or for all.
+    More(Option<String>, Emotes),
 }
 
 /// What was fetched for a channel.
@@ -572,6 +578,8 @@ struct Reader {
     seventv: SevenTvEvents,
     words: UnboundedSender<Word>,
     refused: Arc<Notify>,
+    /// Fetches what belongs to a channel, or to all. While a service is down, it goes on.
+    fetching: HashMap<Option<String>, AbortOnDrop>,
 }
 
 impl Reader {
@@ -593,7 +601,11 @@ impl Reader {
                 }
                 Some(word) = spoken.next() => match word {
                     Word::Loaded(load) => self.settle(load),
-                    Word::Left(channel) => drop(self.here.remove(&channel)),
+                    Word::Left(channel) => {
+                        self.here.remove(&channel);
+                        self.fetching.remove(&Some(channel));
+                    }
+                    Word::More(channel, emotes) => self.add(channel, emotes),
                 },
                 Some(event) = worn.next() => self.badges.hear(event),
                 else => return,
@@ -603,9 +615,28 @@ impl Reader {
 
     /// Fetches what works in every channel.
     async fn load_everywhere(&mut self) {
-        (self.everywhere, self.badges) =
-            futures::join!(emotes_everywhere(&self.services), Badges::load(&self.services));
+        let (emotes, badges) = futures::join!(emotes_of(&self.services, None), Badges::load(&self.services));
+        self.badges = badges;
+        self.everywhere = emotes.by_name;
         self.tell(Event::Emotes(None, self.everywhere.values().cloned().collect()));
+        if !emotes.is_complete {
+            let asking = ask_for_more(self.images.http.clone(), None, self.words.clone());
+            self.fetching.insert(None, AbortOnDrop(tokio::spawn(asking)));
+        }
+    }
+
+    /// Adds emotes of a service that was down before. They show from the next message on.
+    fn add(&mut self, channel: Option<String>, more: Emotes) {
+        let emotes = match &channel {
+            None => &mut self.everywhere,
+            Some(channel) => match self.here.get_mut(channel) {
+                Some(Here::Loaded { emotes, .. }) => emotes,
+                _ => return,
+            },
+        };
+        emotes.extend(more);
+        let all = emotes.values().cloned().collect();
+        self.tell(Event::Emotes(channel, all));
     }
 
     fn tell(&self, event: Event) {
@@ -657,10 +688,10 @@ impl Reader {
         }
         self.here.insert(channel.to_owned(), Here::Loading(Vec::new()));
         self.seventv.subscribe_channel(room);
-        let (http, words) = (self.services.clone(), self.words.clone());
-        let (channel, room) = (channel.to_owned(), room.to_owned());
+        let (http, patient, words) = (self.services.clone(), self.images.http.clone(), self.words.clone());
+        let (place, channel, room) = (Some(channel.to_owned()), channel.to_owned(), room.to_owned());
         let past_from = self.past_from.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        tokio::spawn(async move {
+        let fetching = tokio::spawn(async move {
             let past = async {
                 match &past_from {
                     Some(address) => past_messages(&http, address, &channel).await,
@@ -668,11 +699,16 @@ impl Reader {
                 }
             };
             let (emotes, badges, past) =
-                futures::join!(emotes_of_channel(&http, &room), badges::of_twitch(&http, Some(&channel)), past);
+                futures::join!(emotes_of(&http, Some(&room)), badges::of_twitch(&http, Some(&channel)), past);
             let badges = badges.inspect_err(|error| log::info!("badges of {channel}: {error:#}")).unwrap_or_default();
             let past = past.inspect_err(|error| log::info!("the past of {channel}: {error:#}")).unwrap_or_default();
-            let _ = words.unbounded_send(Word::Loaded(Load { channel, emotes, badges, past }));
+            let load = Load { channel: channel.clone(), emotes: emotes.by_name, badges, past };
+            let _ = words.unbounded_send(Word::Loaded(load));
+            if !emotes.is_complete {
+                ask_for_more(patient, Some((channel, room)), words).await;
+            }
         });
+        self.fetching.insert(place, AbortOnDrop(fetching));
     }
 
     fn settle(&mut self, load: Load) {
@@ -780,33 +816,48 @@ async fn image(http: &reqwest::Client, url: &str) -> Result<Image> {
     Ok(Image::from_bytes(format, bytes.to_vec()))
 }
 
-/// The emotes of 7TV, BTTV and FFZ that work in every channel. A service that is down is left out.
-async fn emotes_everywhere(http: &reqwest::Client) -> Emotes {
-    let (seventv, bttv, ffz) =
-        futures::join!(emotes::seventv_global(http), emotes::bttv_global(http), emotes::ffz_global(http));
-    by_name([ffz, bttv, seventv])
+/// What the services for emotes have said.
+struct Answers {
+    by_name: Emotes,
+    /// Whether all of them have answered.
+    is_complete: bool,
 }
 
-/// The emotes that a channel added at 7TV, BTTV and FFZ.
-async fn emotes_of_channel(http: &reqwest::Client, room: &str) -> Emotes {
-    let (seventv, bttv, ffz) = futures::join!(
-        emotes::seventv_channel(http, room),
-        emotes::bttv_channel(http, room),
-        emotes::ffz_channel(http, room)
-    );
-    by_name([ffz.map(|room| room.emotes), bttv, seventv])
-}
-
-/// Later services win where two of them use the same word.
-fn by_name(services: [Result<Vec<Emote>>; 3]) -> Emotes {
-    let mut emotes = Emotes::new();
-    for service in services {
+/// The emotes of 7TV, BTTV and FFZ that work in every channel, or those that the channel `room` added there.
+async fn emotes_of(http: &reqwest::Client, room: Option<&str>) -> Answers {
+    let (ffz, bttv, seventv) = match room {
+        Some(room) => {
+            let ffz = async { emotes::ffz_channel(http, room).await.map(|room| room.emotes) };
+            futures::join!(ffz, emotes::bttv_channel(http, room), emotes::seventv_channel(http, room))
+        }
+        None => futures::join!(emotes::ffz_global(http), emotes::bttv_global(http), emotes::seventv_global(http)),
+    };
+    let mut answers = Answers { by_name: Emotes::new(), is_complete: true };
+    // Later services win where two of them use the same word.
+    for service in [ffz, bttv, seventv] {
         match service {
-            Ok(found) => emotes.extend(found.into_iter().map(|emote| (emote.name.clone(), emote))),
-            Err(error) => log::warn!("emotes are missing: {error:#}"),
+            Ok(found) => answers.by_name.extend(found.into_iter().map(|emote| (emote.name.clone(), emote))),
+            Err(error) => {
+                log::warn!("emotes are missing: {error:#}");
+                answers.is_complete = false;
+            }
         }
     }
-    emotes
+    answers
+}
+
+/// Asks the services again until all of them have answered. `place` is a channel and its room, or every channel.
+async fn ask_for_more(http: reqwest::Client, place: Option<(String, String)>, words: UnboundedSender<Word>) {
+    let (channel, room) = place.unzip();
+    let mut pause = FIRST_PAUSE;
+    loop {
+        tokio::time::sleep(pause).await;
+        let Answers { by_name, is_complete } = emotes_of(&http, room.as_deref()).await;
+        if words.unbounded_send(Word::More(channel.clone(), by_name)).is_err() || is_complete {
+            return;
+        }
+        pause = (pause * 2).min(Duration::from_secs(3600));
+    }
 }
 
 /// Splits a message into words and emotes. `twitch` holds the places of Twitch's own emotes, counted in characters.
@@ -885,7 +936,7 @@ mod tests {
         arriving: UnboundedSender<ChatEvent>,
         words: UnboundedSender<Word>,
         hosts: Arc<Mutex<Vec<String>>>,
-        _events: UnboundedReceiver<Event>,
+        events: UnboundedReceiver<Event>,
         /// 7TV has a connection of its own, which nothing drives.
         _idle: Runtime,
     }
@@ -926,9 +977,10 @@ mod tests {
                 seventv,
                 words: words.clone(),
                 refused: Arc::default(),
+                fetching: HashMap::new(),
             };
             runtime.spawn(reader.run(arrived, spoken, worn));
-            let trial = Self { runtime, images, arriving, words, hosts, _events: events, _idle: idle };
+            let trial = Self { runtime, images, arriving, words, hosts, events, _idle: idle };
             trial.wait();
             trial
         }
@@ -940,6 +992,12 @@ mod tests {
         fn arrive(&self, event: ChatEvent) {
             self.arriving.unbounded_send(event).expect("a reader");
             self.wait();
+        }
+
+        /// Lets Twitch say which room a channel is.
+        fn open(&self, channel: &str) {
+            let state = RoomState { room_id: Some("1".to_owned()), ..RoomState::default() };
+            self.arrive(ChatEvent::RoomState { channel: channel.to_owned(), state });
         }
 
         /// How often something was asked of a host.
@@ -957,11 +1015,49 @@ mod tests {
     }
 
     #[test]
+    fn a_service_that_was_down_is_asked_again() {
+        let trial = Trial::start("history.example", "a");
+        trial.open("a");
+        assert_eq!(trial.asked("7tv.io"), 2, "for all channels, and for this one");
+        (0..11).for_each(|_| trial.wait());
+        assert_eq!(trial.asked("7tv.io"), 4);
+        assert_eq!(trial.asked("history.example"), 1);
+    }
+
+    #[test]
+    fn nobody_asks_again_for_a_channel_that_was_left() {
+        let trial = Trial::start("history.example", "a");
+        trial.open("a");
+        trial.words.unbounded_send(Word::Left("a".to_owned())).expect("a reader");
+        (0..11).for_each(|_| trial.wait());
+        assert_eq!(trial.asked("7tv.io"), 3, "for all channels, for this one, and again for all");
+    }
+
+    #[test]
+    fn emotes_that_come_late_show_in_the_next_message() {
+        let mut trial = Trial::start("history.example", "a");
+        trial.open("a");
+        for (channel, name) in [(None, "Everywhere"), (Some("a".to_owned()), "Here"), (Some("b".to_owned()), "There")] {
+            let emote = emotes::twitch_emote("1", name, EmoteScope::Channel, None);
+            let more = Word::More(channel, Emotes::from([(name.to_owned(), emote)]));
+            trial.words.unbounded_send(more).expect("a reader");
+        }
+        trial.wait();
+        let message = IrcMessage::parse(":b!b@b.tmi.twitch.tv PRIVMSG #a :Everywhere Here There").expect("a line");
+        trial.arrive(ChatEvent::Message(ChatMessage::from_irc(&message).expect("a message")));
+        let shown = std::iter::from_fn(|| trial.events.try_recv().ok()).find_map(|event| match event {
+            Event::Message(_, line) => Some(line.pieces),
+            _ => None,
+        });
+        let is_emote = |piece: &Piece| matches!(piece, Piece::Emote { .. });
+        assert_eq!(shown.expect("a message").iter().map(is_emote).collect::<Vec<_>>(), [true, true, false]);
+    }
+
+    #[test]
     fn a_channel_that_comes_back_starts_over() {
         let trial = Trial::start("history.example", "a");
         let join = |channel: &str| {
-            let state = RoomState { room_id: Some("1".to_owned()), ..RoomState::default() };
-            trial.arrive(ChatEvent::RoomState { channel: channel.to_owned(), state });
+            trial.open(channel);
         };
         join("a");
         join("a");

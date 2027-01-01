@@ -17,6 +17,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - "Launch at login" and `kibitz record` start the newest version after an update. With Nix, they went on with the old one until its files were deleted.
 - "Dropped frames" no longer counts pictures that were due while the window was out of sight, such as on another workspace. Each return added about 50. The log no longer calls a short absence a jump.
+- If 7TV, BetterTTV or FrankerFaceZ does not answer when a channel opens, Kibitz asks again until it does. Its emotes stayed plain words until the next start.
 - On Linux, a playback that is already over no longer asks for a higher priority. Each change of the channel left a refused request in the log.
 
 ## [0.1.4] - 2026-12-31
