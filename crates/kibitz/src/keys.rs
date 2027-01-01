@@ -56,6 +56,8 @@ pub enum Command {
     Copy,
     /// Starts to write.
     Write,
+    /// Starts to write with what the clipboard has.
+    Paste,
     /// Starts to answer this message.
     Reply,
     /// Closes what is open and follows chat again.
@@ -151,7 +153,7 @@ pub enum Command {
 }
 
 /// The commands, their names in the file, and what they do in a word or two. Layouts are commands too, with the name of the layout behind.
-const COMMANDS: [(&str, Command, &str); 67] = [
+const COMMANDS: [(&str, Command, &str); 68] = [
     ("next-channel", Command::NextChannel, "Next channel"),
     ("previous-channel", Command::PreviousChannel, "Previous channel"),
     ("last-channel", Command::LastChannel, "Last used channel"),
@@ -175,6 +177,7 @@ const COMMANDS: [(&str, Command, &str); 67] = [
     ("next-by-user", Command::SameChatter, "Next message by user"),
     ("copy", Command::Copy, "Copy"),
     ("write", Command::Write, "Write message"),
+    ("paste", Command::Paste, "Paste into chat"),
     ("reply", Command::Reply, "Reply"),
     ("normal", Command::Normal, "Normal mode"),
     ("rewind", Command::Back, "Rewind 5 s"),
@@ -278,6 +281,7 @@ pub const GROUPS: [(&str, &[Command]); 4] = [
             Command::SameChatter,
             Command::Copy,
             Command::PickMessages,
+            Command::Paste,
             Command::OpenLink,
             Command::NextChat,
             Command::Chat,

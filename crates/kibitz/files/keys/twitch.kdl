@@ -26,6 +26,7 @@
 "PageDown" "half-page-down"
 "Home" "first-message"
 "Ctrl-c" "copy-message"
+"Ctrl-v" "paste"
 "Ctrl-r" "reply"
 "Alt-Enter" "play-from-message"
 "Escape" "normal"

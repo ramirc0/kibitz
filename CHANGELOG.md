@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Kibitz notices when another version was installed while it runs, such as by a package manager. A card offers a restart. If only its icon in the tray is left, the next window opens in the new version.
 - The command `restart` starts Kibitz again with the same channels and the same sound. While something records, it says so and does nothing.
 - `kibitz --volume 30` starts with that volume, and `kibitz --version` prints the version.
+- `P` starts a message with what the clipboard has, or `Ctrl-v` with the Twitch keys. With `yy` before it, you write a message of somebody else again.
 
 ### Changed
 

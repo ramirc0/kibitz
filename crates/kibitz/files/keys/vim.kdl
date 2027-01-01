@@ -41,6 +41,7 @@
 "*" "next-by-user"
 "y" "copy"
 "V" "select-messages"
+"P" "paste"
 "v" "select-clip"
 "U" "user-card"
 "F" "link-hints"

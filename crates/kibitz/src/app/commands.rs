@@ -417,6 +417,7 @@ impl App {
                 }
                 self.enter(Mode::Writing, window, cx);
             }
+            Command::Paste => self.paste(window, cx),
             Command::Chatter => {
                 let line = self.room().and_then(|room| room.read(cx).picked().cloned());
                 self.show_card(line, cx);
@@ -840,10 +841,12 @@ fn rank(name: &str, wanted: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{Image, TestAppContext};
 
     use super::*;
+    use crate::app::sign_in::Account;
     use crate::app::trial::Trial;
+    use crate::chat::Line;
 
     #[gpui::test]
     fn the_cursor_ends_with_its_list(cx: &mut TestAppContext) {
@@ -868,6 +871,64 @@ mod tests {
             (app.tabs[0].mentions, app.input().read(cx).value())
         });
         assert_eq!(left, (0, "for the other".into()));
+    }
+
+    /// An app in which the viewer is signed in, and somebody wrote a message.
+    fn signed_in(said: &str, cx: &mut TestAppContext) -> Trial {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        let line = Line { name: "nightferry".into(), text: said.to_owned(), ..Line::default() };
+        trial.app(|app, _, cx| {
+            app.account = Some(Account { login: "viewer".to_owned() });
+            app.tabs[0].room.update(cx, |room, _| room.add(line, 10));
+        });
+        trial
+    }
+
+    #[gpui::test]
+    fn a_message_can_be_copied_and_written_again(cx: &mut TestAppContext) {
+        let mut trial = signed_in("FeelsStrongMan  two spaces", cx);
+        trial.app(|app, _, _| app.tabs[0].draft = "look: ".into());
+        trial.press("y y P");
+        let written = trial.app(|app, _, cx| (app.mode, app.input().read(cx).value()));
+        assert_eq!(written, (Mode::Writing, "look: FeelsStrongMan  two spaces".into()));
+        trial.press("Enter");
+        let left = trial.app(|app, _, cx| (app.input().read(cx).value(), app.refusal.clone()));
+        assert_eq!(left, ("".into(), None), "it was sent");
+    }
+
+    #[gpui::test]
+    fn pasting_takes_any_text_that_fits_into_a_line(cx: &mut TestAppContext) {
+        let mut trial = signed_in("", cx);
+        let mut after = |copied: ClipboardItem| {
+            trial.cx.write_to_clipboard(copied);
+            trial.app(|app, _, _| app.refusal = None);
+            trial.press("P");
+            let after = trial.app(|app, _, cx| (app.input().read(cx).value(), app.refusal.clone()));
+            trial.press("Escape");
+            trial.app(|app, _, _| app.tabs[0].draft = SharedString::default());
+            after
+        };
+        let text = |text: &str| ClipboardItem::new_string(text.to_owned());
+        assert_eq!(after(text("one\ntwo\tthree")), ("one two three".into(), None));
+        assert_eq!(after(text("one\r\ntwo\n")), ("one two ".into(), None));
+        let nothing = ("".into(), Some("Nothing to paste".into()));
+        assert_eq!(after(text("")), nothing);
+        let picture = Image::from_bytes(gpui::ImageFormat::Png, Vec::new());
+        assert_eq!(after(ClipboardItem::new_image(&picture)), nothing);
+    }
+
+    #[gpui::test]
+    fn pasting_needs_an_account_like_writing(cx: &mut TestAppContext) {
+        let mut trial = signed_in("hello", cx);
+        trial.app(|app, _, _| {
+            app.account = None;
+            app.tabs[0].draft = "mine".into();
+        });
+        trial.press("y y P");
+        trial.app(|app, _, cx| {
+            assert!(matches!(app.page, Some(Page::SignIn(_))));
+            assert_eq!((app.input().read(cx).value(), app.tabs[0].draft.clone()), ("".into(), "mine".into()));
+        });
     }
 
     #[test]

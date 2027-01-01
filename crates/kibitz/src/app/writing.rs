@@ -9,6 +9,7 @@ use super::panes::keeping_focus;
 use super::player::remember;
 use super::{App, Mode};
 use crate::chat::image_of;
+use crate::keys::Command;
 use crate::moving::Moving;
 use crate::room::Images;
 use crate::theme::Theme;
@@ -191,6 +192,20 @@ impl App {
     pub(super) fn fetch_completions(&self, cx: &gpui::App) {
         for url in self.completions(cx).iter().filter_map(|completion| completion.url.as_ref()) {
             self.chat.fetch(url);
+        }
+    }
+
+    /// Starts to write with what the clipboard has, after what is there already.
+    pub(super) fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let copied = cx.read_from_clipboard().and_then(|copied| copied.text());
+        let Some(text) = copied.filter(|text| !text.trim().is_empty()) else {
+            return self.refuse("Nothing to paste", cx);
+        };
+        self.do_now(Command::Write, window, cx);
+        if self.mode == Mode::Writing {
+            // The line for text drops line breaks, which would join the words around them.
+            let text = text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
+            self.input().clone().update(cx, |input, cx| input.insert(text, window, cx));
         }
     }
 
