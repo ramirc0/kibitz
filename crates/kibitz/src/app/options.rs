@@ -1,7 +1,7 @@
 //! The page with all options.
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, black, div, px, relative,
 };
 
@@ -97,6 +97,14 @@ enum Row {
     WriteExamples,
     /// Puts all keys back to those of the preset.
     RestoreKeys,
+}
+
+/// A line beside the options that can be clicked.
+fn shelf_entry(id: &'static str, theme: &Theme) -> Stateful<Div> {
+    let entry = div().id(id).flex().items_center().gap(theme.scaled(10.0)).h(theme.scaled(PAGE_NAME));
+    let entry = entry.mx(theme.scaled(6.0)).px(theme.scaled(12.0)).rounded(theme.radius);
+    let picked = theme.picked;
+    entry.cursor_pointer().hover(move |entry| entry.bg(picked))
 }
 
 /// The icon beside the name of a page.
@@ -670,55 +678,24 @@ impl App {
         page.child(self.page_names(options, width, theme, cx)).child(body).children(file)
     }
 
-    /// The names of the pages in a few lines.
-    fn page_names_above(&self, options: &Options, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let names = PAGES.iter().enumerate().map(|(place, (name, _))| {
-            let is_current = place == options.page && options.wanted.is_empty();
-            let entry = choice(*name, is_current, theme).id(*name);
-            entry.on_click(cx.listener(move |app, _, _, cx| app.turn_options_to(place, cx)))
-        });
-        div()
-            .flex_none()
-            .flex()
-            .flex_wrap()
-            .gap(theme.scaled(4.0))
-            .px(theme.scaled(14.0))
-            .pt(theme.scaled(14.0))
-            .children(names)
-    }
-
-    /// The names of the pages in a column, with the picture below.
-    fn page_names(&self, options: &Options, width: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let shelf_width = if px(width) < theme.scaled(1000.0) { 200.0 } else { 224.0 };
-        let entry = |id: &'static str| {
-            let entry = div().id(id).flex().items_center().gap(theme.scaled(10.0)).h(theme.scaled(PAGE_NAME));
-            let entry = entry.mx(theme.scaled(6.0)).px(theme.scaled(12.0)).rounded(theme.radius);
-            entry.cursor_pointer().hover(|entry| entry.bg(theme.picked))
-        };
+    /// The line in which the viewer searches the options.
+    fn option_search(&self, options: &Options, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let input = matches!(self.ask, Some(Ask::Option)).then(|| self.input());
         let is_asked = input.is_some();
         let search = search_field(input, &options.wanted, theme);
         let search = if is_asked { self.left_by_a_click(search, cx) } else { search };
-        let names = PAGES.iter().enumerate().map(|(place, (page, _))| {
-            let row = entry(page).on_click(cx.listener(move |app, _, _, cx| app.turn_options_to(place, cx)));
-            let row = row.debug_selector(move || format!("page {place}"));
-            let row = row.children(icon_of(page).map(|sign| icon(sign, theme.scaled(16.0))));
-            if place == options.page && options.wanted.is_empty() {
-                row.bg(theme.picked).child(name(*page, theme))
-            } else {
-                row.child(*page)
-            }
-        });
-        let search = search
+        search
             .id("search-options")
+            .debug_selector(|| "search".to_owned())
             .w_auto()
-            .mx(theme.scaled(12.0))
-            .mb(theme.scaled(12.0))
-            .on_click(cx.listener(|app, _, window, cx| app.press_on_options("/", window, cx)));
-        let advanced = entry("advanced")
+            .on_click(cx.listener(|app, _, window, cx| app.press_on_options("/", window, cx)))
+    }
+
+    /// Shows the options that few viewers need, or hides them.
+    fn advanced_switch(options: &Options, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        shelf_entry("advanced", theme)
             .debug_selector(|| "advanced".to_owned())
             .flex_none()
-            .mt(theme.scaled(14.0))
             .child(icon(Icon::Advanced, theme.scaled(16.0)))
             .child("Advanced")
             .child(key("a", theme))
@@ -727,7 +704,40 @@ impl App {
             .on_click(cx.listener(|app, _, window, cx| {
                 app.press_on_options("a", window, cx);
                 cx.notify();
-            }));
+            }))
+    }
+
+    /// The names of the pages in a few lines, below the search.
+    fn page_names_above(&self, options: &Options, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let search = self.option_search(options, theme, cx).flex_1().min_w(theme.scaled(110.0));
+        let advanced = Self::advanced_switch(options, theme, cx).mx_0().px(theme.scaled(6.0));
+        let above = div().flex().flex_wrap().items_center().gap(theme.scaled(8.0)).mb(theme.scaled(10.0));
+        let above = above.child(search).child(advanced);
+        let names = PAGES.iter().enumerate().map(|(place, (name, _))| {
+            let is_current = place == options.page && options.wanted.is_empty();
+            let entry = choice(*name, is_current, theme).id(*name);
+            entry.on_click(cx.listener(move |app, _, _, cx| app.turn_options_to(place, cx)))
+        });
+        let names = div().flex().flex_wrap().gap(theme.scaled(4.0)).children(names);
+        div().flex_none().px(theme.scaled(14.0)).pt(theme.scaled(14.0)).child(above).child(names)
+    }
+
+    /// The names of the pages in a column, with the picture below.
+    fn page_names(&self, options: &Options, width: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let shelf_width = if px(width) < theme.scaled(1000.0) { 200.0 } else { 224.0 };
+        let search = self.option_search(options, theme, cx).mx(theme.scaled(12.0)).mb(theme.scaled(12.0));
+        let advanced = Self::advanced_switch(options, theme, cx).mt(theme.scaled(14.0));
+        let names = PAGES.iter().enumerate().map(|(place, (page, _))| {
+            let row =
+                shelf_entry(page, theme).on_click(cx.listener(move |app, _, _, cx| app.turn_options_to(place, cx)));
+            let row = row.debug_selector(move || format!("page {place}"));
+            let row = row.children(icon_of(page).map(|sign| icon(sign, theme.scaled(16.0))));
+            if place == options.page && options.wanted.is_empty() {
+                row.bg(theme.picked).child(name(*page, theme))
+            } else {
+                row.child(*page)
+            }
+        });
         let names =
             div().id("pages").min_h_0().overflow_y_scroll().pt(theme.scaled(14.0)).child(search).children(names);
         let high = theme.scaled(HIGH + PAGE_NAME * PAGES.len() as f32);
@@ -1084,6 +1094,23 @@ mod tests {
                 }
             }
             trial.press("J");
+        }
+    }
+
+    #[gpui::test]
+    fn the_search_has_room_beside_the_switch_or_above_it(cx: &mut gpui::TestAppContext) {
+        for settings in ["", "theme.font-size 11", "theme.font-size 20"] {
+            let mut trial = crate::app::trial::Trial::start(settings, &["ferry"], cx);
+            trial.app(|app, _, _| app.show_options());
+            for width in (320_u16..=700).step_by(20) {
+                trial.cx.simulate_resize(gpui::size(px(width.into()), px(640.0)));
+                trial.pass(std::time::Duration::from_millis(20));
+                let search = trial.cx.debug_bounds("search").expect("a line for the search");
+                let switch = trial.cx.debug_bounds("advanced").expect("a switch");
+                let seen = format!("{settings:?}, {width}: {search:?}, {switch:?}");
+                assert!(search.size.width > px(90.0) && switch.right() <= px(width.into()), "{seen}");
+                assert!(search.right() <= switch.left() || search.bottom() <= switch.top(), "{seen}");
+            }
         }
     }
 

@@ -220,6 +220,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn what_is_typed_arrives_in_windows_of_every_size(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        let mut lost = Vec::new();
+        for (width, height) in [(1280.0, 800.0), (640.0, 480.0), (400.0, 640.0), (1280.0, 320.0), (320.0, 240.0)] {
+            trial.cx.simulate_resize(size(px(width), px(height)));
+            trial.pass(Duration::from_millis(20));
+            for keys in ["/", ":", "Space Space", "Space , /", "Space r /"] {
+                // On a page, these letters are keys too.
+                trial.press(&format!("{keys} a d r"));
+                let typed = trial.app(|app, _, cx| app.input().read(cx).value());
+                if typed != "adr" {
+                    lost.push(format!("{keys} in {width} x {height}: {typed:?}"));
+                }
+                trial.press("Escape Escape Escape");
+            }
+        }
+        assert!(lost.is_empty(), "{lost:#?}");
+    }
+
+    #[gpui::test]
     fn everything_can_be_drawn(cx: &mut TestAppContext) {
         for channels in [&[][..], &["ferry", "offline"]] {
             let mut trial = Trial::start("", channels, cx);

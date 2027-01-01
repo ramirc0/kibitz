@@ -27,6 +27,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - If 7TV, BetterTTV or FrankerFaceZ does not answer when a channel opens, Kibitz asks again until it does. Its emotes stayed plain words until the next start.
 - When Kibitz starts, a mistake in `settings.kdl` costs only its own line. Until now, every other choice in the file was lost until you fixed it.
 - "Advanced" in the settings stays in sight in low windows. Only the names of the pages scroll.
+- The search and "Advanced" show in the settings of narrow windows too. What you typed there after `/` worked as keys, so it could change options.
 - "Overlay chat opacity" changes the chat over the picture alone. It changed the controls, the statistics and the cards in the corner too, so at 0 % they had no ground.
 - A very long text no longer stops the picture when you paste it. A line takes up to 2000 characters, and Kibitz says when a text is too long.
 - The line for text shows the end of a long draft, where the cursor is. It showed the start.
