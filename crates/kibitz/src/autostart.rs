@@ -33,16 +33,16 @@ fn content(program: &Path) -> String {
     format!("[Desktop Entry]\nType=Application\nName=Kibitz\nExec=\"{program}\" --background\n")
 }
 
-/// Lets the app start with the computer, or no longer.
+/// Lets this program start with the computer, or no longer.
 ///
 /// # Errors
 ///
 /// Fails if the file for that cannot be written or deleted.
-pub fn start_with_computer(is_wanted: bool) -> io::Result<()> {
+pub fn start_with_computer(program: &Path, is_wanted: bool) -> io::Result<()> {
     if cfg!(test) {
         return Ok(());
     }
-    put(&file(), is_wanted.then(|| env::current_exe().map(|program| content(&program))).transpose()?)
+    put(&file(), is_wanted.then(|| content(program)))
 }
 
 fn put(file: &Path, content: Option<String>) -> io::Result<()> {

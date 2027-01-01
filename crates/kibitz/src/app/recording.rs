@@ -259,7 +259,7 @@ impl App {
 
     /// Lets the options for recordings count that the files hold now.
     pub(super) fn follow_recording_settings(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = start_with_computer(self.setup.settings.is_on(&AUTOSTART)) {
+        if let Err(error) = start_with_computer(self.program.path(), self.setup.settings.is_on(&AUTOSTART)) {
             self.say(format!("Starting with the computer: {error}"), cx);
         }
         let rules = rules(&self.setup.settings);

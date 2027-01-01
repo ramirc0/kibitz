@@ -5,8 +5,8 @@ use std::io::{self, Write as _};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command as Process, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
-use std::{env, thread};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, FixedOffset, Local};
@@ -20,6 +20,7 @@ use crate::app::rules;
 use crate::info::{self, duration, size};
 use crate::instance::{self, Request};
 use crate::mp4;
+use crate::program::Program;
 use crate::record::State;
 use crate::saved::read_about;
 use crate::settings::RECORDINGS;
@@ -316,7 +317,7 @@ fn check_is_live(channel: &str) -> Result<()> {
 
 /// Starts the app without a window. It outlives the shell.
 fn start_app() -> Result<()> {
-    let mut app = Process::new(env::current_exe()?);
+    let mut app = Process::new(Program::running().path());
     app.arg("--background").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
     app.spawn().context("The app does not start")?;
     Ok(())
@@ -358,6 +359,8 @@ fn print(text: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::env;
+
     use serde_json::json;
 
     use super::*;

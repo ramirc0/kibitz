@@ -56,6 +56,7 @@ use crate::memory::Memory;
 use crate::moment::Moment;
 use crate::moving::redraw_due;
 use crate::picture::Picture;
+use crate::program::Program;
 use crate::room::{Click, Images, Kind, Room, drop_decoded, kept_messages};
 use crate::scheme::Scheme;
 use crate::script::warm_up;
@@ -109,6 +110,8 @@ pub struct Start {
     pub cache: PathBuf,
     /// Takes what the viewer clicks on the desktop.
     pub calls: UnboundedSender<Call>,
+    /// The file that runs.
+    pub program: Program,
 }
 
 impl Start {
@@ -331,6 +334,7 @@ pub struct App {
     pub measurements: Measurements,
     /// What the viewer sees, for the log.
     watching: Watching,
+    program: Program,
 }
 
 /// How often the display refreshes.
@@ -440,6 +444,7 @@ impl App {
             is_muted: start.is_muted,
             measurements: Measurements::default(),
             watching: Watching::new(now),
+            program: start.program,
         };
         app.open_first_channels(&start.channels, cx);
         app.use_keyring(cx);

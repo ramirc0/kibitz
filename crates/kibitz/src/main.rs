@@ -31,6 +31,7 @@ mod mp4;
 mod picture;
 mod playback;
 mod priority;
+mod program;
 mod record;
 mod recording;
 mod room;
@@ -73,6 +74,7 @@ use icons::Icons;
 use instance::{Answer, Call, Request, Socket};
 use log_file::Log;
 use memory::Memory;
+use program::Program;
 use room::Images;
 use setup::{Setup, cache_folder, config_folder, log_path, state_folder};
 use shell::ShellCommand;
@@ -154,6 +156,7 @@ fn main() -> ExitCode {
 
 /// Runs the app, or hands the channels to the one that runs.
 fn start(arguments: Arguments) -> Result<()> {
+    let program = Program::running();
     let log = Log::start();
     ffmpeg_next::init()?;
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -201,7 +204,7 @@ fn start(arguments: Arguments) -> Result<()> {
         gpui_component::init(cx);
         cx.set_global(Images::default());
         cx.spawn(async move |cx| {
-            if let Err(error) = run(arguments, setup, sender, calls, cx).await {
+            if let Err(error) = run(arguments, program, setup, sender, calls, cx).await {
                 log::error!("{error:#}");
                 cx.update(|cx| cx.quit());
             }
@@ -230,6 +233,7 @@ fn return_large_blocks() {
 /// Opens the window, and answers what the app is asked for.
 async fn run(
     arguments: Arguments,
+    program: Program,
     setup: Setup,
     sender: UnboundedSender<Call>,
     mut calls: UnboundedReceiver<Call>,
@@ -243,6 +247,7 @@ async fn run(
         memory: Memory::open(state_folder().join("remembered.kdl")),
         cache: cache_folder(),
         calls: sender,
+        program,
     };
     let app = cx.update(|cx| {
         start.check(&setup)?;

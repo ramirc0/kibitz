@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - `kibitz --version` prints the version.
 
+### Fixed
+
+- "Start with the computer" and `kibitz record` start the newest version after an update. With Nix, they went on with the old one until its files were deleted.
+
 ## [0.1.4] - 2026-12-31
 
 ### Changed

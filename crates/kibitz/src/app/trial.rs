@@ -15,6 +15,7 @@ use gpui::{
 
 use super::{App, Start};
 use crate::memory::Memory;
+use crate::program::Program;
 use crate::room::Images;
 use crate::setup::Setup;
 use crate::{keystroke, stage};
@@ -50,6 +51,7 @@ impl Trial {
             memory: Memory::open(folder.join("remembered.kdl")),
             cache: folder.join("cache"),
             calls: mpsc::unbounded().0,
+            program: Program::running(),
         };
         // The app has threads of its own, which wake its tasks.
         cx.executor().allow_parking();
