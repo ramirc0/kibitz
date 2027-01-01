@@ -28,6 +28,15 @@ impl Program {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// What the system opens to start the app again. On a Mac, that is the bundle around the program.
+    pub fn to_open(&self) -> PathBuf {
+        if !cfg!(target_os = "macos") {
+            return self.path.clone();
+        }
+        let file = fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
+        bundle_around(&file).unwrap_or(&file).to_owned()
+    }
 }
 
 /// The path that `name` was found at when it started the program that runs.
@@ -36,6 +45,11 @@ impl Program {
 fn start_path(name: &Path, mut folders: impl Iterator<Item = PathBuf>, running: &Path) -> Option<PathBuf> {
     let running = id_of(running)?;
     folders.find_map(|folder| Some(folder.join(name)).filter(|path| id_of(path) == Some(running)))
+}
+
+/// The app for a Mac that has this file inside.
+fn bundle_around(file: &Path) -> Option<&Path> {
+    file.ancestors().find(|folder| folder.extension().is_some_and(|end| end == "app"))
 }
 
 fn id_of(file: &Path) -> Option<FileId> {
@@ -72,6 +86,13 @@ mod tests {
         symlink(&new, &profile).expect("a link");
         assert_eq!(id_of(&profile.join("kibitz")), id_of(&new.join("kibitz")));
         fs::remove_dir_all(folder).expect("cleaned up");
+    }
+
+    #[test]
+    fn a_mac_opens_the_bundle() {
+        let bundle = Path::new("/Applications/Kibitz.app");
+        assert_eq!(bundle_around(&bundle.join("Contents/MacOS/kibitz")), Some(bundle));
+        assert_eq!(bundle_around(Path::new("/opt/apps/kibitz")), None);
     }
 
     #[test]

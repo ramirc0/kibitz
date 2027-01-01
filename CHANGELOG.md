@@ -6,7 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- `kibitz --version` prints the version.
+- The command `restart` starts Kibitz again with the same channels and the same sound. While something records, it says so and does nothing.
+- `kibitz --volume 30` starts with that volume, and `kibitz --version` prints the version.
 
 ### Fixed
 

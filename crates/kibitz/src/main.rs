@@ -96,6 +96,12 @@ struct Arguments {
     /// Start without sound.
     #[arg(long)]
     mute: bool,
+    /// The volume, from 0 to 100.
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100))]
+    volume: Option<u8>,
+    /// Go on with the channels of last time, whatever the settings say. A restart of the app asks for this.
+    #[arg(long, hide = true)]
+    resume: bool,
     /// Type these keys after eight seconds, such as `g t Escape i`, one every 300 ms.
     #[arg(long, hide = true)]
     keys: Option<String>,
@@ -244,6 +250,8 @@ async fn run(
         layout: arguments.layout.clone(),
         theme: arguments.theme.clone(),
         is_muted: arguments.mute,
+        volume: arguments.volume.map(|percent| f32::from(percent) / 100.0),
+        resumes: arguments.resume,
         memory: Memory::open(state_folder().join("remembered.kdl")),
         cache: cache_folder(),
         calls: sender,

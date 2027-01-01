@@ -315,6 +315,7 @@ impl App {
         match &order.command {
             Command::Nothing => {}
             Command::Quit => self.quit(window, cx),
+            Command::Restart => self.restart(cx),
             Command::Layout(name) => self.change_layout(name, window, cx),
             Command::Help => {
                 self.page = match self.page {

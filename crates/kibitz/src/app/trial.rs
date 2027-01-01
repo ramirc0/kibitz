@@ -48,6 +48,8 @@ impl Trial {
             layout: None,
             theme: None,
             is_muted: false,
+            volume: None,
+            resumes: false,
             memory: Memory::open(folder.join("remembered.kdl")),
             cache: folder.join("cache"),
             calls: mpsc::unbounded().0,

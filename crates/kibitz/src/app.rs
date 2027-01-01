@@ -17,6 +17,7 @@ mod panes;
 mod picker;
 pub mod player;
 mod recording;
+mod restarting;
 mod shell;
 mod sign_in;
 mod status_line;
@@ -104,6 +105,10 @@ pub struct Start {
     pub theme: Option<SharedString>,
     /// Whether it starts without sound.
     pub is_muted: bool,
+    /// The volume, from 0 to 1. Without one, the settings decide.
+    pub volume: Option<f32>,
+    /// Whether it goes on with the channels of last time, whatever the settings say.
+    pub resumes: bool,
     /// What it remembers from last time.
     pub memory: Memory,
     /// The folder for files that can be deleted at any time.
@@ -371,7 +376,7 @@ impl App {
         let (floor, seconds) = rewind_limits(&setup.settings);
         let past = PastFolder::open(&start.cache, RewindLimits::new(floor, seconds));
         let past = Arc::new(past);
-        let volume = setup.settings.amount(&VOLUME) as f32 / 100.0;
+        let volume = start.volume.unwrap_or_else(|| setup.settings.amount(&VOLUME) as f32 / 100.0);
         let now = Instant::now();
         let mut app = Self {
             setup,
@@ -446,7 +451,7 @@ impl App {
             watching: Watching::new(now),
             program: start.program,
         };
-        app.open_first_channels(&start.channels, cx);
+        app.open_first_channels(&start.channels, start.resumes, cx);
         app.use_keyring(cx);
         app.look_at_channels();
         Self::remember_tabs(cx);
@@ -569,9 +574,9 @@ impl App {
     }
 
     /// Opens the channels that the command line names, or else those of last time.
-    fn open_first_channels(&mut self, channels: &[String], cx: &mut Context<Self>) {
+    fn open_first_channels(&mut self, channels: &[String], resumes: bool, cx: &mut Context<Self>) {
         let last = self.memory.now.clone();
-        let comes_back = channels.is_empty() && self.setup.settings.is_on(&REMEMBER_TABS);
+        let comes_back = resumes || channels.is_empty() && self.setup.settings.is_on(&REMEMBER_TABS);
         for name in if comes_back { &last.tabs } else { channels } {
             self.open_channel(name, cx);
         }
@@ -587,12 +592,7 @@ impl App {
             loop {
                 cx.background_executor().timer(REMEMBER_INTERVAL).await;
                 let saved = app.update(cx, |app, _| {
-                    let now = &mut app.memory.now;
-                    now.tabs =
-                        app.tabs.iter().filter(|tab| tab.replay.is_none()).map(|tab| tab.name.to_string()).collect();
-                    if let Some(tab) = app.tabs.get(app.current).filter(|tab| tab.replay.is_none()) {
-                        now.current = Some(tab.name.to_string());
-                    }
+                    app.note_tabs();
                     app.memory.save()
                 });
                 match saved {
@@ -606,6 +606,15 @@ impl App {
             }
         })
         .detach();
+    }
+
+    /// Notes which channels are open.
+    fn note_tabs(&mut self) {
+        let is_live = |tab: &&Tab| tab.replay.is_none();
+        self.memory.now.tabs = self.tabs.iter().filter(is_live).map(|tab| tab.name.to_string()).collect();
+        if let Some(tab) = self.tabs.get(self.current).filter(is_live) {
+            self.memory.now.current = Some(tab.name.to_string());
+        }
     }
 
     /// An empty room. A click on a name in it opens the card of that chatter.

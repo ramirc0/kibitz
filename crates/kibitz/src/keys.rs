@@ -140,6 +140,8 @@ pub enum Command {
     NextChat,
     /// Ends the app, or only closes the window while something records.
     Quit,
+    /// Ends the app and starts it again.
+    Restart,
     /// Does nothing. It takes a key away from the set.
     Nothing,
     /// Changes to the layout with this name.
@@ -147,7 +149,7 @@ pub enum Command {
 }
 
 /// The commands, their names in the file, and what they do in a word or two. Layouts are commands too, with the name of the layout behind.
-const COMMANDS: [(&str, Command, &str); 65] = [
+const COMMANDS: [(&str, Command, &str); 66] = [
     ("next-channel", Command::NextChannel, "Next channel"),
     ("previous-channel", Command::PreviousChannel, "Previous channel"),
     ("last-channel", Command::LastChannel, "Last used channel"),
@@ -212,6 +214,7 @@ const COMMANDS: [(&str, Command, &str); 65] = [
     ("command-line", Command::ByName, "Command line"),
     ("next-chat", Command::NextChat, "Next chat pane"),
     ("quit", Command::Quit, "Quit"),
+    ("restart", Command::Restart, "Restart"),
     ("nothing", Command::Nothing, "Nothing"),
 ];
 
@@ -292,6 +295,7 @@ pub const GROUPS: [(&str, &[Command]); 4] = [
             Command::SignIn,
             Command::Help,
             Command::Quit,
+            Command::Restart,
         ],
     ),
 ];
