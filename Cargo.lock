@@ -3853,7 +3853,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kibitz-gpui"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6057,7 +6057,7 @@ dependencies = [
 
 [[package]]
 name = "recorder"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "fastrand",

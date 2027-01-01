@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-01
+
 ### Added
 
 - Kibitz updates itself. Once a day it asks GitHub whether a newer version is out, and a card offers to install it. The download gives way to video, and the new version starts when you say so. With "Install automatically" in the settings, the card comes when the new version is ready.
@@ -134,7 +136,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The commands `record`, `recordings`, `status` and `run` for a shell.
 - Builds for Linux on x86-64 and for macOS on Apple silicon.
 
-[Unreleased]: https://github.com/ramirc0/kibitz/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/ramirc0/kibitz/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ramirc0/kibitz/compare/v0.1.4...v0.2.0
 [0.1.4]: https://github.com/ramirc0/kibitz/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/ramirc0/kibitz/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ramirc0/kibitz/compare/v0.1.0...v0.1.2
