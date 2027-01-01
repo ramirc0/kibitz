@@ -17,6 +17,9 @@ use crate::theme::Theme;
 /// Completions that show at once.
 const MOST: usize = 9;
 
+/// Twitch takes no message with more characters.
+const LONGEST: usize = 500;
+
 /// Something that the last word can become.
 pub struct Completion {
     /// What is written.
@@ -92,6 +95,12 @@ fn asked_for(text: &str) -> Option<(char, &str)> {
     let sign = word.chars().next().filter(|sign| matches!(sign, ':' | '@'))?;
     let rest = &word[1..];
     (!rest.is_empty()).then_some((sign, rest))
+}
+
+/// How long a message is, if Twitch would not take it.
+pub(super) fn excess(message: &str) -> Option<String> {
+    let length = message.trim().chars().count();
+    (length > LONGEST).then(|| format!("{length} of {LONGEST}"))
 }
 
 /// The text with `word` in place of its last word.
@@ -216,6 +225,9 @@ impl App {
         if self.account.is_none() {
             return self.refuse("Sign in to write", cx);
         }
+        if let Some(length) = excess(&text) {
+            return self.refuse(format!("Too long, {length} characters"), cx);
+        }
         match self.chat.send(&tab.name, &text, tab.answers.clone()) {
             Ok(()) => {
                 tab.answers = None;
@@ -288,10 +300,11 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use gpui::{Image, ImageFormat, TestAppContext, px};
+    use gpui::{Image, ImageFormat, TestAppContext, px, size};
     use twitch::emotes::{Emote, EmoteScope, Provider};
 
     use super::*;
+    use crate::app::sign_in::Account;
     use crate::app::trial::Trial;
     use crate::chat::Line;
 
@@ -360,6 +373,42 @@ mod tests {
         assert_eq!(after("hey :nothing", "Enter"), sent("hey :nothing"));
         assert_eq!(after("ha :D", "Enter"), sent("ha :D"), "that is a face");
         assert_eq!(after("", "Up Enter"), sent("look :ferry"), "it was sent like that before");
+    }
+
+    #[gpui::test]
+    fn what_twitch_would_not_take_stays_in_the_line(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.app(|app, window, cx| {
+            app.account = Some(Account { login: "viewer".to_owned() });
+            app.enter(Mode::Writing, window, cx);
+        });
+        for (typed, has_gone) in [
+            ("\u{e9}".repeat(LONGEST + 1), false),
+            ("hello ".repeat(200), false),
+            (format!(" {} ", "\u{e9}".repeat(LONGEST)), true),
+        ] {
+            trial.app(|app, window, cx| {
+                app.refusal = None;
+                app.input().clone().update(cx, |input, cx| input.set_value(typed.clone(), window, cx));
+            });
+            for width in [1280.0, 640.0, 400.0] {
+                trial.cx.simulate_resize(size(px(width), px(640.0)));
+                trial.pass(Duration::from_millis(20));
+                let count = trial.cx.debug_bounds("length of the message");
+                assert_eq!(count.is_none(), has_gone, "{count:?}");
+                let (field, count) = (trial.cx.debug_bounds("line for text"), count.unwrap_or_default());
+                let field = field.expect("a line for text");
+                assert!(has_gone || field.contains(&count.origin) && count.right() < field.right(), "{count:?}");
+            }
+            trial.press("Enter");
+            let (left, refusal) = trial.app(|app, _, cx| (app.input().read(cx).value(), app.refusal.clone()));
+            let length = typed.trim().chars().count();
+            let expected = match has_gone {
+                true => (SharedString::default(), None),
+                false => (typed.into(), Some(format!("Too long, {length} of 500 characters").into())),
+            };
+            assert_eq!((left, refusal), expected);
+        }
     }
 
     #[gpui::test]

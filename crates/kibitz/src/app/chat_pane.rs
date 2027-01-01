@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use super::elements::{field, key, quiet_key};
+use super::writing::excess;
 use super::{App, ChatPane, Mode, Page, Tab};
 use crate::icons::{Icon, icon};
 use crate::info::{duration, short};
@@ -272,8 +273,13 @@ impl App {
         let list = completions
             .map(|list| div().absolute().left(theme.padding).right(theme.padding).bottom(relative(1.0)).child(list));
         let sign = div().flex_none().text_color(theme.dim).child(icon(Icon::Chat, theme.scaled(15.0)));
-        let line = Self::writing_line(theme).child(sign).child(self.text(theme, cx));
-        Self::around_writing(theme).child(field(theme).children(self.answered(theme)).child(line)).children(list)
+        let length = excess(&self.input().read(cx).value()).map(|length| {
+            let length = div().flex_none().text_color(theme.alert).child(length);
+            length.debug_selector(|| "length of the message".to_owned())
+        });
+        let line = Self::writing_line(theme).child(sign).child(self.text(theme, cx)).children(length);
+        let field = field(theme).debug_selector(|| "line for text".to_owned());
+        Self::around_writing(theme).child(field.children(self.answered(theme)).child(line)).children(list)
     }
 }
 
