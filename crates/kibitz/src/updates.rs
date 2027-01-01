@@ -79,12 +79,12 @@ struct Asset {
 
 impl Described {
     fn read(self) -> Option<Release> {
-        let version = self.tag_name.strip_prefix('v')?.parse().ok()?;
+        let version: Version = self.tag_name.strip_prefix('v')?.parse().ok()?;
         let asset = self.assets.into_iter().find(|asset| PACKAGE.is_some_and(|end| asset.name.ends_with(end)));
         let package = asset.and_then(|Asset { browser_download_url: address, size, digest, .. }| {
             Some(Package { address, size, hash: digest?.strip_prefix("sha256:")?.to_owned() })
         });
-        Some(Release { version, is_change: self.prerelease, package })
+        Some(Release { is_change: self.prerelease || !version.pre.is_empty(), version, package })
     }
 }
 
@@ -204,6 +204,17 @@ mod tests {
         assert_eq!(newest(false).as_deref(), Some("0.3.0"));
         let [change, _, release, _] = out.map(|release| page_of(&release.version));
         assert!(change.ends_with("/releases") && release.ends_with("/releases/tag/v0.3.0"), "{change} {release}");
+    }
+
+    #[test]
+    fn a_version_before_its_release_is_a_change() {
+        for (tag, is_marked, is_change) in
+            [("v0.3.0-rc.1", false, true), ("v0.3.0", false, false), ("v0.3.0", true, true)]
+        {
+            let described = serde_json::json!({ "tag_name": tag, "prerelease": is_marked, "assets": [] });
+            let described: Described = serde_json::from_value(described).expect("a release");
+            assert_eq!(described.read().expect("a version").is_change, is_change, "{tag}");
+        }
     }
 
     #[test]
