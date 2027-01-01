@@ -46,7 +46,7 @@ impl Place {
         let workshop = self.workshop();
         let folder = workshop.parent().context("The app is in no folder")?;
         let needed = package.size.saturating_mul(ROOM).saturating_add(floor);
-        ensure!(free_space_lately(folder)? >= needed, "The disk is too full");
+        ensure!(free_space_lately(folder)? >= needed, "Less than {} GB would stay free", floor / 1_000_000_000);
         self.tidy();
         fs::create_dir(&workshop).with_context(|| format!("{} refuses new files", folder.display()))?;
         let installed = self.install_from(&workshop, package, version, progress);
@@ -244,7 +244,7 @@ mod tests {
                 assert!(!place.workshop().exists(), "{problem}");
             }
         };
-        fails(&good, u64::MAX, "The disk is too full");
+        fails(&good, u64::MAX, "Less than 18446744073 GB would stay free");
         fails(&Package { address: "http://127.0.0.1:9".to_owned(), ..good.clone() }, 0, "GitHub does not answer");
         for package in [
             Package { hash: "0".repeat(64), ..good.clone() },
