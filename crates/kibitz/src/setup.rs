@@ -107,7 +107,8 @@ impl Setup {
             keys: Keys::default(),
             usual_keys: Keys::default(),
             own_keys: Keys::default(),
-            settings: Settings::default(),
+            // If a mistake keeps the file from counting, the other lines still do.
+            settings: Settings::salvage(&text_of(&folder.join(SETTINGS), "").unwrap_or_default()),
             filters: Filters::read(USUAL)?,
             mistakes: Vec::new(),
             fallbacks,
@@ -314,6 +315,20 @@ mod tests {
         setup.reload();
         assert_eq!(setup.layouts, before);
         assert_eq!(setup.mistakes, ["rail.kdl, line 2: there is no pane tabz"]);
+        fs::remove_dir_all(folder).expect("cleaned up");
+    }
+
+    #[test]
+    fn a_mistake_at_the_start_costs_only_its_own_line() {
+        let folder = std::env::temp_dir().join(format!("mistake-{}", std::process::id()));
+        for mistake in ["video.dleay 3", "video.delay", "theme.font \"open"] {
+            let text = format!("updates.check \"never\"\n{mistake}\nvideo.delay 19\n");
+            settings::replace(&folder.join(SETTINGS), &text).expect("a file");
+            let setup = setup_in(&folder);
+            assert_eq!(setup.mistakes.len(), 1, "{mistake}");
+            assert_eq!(setup.settings.text(&settings::LOOK_FOR_UPDATES), "never", "{mistake}");
+            assert_eq!(setup.settings.amount(&settings::DELAY), 19.0, "{mistake}");
+        }
         fs::remove_dir_all(folder).expect("cleaned up");
     }
 

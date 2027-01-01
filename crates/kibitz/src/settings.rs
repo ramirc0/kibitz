@@ -332,6 +332,11 @@ impl Settings {
         Ok(Self(chosen))
     }
 
+    /// The choices of every line that can be read by itself, for a file with a mistake.
+    pub fn salvage(text: &str) -> Self {
+        Self(text.lines().filter_map(|line| Self::read(line).ok()).flat_map(|line| line.0).collect())
+    }
+
     /// What the viewer chose for this option, if they did.
     pub fn chosen(&self, setting: &Setting) -> Option<&Value> {
         self.0.get(setting.path)

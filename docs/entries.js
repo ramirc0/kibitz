@@ -69,7 +69,7 @@ const ENTRIES = [
 {"link":"guide.html#updates","place":"Guide › Updates","text":"Every change: The channel “Every change” brings what is new since the last release, sometimes several times a day. Back on “Releases”, you keep the version that you have until a newer release is out."},
 {"link":"settings.html#","place":"Settings","text":"Space , opens the settings. J and K change the page, and a shows the advanced ones."},
 {"link":"settings.html#file","place":"Settings › The file","text":""},
-{"link":"settings.html#file","place":"Settings › The file","text":"Changes land in ~/.config/kibitz/settings.kdl . Editing the file works too, and counts as soon as it is saved. A line with a mistake is named in the app, and the old settings stay. Without a line, the default counts."},
+{"link":"settings.html#file","place":"Settings › The file","text":"Changes land in ~/.config/kibitz/settings.kdl . Editing the file works too, and counts as soon as it is saved. A line with a mistake is named in the app, and the old settings stay. When the app starts, all lines without a mistake count. Without a line, the default counts."},
 {"link":"settings.html#file","place":"Settings › The file","text":"theme.font-size 18 chat.width 400 chat.timestamps \"24 h\" recording.when-full \"delete oldest\" recording.auto \"nightferry\" \"foggygecko\" video.low-latency #true"},
 {"link":"settings.html#filter-file","place":"Settings › Filters","text":""},
 {"link":"settings.html#filter-file","place":"Settings › Filters","text":"Rules for messages are in filters.kdl . A rule can highlight , mention or hide . mention also notifies. It is about name , word , pattern , chatter , badge or first-message ."},

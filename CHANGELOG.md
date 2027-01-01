@@ -25,6 +25,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - "Launch at login" and `kibitz record` start the newest version after an update. With Nix, they went on with the old one until its files were deleted.
 - "Dropped frames" no longer counts pictures that were due while the window was out of sight, such as on another workspace. Each return added about 50. The log no longer calls a short absence a jump.
 - If 7TV, BetterTTV or FrankerFaceZ does not answer when a channel opens, Kibitz asks again until it does. Its emotes stayed plain words until the next start.
+- When Kibitz starts, a mistake in `settings.kdl` costs only its own line. Until now, every other choice in the file was lost until you fixed it.
 - "Advanced" in the settings stays in sight in low windows. Only the names of the pages scroll.
 - "Overlay chat opacity" changes the chat over the picture alone. It changed the controls, the statistics and the cards in the corner too, so at 0 % they had no ground.
 - A very long text no longer stops the picture when you paste it. A line takes up to 2000 characters, and Kibitz says when a text is too long.
