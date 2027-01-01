@@ -785,7 +785,6 @@ mod tests {
 
     use super::*;
     use crate::app::trial::Trial;
-    use crate::layout::Layout;
 
     #[gpui::test]
     fn the_current_channel_is_in_sight_among_many(cx: &mut TestAppContext) {
@@ -807,10 +806,7 @@ mod tests {
         let stills = "panes { row { picture; stills width=\"18%\" }; status }";
         for (font, layout) in [("9", list), ("28", list), ("13", tabs), ("13", stills)] {
             let mut trial = Trial::start(&format!("theme.font-size {font}"), &names, cx);
-            trial.app(|app, _, cx| {
-                app.setup.layouts = vec![("this".into(), Layout::read(layout).expect("a layout"))];
-                cx.notify();
-            });
+            trial.lay_out(layout);
             for keys in ["6 0 g t", "5 0 < <", "3 g t", "5 0 > >", "1 g t", "5 0 g t"] {
                 trial.press(keys);
                 check(&mut trial, keys);

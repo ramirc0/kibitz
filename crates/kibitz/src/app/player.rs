@@ -47,6 +47,9 @@ const NARROW: f32 = 480.0;
 /// The height of a picture below which what lies over it takes less room.
 const LOW: f32 = 260.0;
 
+/// The height of a picture below which it has no room for a few lines.
+const TINY: f32 = 135.0;
+
 /// The width of the second picture, as a share of the large one.
 const SECOND: f32 = 0.28;
 
@@ -411,13 +414,16 @@ impl App {
     /// Where to go from a stream that is over, in the middle of a pane with this height. It lies over the controls too.
     pub(super) fn ended_card(&self, height: f32, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let Some(Notice::Ended(text)) = &self.trouble else { return None };
-        let is_low = px(height) < theme.scaled(LOW);
-        let mut ways = vec![("ended-pick", Command::PickChannel)];
+        let (is_low, is_tiny) = (px(height) < theme.scaled(LOW), px(height) < theme.scaled(TINY));
+        let mut ways = vec![(Icon::Add, Command::PickChannel), (Icon::Close, Command::CloseChannel)];
         if self.tabs.len() > 1 {
-            ways.insert(0, ("ended-next", Command::NextChannel));
+            ways.insert(0, (Icon::NextOne, Command::NextChannel));
         }
-        ways.push(("ended-close", Command::CloseChannel));
-        let ways = ways.into_iter().map(|(id, does)| {
+        let ways = ways.into_iter().map(|(sign, does)| {
+            if is_tiny {
+                let way = self.icon_button(sign, theme.scaled(18.0), does, theme, cx).size(theme.scaled(28.0));
+                return way.hover(|way| way.bg(theme.picked));
+            }
             let way = div()
                 .flex()
                 .items_center()
@@ -426,16 +432,16 @@ impl App {
                 .py(px(3.0))
                 .rounded(theme.radius);
             let way = way.child(key(self.key_of(&does), theme)).child(does.does());
-            self.button(id, way, does, cx).hover(|way| way.bg(theme.picked))
+            self.button(SharedString::from(does.name()), way, does, cx).hover(|way| way.bg(theme.picked))
         });
         let ways = div().ml(-theme.scaled(8.0)).children(ways.collect::<Vec<_>>());
         let card = raised(theme).id("ended-card").w(theme.scaled(400.0)).max_w(relative(0.94)).max_h(relative(0.94));
         let card = card.overflow_y_scroll();
         let card = if is_low {
-            let title = heading(text.clone(), 18.0, theme).truncate();
-            card.px(theme.scaled(16.0))
+            let (letters, margin) = if is_tiny { (13.0, 8.0) } else { (18.0, 16.0) };
+            card.px(theme.scaled(margin))
                 .py(theme.scaled(10.0))
-                .child(title)
+                .child(heading(text.clone(), letters, theme).truncate())
                 .child(ways.mt(theme.scaled(4.0)).flex().flex_wrap())
         } else {
             let waits = div().mt(theme.scaled(8.0)).text_color(theme.dim).child("Waiting for the next stream");
@@ -889,14 +895,14 @@ fn is_paused(tab: &Tab) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::path::Path;
-
     use gpui::{Modifiers, TestAppContext};
 
     use super::*;
     use crate::app::trial::Trial;
-    use crate::layout::Layout;
+
+    const RAIL: &str = include_str!("../../files/layouts/rail.kdl");
+    const CINEMA: &str = include_str!("../../tests/files/layouts/cinema.kdl");
+    const WALL: &str = include_str!("../../tests/files/layouts/wall.kdl");
 
     #[gpui::test]
     fn the_second_picture_stays_on_the_first_one(cx: &mut TestAppContext) {
@@ -971,15 +977,9 @@ mod tests {
     fn the_ways_from_a_stream_that_is_over_fit_into_a_low_picture(cx: &mut TestAppContext) {
         const LONG: &str = "averyveryverylongloginxyz";
         let mut cut = Vec::new();
-        for layout in ["rail", "cinema", "wall"] {
+        for (layout, text) in [("rail", RAIL), ("cinema", CINEMA), ("wall", WALL)] {
             let mut trial = Trial::start("keys.preset \"vim\"", &[LONG, "ferry", "heron"], cx);
-            trial.app(|app, _, _| {
-                let files = Path::new(env!("CARGO_MANIFEST_DIR"));
-                let file = [files.join("files/layouts"), files.join("tests/files/layouts")];
-                let file = file.map(|folder| folder.join(layout).with_extension("kdl"));
-                let text = file.iter().find_map(|file| fs::read_to_string(file).ok()).expect("a file");
-                app.setup.layouts = vec![("rail".into(), Layout::read(&text).expect("a layout"))];
-            });
+            trial.lay_out(text);
             for (width, height) in
                 [(1280.0, 800.0), (960.0, 540.0), (640.0, 385.0), (400.0, 640.0), (1280.0, 320.0), (480.0, 300.0)]
             {
@@ -992,9 +992,11 @@ mod tests {
                     });
                     let mut bounds = |part| trial.cx.debug_bounds(part).unwrap_or_else(|| panic!("no {part}"));
                     let (card, room, last) = (bounds("box"), bounds("ended"), bounds("close-tab"));
-                    // In the smallest window, the card scrolls.
-                    let shows_all = last.bottom() < card.bottom() || height < 320.0;
-                    if card.top() <= room.top() || card.bottom() >= room.bottom() || !shows_all {
+                    // Without a part for small windows, a layout can leave next to nothing for a picture.
+                    if room.size.height < px(60.0) {
+                        continue;
+                    }
+                    if card.top() <= room.top() || card.bottom() >= room.bottom() || last.bottom() >= card.bottom() {
                         cut.push(format!("{layout}, {width} x {height}, {name}: {last:?} in {card:?} in {room:?}"));
                     }
                 }

@@ -67,6 +67,19 @@ impl Trial {
         result
     }
 
+    /// Arranges the window as a file with this text says.
+    pub fn lay_out(&mut self, layout: &str) {
+        let layouts = self.folder.join("layouts");
+        fs::create_dir_all(&layouts).expect("a folder");
+        fs::write(layouts.join("this.kdl"), layout).expect("a file");
+        self.app(|app, _, cx| {
+            app.setup.reload();
+            assert!(app.setup.mistakes.is_empty(), "{:?}", app.setup.mistakes);
+            app.layout = Some("this".into());
+            cx.notify();
+        });
+    }
+
     /// Presses keys one after the other, such as `g R` or `Ctrl-d`.
     pub fn press(&mut self, keys: &str) {
         for key in keys.split(' ') {
