@@ -260,9 +260,11 @@ impl App {
                     self.nudge(theme).filter(|_| !self.is_busy() && !self.shows_stats && !self.shows_switcher());
                 let picture = picture.children(self.pinned_label(theme)).children(nudge);
                 let controls = self.shows_controls().then(|| self.controls(theme, cx).bottom(px(controls_above)));
-                div().child(picture.children(controls).children(self.cards(theme, cx))).into_any_element()
+                let ended = self.ended_card(size.height, theme, cx).map(|card| place(room).child(card));
+                let corner = self.corner(theme, cx).map(|card| place(fitted(room)).child(card));
+                div().child(picture.children(controls)).children(ended).children(corner).into_any_element()
             }
-            Pane::Wall => area.child(self.wall(theme, cx)).into_any_element(),
+            Pane::Wall => area.child(self.wall(size, theme, cx)).into_any_element(),
             Pane::Second => self.second_pane(place(room), theme, cx).into_any_element(),
             Pane::Caption { is_line: true } => {
                 area.bg(theme.panel).child(self.caption_line(theme, cx)).into_any_element()

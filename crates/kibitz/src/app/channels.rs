@@ -426,23 +426,27 @@ impl App {
         is_offline.then(|| middle().text_color(theme.over_dim).text_size(small(theme)).child("Offline"))
     }
 
-    pub(super) fn wall(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    pub(super) fn wall(&self, size: Size<f32>, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let watched = self.watched();
         let others: Vec<usize> = (0..self.tabs.len()).filter(|index| *index != watched).collect();
         let area = div().size_full();
-        let large = |app: &Self, area: Div, cx: &mut Context<Self>| {
+        let large = |app: &Self, area: Div, height: f32, cx: &mut Context<Self>| {
             let label = (!app.tabs.is_empty()).then(|| app.label_over(watched, Some(Icon::Sound), theme));
             let controls = app.shows_controls().then(|| app.controls(theme, cx));
             let picture = app.watched_picture(area.overflow_hidden().bg(black()), theme, cx);
-            picture.children(label).children(controls).children(app.cards(theme, cx))
+            let picture = picture.children(label).children(controls);
+            picture.children(app.ended_card(height, theme, cx)).children(app.corner(theme, cx))
         };
         if others.is_empty() {
-            return large(self, area.relative(), cx);
+            return large(self, area.relative(), size.height, cx);
         }
         let Grid { columns, rows, large: large_cells } = grid(others.len(), self.is_tall());
         let share = |place: usize, of: usize| relative(place as f32 / of as f32);
         let cell = || div().absolute().p(px(1.0));
-        let main = large(self, div().relative().size_full(), cx);
+        // As large as it fits, so that no cell has black edges.
+        let shape = ASPECT * columns as f32 / rows as f32;
+        let height = size.height.min(size.width / shape) * large_cells as f32 / rows as f32;
+        let main = large(self, div().relative().size_full(), height, cx);
         let main = cell().left_0().top_0().w(share(large_cells, columns)).h(share(large_cells, rows)).child(main);
         let small = others.into_iter().enumerate().map(|(place, index)| {
             // First down the right side, if there is one, then along the bottom from the left.
@@ -452,8 +456,7 @@ impl App {
             let cell = cell().left(share(column, columns)).top(share(row, rows));
             cell.w(share(1, columns)).h(share(1, rows)).child(picture)
         });
-        // As large as it fits, so that no cell has black edges.
-        let grid = div().relative().w_full().max_h_full().aspect_ratio(ASPECT * columns as f32 / rows as f32);
+        let grid = div().relative().w_full().max_h_full().aspect_ratio(shape);
         area.flex().items_center().justify_center().child(grid.child(main).children(small.collect::<Vec<_>>()))
     }
 

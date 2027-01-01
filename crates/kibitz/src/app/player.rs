@@ -44,6 +44,9 @@ pub(super) const CONTROLS_HEIGHT: f32 = 74.0;
 /// The width of a picture below which the controls keep only what matters most.
 const NARROW: f32 = 480.0;
 
+/// The height of a pane below which the card about a stream that is over says less.
+const LOW: f32 = 260.0;
+
 /// The width of the second picture, as a share of the large one.
 const SECOND: f32 = 0.28;
 
@@ -277,23 +280,17 @@ impl App {
         parts
     }
 
-    /// What lies over the picture and its controls, because there may be no room beside them.
-    pub(super) fn cards(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Div> {
-        let mut cards = Vec::new();
-        if let Some(Notice::Ended(text)) = &self.trouble {
-            cards.push(self.ended_card(text, theme, cx));
-        }
-        if let Some(card) = self.corner_card(theme, cx) {
-            let is_at_left = self.layout().has_chat_over_picture(self.shape());
-            let row = div().absolute().left(theme.scaled(16.0)).right(theme.scaled(16.0)).flex();
-            let row = match is_at_left {
-                true => row.top(theme.scaled(44.0)),
-                false => row.top(theme.scaled(16.0)).justify_end(),
-            };
-            let corner = div().w(theme.scaled(400.0)).max_w_full().debug_selector(|| "corner".to_owned());
-            cards.push(row.child(corner.child(card)));
-        }
-        cards
+    /// The card in the corner of the picture. It lies over the controls, because there may be no room beside them.
+    pub(super) fn corner(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let card = self.corner_card(theme, cx)?;
+        let is_at_left = self.layout().has_chat_over_picture(self.shape());
+        let row = div().absolute().left(theme.scaled(16.0)).right(theme.scaled(16.0)).flex();
+        let row = match is_at_left {
+            true => row.top(theme.scaled(44.0)),
+            false => row.top(theme.scaled(16.0)).justify_end(),
+        };
+        let corner = div().w(theme.scaled(400.0)).max_w_full().debug_selector(|| "corner".to_owned());
+        Some(row.child(corner.child(card)))
     }
 
     /// The numbers behind the picture.
@@ -403,8 +400,10 @@ impl App {
         }
     }
 
-    /// Where to go from a stream that is over.
-    fn ended_card(&self, text: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    /// Where to go from a stream that is over, in the middle of a pane with this height. It lies over the controls too.
+    pub(super) fn ended_card(&self, height: f32, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let Some(Notice::Ended(text)) = &self.trouble else { return None };
+        let is_low = px(height) < theme.scaled(LOW);
         let mut ways = vec![("ended-pick", Command::PickChannel)];
         if self.tabs.len() > 1 {
             ways.insert(0, ("ended-next", Command::NextChannel));
@@ -421,11 +420,21 @@ impl App {
             let way = way.child(key(self.key_of(&does), theme)).child(does.does());
             self.button(id, way, does, cx).hover(|way| way.bg(theme.picked))
         });
-        let ways = div().mt(theme.scaled(12.0)).ml(-theme.scaled(8.0)).children(ways.collect::<Vec<_>>());
-        let ended =
-            raised(theme).w(theme.scaled(400.0)).max_w(relative(0.94)).px(theme.scaled(28.0)).py(theme.scaled(24.0));
-        let waits = div().mt(theme.scaled(8.0)).text_color(theme.dim).child("Waiting for the next stream");
-        middle().child(ended.occlude().child(heading(text.clone(), 24.0, theme)).child(waits).child(ways))
+        let ways = div().ml(-theme.scaled(8.0)).children(ways.collect::<Vec<_>>());
+        let card = raised(theme).id("ended-card").w(theme.scaled(400.0)).max_w(relative(0.94)).max_h(relative(0.94));
+        let card = card.overflow_y_scroll();
+        let card = if is_low {
+            let title = heading(text.clone(), 18.0, theme).truncate();
+            card.px(theme.scaled(16.0))
+                .py(theme.scaled(10.0))
+                .child(title)
+                .child(ways.mt(theme.scaled(4.0)).flex().flex_wrap())
+        } else {
+            let waits = div().mt(theme.scaled(8.0)).text_color(theme.dim).child("Waiting for the next stream");
+            let card = card.px(theme.scaled(28.0)).py(theme.scaled(24.0)).child(heading(text.clone(), 24.0, theme));
+            card.child(waits).child(ways.mt(theme.scaled(12.0)))
+        };
+        Some(middle().debug_selector(|| "ended".to_owned()).child(card))
     }
 
     /// Why there is no new picture, or a worse one.
@@ -872,10 +881,14 @@ fn is_paused(tab: &Tab) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
     use gpui::{Modifiers, TestAppContext};
 
     use super::*;
     use crate::app::trial::Trial;
+    use crate::layout::Layout;
 
     #[gpui::test]
     fn the_second_picture_stays_on_the_first_one(cx: &mut TestAppContext) {
@@ -913,7 +926,7 @@ mod tests {
     #[gpui::test]
     fn the_ways_from_a_stream_that_is_over_lie_above_the_controls(cx: &mut TestAppContext) {
         let mut trial = Trial::start("", &["ferry", "heron"], cx);
-        trial.cx.simulate_resize(gpui::size(px(400.0), px(640.0)));
+        trial.cx.simulate_resize(gpui::size(px(800.0), px(400.0)));
         trial.pass(Duration::from_millis(20));
         trial.app(|app, _, cx| {
             app.trouble = Some(Notice::Ended("Ferry ended the stream".into()));
@@ -925,6 +938,42 @@ mod tests {
         assert!(!both.is_empty(), "there is room for both");
         trial.cx.simulate_click(both.center(), Modifiers::default());
         assert_eq!(trial.app(|app, _, _| app.tabs.len()), 1);
+    }
+
+    #[gpui::test]
+    fn the_ways_from_a_stream_that_is_over_fit_into_a_low_picture(cx: &mut TestAppContext) {
+        const LONG: &str = "averyveryverylongloginxyz";
+        let mut cut = Vec::new();
+        for layout in ["rail", "cinema", "wall"] {
+            let mut trial = Trial::start("keys.preset \"vim\"", &[LONG, "ferry", "heron"], cx);
+            trial.app(|app, _, _| {
+                let files = Path::new(env!("CARGO_MANIFEST_DIR"));
+                let file = [files.join("files/layouts"), files.join("tests/files/layouts")];
+                let file = file.map(|folder| folder.join(layout).with_extension("kdl"));
+                let text = file.iter().find_map(|file| fs::read_to_string(file).ok()).expect("a file");
+                app.setup.layouts = vec![("rail".into(), Layout::read(&text).expect("a layout"))];
+            });
+            for (width, height) in
+                [(1280.0, 800.0), (960.0, 540.0), (640.0, 385.0), (400.0, 640.0), (1280.0, 320.0), (480.0, 300.0)]
+            {
+                trial.cx.simulate_resize(gpui::size(px(width), px(height)));
+                trial.pass(Duration::from_millis(20));
+                for name in ["Ferry", LONG] {
+                    trial.app(|app, _, cx| {
+                        app.trouble = Some(Notice::Ended(format!("{name} ended the stream").into()));
+                        cx.notify();
+                    });
+                    let mut bounds = |part| trial.cx.debug_bounds(part).unwrap_or_else(|| panic!("no {part}"));
+                    let (card, room, last) = (bounds("box"), bounds("ended"), bounds("close-tab"));
+                    // In the smallest window, the card scrolls.
+                    let shows_all = last.bottom() < card.bottom() || height < 320.0;
+                    if card.top() <= room.top() || card.bottom() >= room.bottom() || !shows_all {
+                        cut.push(format!("{layout}, {width} x {height}, {name}: {last:?} in {card:?} in {room:?}"));
+                    }
+                }
+            }
+        }
+        assert!(cut.is_empty(), "{cut:#?}");
     }
 
     #[gpui::test]
