@@ -37,6 +37,8 @@ On a Mac, unpack it and move `Kibitz.app` to the Applications folder. Apple has 
 xattr -dr com.apple.quarantine /Applications/Kibitz.app
 ```
 
+After that, Kibitz [updates itself](docs/guide.html#updates).
+
 To build it yourself, install Rust, FFmpeg 9 with its headers, libclang and pkg-config. Then run `cargo build --release`.
 
 ### Executing program

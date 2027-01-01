@@ -58,5 +58,11 @@
 
 <h2 id="tray">Closing the window</h2>
 <p>The app stays in the tray, or in the Dock. Chat, notifications and recordings go on, and no video loads. <kbd>Ctrl-q</kbd> or <code>:q</code> quits. While something records or auto-record is on, it closes only the window. Quit in the menu of the tray icon and <code>:q!</code> always quit.</p>
+
+<h2 id="updates">Updates</h2>
+<p>Kibitz asks GitHub once a day which versions are out. The request holds nothing about you. A card and an icon in the status line say when there is a newer one. <code>:update</code> installs it, and <code>:restart</code> starts it with the same channels and the same sound. The <a href="settings.html#updates">settings</a> can turn the question off, or install new versions without a card.</p>
+<p>The download gives way to video, and it does not touch the <a href="settings.html#recording.min-free">minimum of free space</a>. Kibitz checks the package and tries the new program before it replaces the old one. While something records, it does not restart.</p>
+<p><b>Package managers:</b> A copy from Nix or another package manager only says that a newer version is out. Once the package manager has installed that, Kibitz offers the restart. If only the tray icon is left, the next window opens in the new version.</p>
+<p><b>Every change:</b> The channel <a href="settings.html#updates.channel">“Every change”</a> brings what is new since the last release, sometimes several times a day. Back on “Releases”, you keep the version that you have until a newer release is out.</p>
 </main>
 </html>

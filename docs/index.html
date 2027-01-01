@@ -20,6 +20,7 @@ install -Dm755 kibitz-*-linux/kibitz ~/.local/bin/kibitz
 install -Dm644 kibitz-*-linux/kibitz.desktop ~/.local/share/applications/kibitz.desktop</pre>
 <p>On a Mac, unpack the file and move <code>Kibitz.app</code> to the Applications folder. Apple has not checked the app, so macOS blocks it until you run this once:</p>
 <pre>xattr -dr com.apple.quarantine /Applications/Kibitz.app</pre>
+<p>After that, Kibitz <a href="guide.html#updates">updates itself</a>. Version 0.1 cannot do that yet, so replace it by hand.</p>
 
 <h2 id="run">Run</h2>
 <pre>kibitz CHANNEL CHANNEL</pre>
