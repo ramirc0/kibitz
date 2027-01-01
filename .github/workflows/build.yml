@@ -121,7 +121,7 @@ jobs:
         run: |
           package=$(basename dist/kibitz-*-x86_64-linux.tar.zst -x86_64-linux.tar.zst)
           version=${package#kibitz-}
-          old=$(gh release list --json tagName,isPrerelease --jq '.[] | select(.isPrerelease) | .tagName')
+          old=$(gh release list --json tagName,isPrerelease --jq '.[] | select(.isPrerelease) | .tagName | select(contains("-dev."))')
           release/notes.sh Unreleased > notes.md
           gh release create "v$version" --target "$GITHUB_SHA" --prerelease --title "Kibitz $version" \
             --notes-file notes.md dist/*
