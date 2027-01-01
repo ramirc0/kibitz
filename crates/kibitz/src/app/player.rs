@@ -1032,6 +1032,23 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_mouse_reaches_the_picture_through_the_stats(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        trial.app(|app, window, cx| app.do_now(Command::Stats, window, cx));
+        let stats = trial.cx.debug_bounds("stats").expect("the stats").center();
+        let volume = trial.app(|app, _, _| app.volume);
+        trial.cx.simulate_event(gpui::ScrollEvent {
+            position: stats,
+            delta: gpui::ScrollDelta::Lines(point(0.0, -1.0)),
+            ..Default::default()
+        });
+        assert!(trial.app(|app, _, _| app.volume) < volume);
+        trial.cx.simulate_event(gpui::MouseDownEvent { position: stats, click_count: 2, ..Default::default() });
+        trial.pass(Duration::from_millis(20));
+        assert!(trial.app(|app, _, _| app.is_fullscreen));
+    }
+
+    #[gpui::test]
     fn the_stats_fit_into_a_small_picture(cx: &mut TestAppContext) {
         let mut trial = Trial::start("", &["ferry"], cx);
         trial.app(|app, window, cx| app.do_now(Command::Stats, window, cx));
