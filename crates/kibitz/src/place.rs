@@ -68,6 +68,8 @@ impl Place {
         package.download(&file, progress)?;
         fs::create_dir(&folder)?;
         let new = unpack(&file, &folder).context("The package cannot be unpacked")?;
+        #[cfg(target_os = "macos")]
+        ensure_system_opens(&new, version)?;
         let program = program_in(&new);
         let found = version_of(&program).with_context(|| format!("Version {version} does not run on this system"))?;
         ensure!(found == *version, "The package of version {version} holds version {found}");
@@ -116,6 +118,22 @@ fn unpack(package: &Path, folder: &Path) -> Result<PathBuf> {
     let state = ditto.args(["-x", "-k"]).arg(package).arg(folder).stdin(std::process::Stdio::null()).status()?;
     ensure!(state.success(), "ditto fails with {state}");
     Ok(folder.join("Kibitz.app"))
+}
+
+/// Fails if this system is too old to open a bundle. Its program alone would start anyway.
+#[cfg(target_os = "macos")]
+fn ensure_system_opens(bundle: &Path, version: &Version) -> Result<()> {
+    let said = |command: &mut std::process::Command| {
+        let said = command.stdin(std::process::Stdio::null()).output().map(|output| output.stdout).unwrap_or_default();
+        String::from_utf8_lossy(&said).trim().to_owned()
+    };
+    let numbers = |version: &str| version.split('.').map_while(|part| part.parse().ok()).collect::<Vec<u32>>();
+    let mut plutil = std::process::Command::new("/usr/bin/plutil");
+    let about = bundle.join("Contents/Info.plist");
+    let least = said(plutil.args(["-extract", "LSMinimumSystemVersion", "raw", "-o", "-"]).arg(about));
+    let system = said(std::process::Command::new("/usr/bin/sw_vers").arg("-productVersion"));
+    ensure!(system.is_empty() || numbers(&system) >= numbers(&least), "Version {version} needs macOS {least}");
+    Ok(())
 }
 
 /// Puts the new program in the place of the old one, and does the same with its licenses in the folder beside it.
@@ -257,6 +275,25 @@ mod tests {
         fails(&listed(pack("0.2.0", "exit 1")), 0, "Version 0.2.0 does not run on this system");
         let other = listed(pack("0.2.0", "echo kibitz 0.3.0"));
         fails(&other, 0, "The package of version 0.2.0 holds version 0.3.0");
+        fs::remove_dir_all(folder).expect("cleaned up");
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_bundle_for_a_later_system_is_refused() {
+        let (folder, place) = installed("later");
+        let problem = |least: &str| {
+            let mut plutil = std::process::Command::new("/usr/bin/plutil");
+            let about = place.0.join("Contents/Info.plist");
+            plutil.args(["-create", "xml1"]).arg(&about);
+            assert!(plutil.status().expect("plutil").success());
+            let mut plutil = std::process::Command::new("/usr/bin/plutil");
+            plutil.args(["-insert", "LSMinimumSystemVersion", "-string", least]).arg(&about);
+            assert!(plutil.status().expect("plutil").success());
+            ensure_system_opens(&place.0, &Version::new(0, 2, 0)).err().map(|error| error.to_string())
+        };
+        assert_eq!(problem("13.0"), None);
+        assert_eq!(problem("99.0").as_deref(), Some("Version 0.2.0 needs macOS 99.0"));
         fs::remove_dir_all(folder).expect("cleaned up");
     }
 
