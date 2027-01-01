@@ -1987,7 +1987,7 @@ mod tests {
             let asked = Instant::now();
             assert!(!feed.look().expect("the segments"));
             assert_eq!(arrived(shelf), [0, 2, 4, 6, 8]);
-            assert!(asked.elapsed() < Duration::from_secs(2));
+            assert!(asked.elapsed() < SILENCE);
         });
     }
 

@@ -851,6 +851,7 @@ fn rank(name: &str, wanted: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use gpui::{Image, TestAppContext};
+    use gpui_component::input::{Paste, SelectAll};
 
     use super::*;
     use crate::app::sign_in::Account;
@@ -932,16 +933,18 @@ mod tests {
         let mut after = |copied: usize, keys: &str| {
             trial.cx.write_to_clipboard(ClipboardItem::new_string("\u{e9}".repeat(copied)));
             trial.app(|app, _, _| app.refusal = None);
-            trial.press(keys);
+            trial.cx.dispatch_action(Paste);
             trial.app(|app, _, cx| (app.input().read(cx).value().chars().count(), app.refusal.clone()))
         };
         let refused = |length| (length, Some("Too long to paste".into()));
-        assert_eq!(after(2000, "P"), (2000, None));
-        assert_eq!(after(1, "Ctrl-v"), refused(2000));
-        assert_eq!(after(2000, "Ctrl-a Ctrl-v"), (2000, None), "it takes the place of what was there");
-        assert_eq!(after(2001, "Escape /"), (0, None));
-        assert_eq!(after(2001, "Ctrl-v"), refused(0));
-        assert_eq!(after(3, "Ctrl-v"), (3, None));
+        trial.press("i");
+        assert_eq!(after(&mut trial, 2000), (2000, None));
+        assert_eq!(after(&mut trial, 1), refused(2000));
+        trial.cx.dispatch_action(SelectAll);
+        assert_eq!(after(&mut trial, 2000), (2000, None), "it takes the place of what was there");
+        trial.press("Escape /");
+        assert_eq!(after(&mut trial, 2001), refused(0));
+        assert_eq!(after(&mut trial, 3), (3, None));
     }
 
     #[gpui::test]
