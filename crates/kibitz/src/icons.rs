@@ -71,6 +71,7 @@ icons! {
     Sound "volume-2",
     Stats "gauge",
     Stop "circle-stop",
+    Update "circle-arrow-up",
     Uptime "clock",
     Video "monitor-play",
     VideoFile "file-video-camera",

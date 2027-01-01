@@ -109,6 +109,7 @@ impl App {
             .max_w(relative(0.94))
             .flex()
             .flex_col()
+            .children(self.update_card(theme, cx).map(|card| div().mb(theme.scaled(24.0)).child(card)))
             .child(heading("Which channel?", 34.0, theme).mb(theme.scaled(10.0)))
             .child(address)
             .children(self.offered(theme, cx))

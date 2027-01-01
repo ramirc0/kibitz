@@ -7,26 +7,30 @@ use gpui::Context;
 use super::App;
 
 impl App {
-    /// Ends the app and starts it again, with the same channels and the same sound.
-    pub(super) fn restart(&mut self, cx: &mut Context<Self>) {
+    /// Ends the app and starts it again with the same channels, these ones and the same sound.
+    ///
+    /// Returns why that is not possible now.
+    pub(super) fn restart(&mut self, channels: &[String], cx: &mut Context<Self>) -> Result<(), String> {
         if self.desk.is_busy() {
-            return self.refuse("Still recording", cx);
+            return Err("Still recording".to_owned());
         }
         self.note_tabs();
-        if let Err(error) = self.memory.save() {
-            return self.refuse(format!("The open channels are not written down: {error}"), cx);
-        }
+        self.memory.save().map_err(|error| format!("The open channels are not written down: {error}"))?;
         cx.set_restart_path(self.program.to_open());
-        cx.set_restart_arguments(self.arguments_to_go_on());
+        cx.set_restart_arguments(self.arguments_to_go_on(channels));
         cx.restart();
+        Ok(())
     }
 
-    /// What lets the next start go on like this one.
-    fn arguments_to_go_on(&self) -> Vec<OsString> {
+    /// What lets the next start go on like this one. It can be another version, so all of them have to understand it.
+    fn arguments_to_go_on(&self, channels: &[String]) -> Vec<OsString> {
         let mut arguments = vec!["--resume".to_owned(), format!("--volume={:.0}", self.volume * 100.0)];
         arguments.extend(self.is_muted.then(|| "--mute".to_owned()));
         arguments.extend(self.layout.iter().map(|name| format!("--layout={name}")));
         arguments.extend(self.theme.iter().map(|name| format!("--theme={name}")));
+        // A channel can have the name of a command.
+        arguments.push("--".to_owned());
+        arguments.extend_from_slice(channels);
         arguments.into_iter().map(OsString::from).collect()
     }
 }
@@ -58,15 +62,19 @@ mod tests {
 
         let saved = std::fs::read_to_string(trial.folder.join("remembered.kdl")).expect("a file");
         assert_eq!(saved, "tab ferry\ntab harbor\ncurrent harbor\n");
-        let after = |resumes: bool, trial: &mut Trial| {
+        let mut opened = |channels: &[&str], resumes: bool| {
             trial.app(|app, _, cx| {
                 app.tabs.clear();
-                app.open_first_channels(&[], resumes, cx);
-                (app.tabs.len(), app.current)
+                let channels: Vec<String> = channels.iter().map(|name| (*name).to_owned()).collect();
+                app.open_first_channels(&channels, resumes, cx);
+                (app.tabs.iter().map(|tab| tab.name.to_string()).collect::<Vec<_>>().join(" "), app.current)
             })
         };
-        assert_eq!(after(true, &mut trial), (2, 1));
-        assert_eq!(after(false, &mut trial), (0, 0), "the settings count for any other start");
+        assert_eq!(opened(&[], true), ("ferry harbor".to_owned(), 1));
+        assert_eq!(opened(&["tide", "ferry"], true), ("ferry harbor tide".to_owned(), 0));
+        assert_eq!(opened(&["tide"], true), ("ferry harbor tide".to_owned(), 2));
+        assert_eq!(opened(&[], false), (String::new(), 0), "the settings count for any other start");
+        assert_eq!(opened(&["tide", "ferry"], false), ("tide ferry".to_owned(), 0));
     }
 
     #[gpui::test]

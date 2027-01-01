@@ -261,7 +261,12 @@ async fn run(
         start.check(&setup)?;
         anyhow::Ok(cx.new(|cx| App::open(setup, start, cx).expect("the app can start")))
     })?;
-    app.update(cx, |app, cx| app.hear(stage::events(), cx));
+    app.update(cx, |app, cx| {
+        app.hear(stage::events(), cx);
+        if !arguments.is_measurement() {
+            app.follow_updates(cx);
+        }
+    });
     let mut window = None;
     if !arguments.background {
         window = Some(show(&app, cx).await?);
@@ -318,9 +323,19 @@ async fn open(
     cx: &mut AsyncApp,
 ) -> Result<()> {
     let is_open = window.is_some_and(|window| window.update(cx, |_, window, _| window.activate_window()).is_ok());
+    let look = app.update(cx, |app, cx| app.look_at_program(cx));
     let window = match window.filter(|_| is_open) {
-        Some(window) => window,
-        None => *window.insert(show(app, cx).await?),
+        Some(window) => {
+            look.detach();
+            window
+        }
+        None => {
+            look.await;
+            if app.update(cx, |app, cx| app.give_way(channels, cx)) {
+                return Ok(());
+            }
+            *window.insert(show(app, cx).await?)
+        }
     };
     window.update(cx, |app, window, cx| {
         for channel in channels {

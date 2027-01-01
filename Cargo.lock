@@ -3871,6 +3871,7 @@ dependencies = [
  "recorder",
  "regex",
  "reqwest",
+ "semver",
  "serde",
  "serde_json",
  "souvlaki",

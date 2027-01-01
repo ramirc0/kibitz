@@ -326,7 +326,7 @@ impl App {
         stats.bg(theme.over).text_color(theme.over_text).children(rows)
     }
 
-    /// The latest alert, or what a new recording takes.
+    /// The latest alert, what a new recording takes, or that there is another version.
     fn corner_card(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card =
             || div().bg(theme.over).text_color(theme.over_text).text_size(theme.size).line_height(theme.line_height);
@@ -343,7 +343,7 @@ impl App {
             let row = row.border_l(px(3.0)).border_color(theme.alert).children(face).child(text);
             return Some(self.button("alert", row, Command::LatestAlert, cx).into_any_element());
         }
-        let (channel, _) = self.recorded_lately.as_ref()?;
+        let Some((channel, _)) = &self.recorded_lately else { return self.update_card(theme, cx) };
         let figures = self.desk.figures(channel)?;
         let gigabytes = |bytes: f64| format!("{:.1} GB", bytes / 1e9);
         let mut rows = vec![

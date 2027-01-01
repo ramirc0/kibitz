@@ -23,6 +23,7 @@ mod sign_in;
 mod status_line;
 #[cfg(test)]
 mod trial;
+mod updating;
 mod writing;
 
 use std::cmp::Reverse;
@@ -53,7 +54,7 @@ use crate::layout::{Layout, Shape};
 use crate::live::{block_ads, stay_close};
 use crate::measure::{Measurements, effort};
 use crate::media::MediaKeys;
-use crate::memory::Memory;
+use crate::memory::{Memory, Remembered};
 use crate::moment::Moment;
 use crate::moving::redraw_due;
 use crate::picture::Picture;
@@ -79,6 +80,7 @@ use options::Options;
 use player::{Areas, Floating, Held, Notice};
 use recording::Desk;
 use sign_in::{Account, SignIn};
+use updating::Updates;
 
 /// Time between two looks at chat. Busy channels bring several messages in it, and they are drawn together.
 const CHAT_INTERVAL: Duration = Duration::from_millis(50);
@@ -340,6 +342,7 @@ pub struct App {
     /// What the viewer sees, for the log.
     watching: Watching,
     program: Program,
+    updates: Updates,
 }
 
 /// How often the display refreshes.
@@ -450,6 +453,7 @@ impl App {
             measurements: Measurements::default(),
             watching: Watching::new(now),
             program: start.program,
+            updates: Updates::new(),
         };
         app.open_first_channels(&start.channels, start.resumes, cx);
         app.use_keyring(cx);
@@ -573,15 +577,17 @@ impl App {
         self.input.as_ref().expect("a window")
     }
 
-    /// Opens the channels that the command line names, or else those of last time.
+    /// Opens the channels that the command line names, or else those of last time. After a restart, both open.
     fn open_first_channels(&mut self, channels: &[String], resumes: bool, cx: &mut Context<Self>) {
-        let last = self.memory.now.clone();
         let comes_back = resumes || channels.is_empty() && self.setup.settings.is_on(&REMEMBER_TABS);
-        for name in if comes_back { &last.tabs } else { channels } {
-            self.open_channel(name, cx);
+        let last = if comes_back { self.memory.now.clone() } else { Remembered::default() };
+        for name in last.tabs.iter().chain(channels) {
+            if !self.tabs.iter().any(|tab| tab.name == *name) {
+                self.open_channel(name, cx);
+            }
         }
-        let watched = self.tabs.iter().position(|tab| comes_back && Some(&*tab.name) == last.current.as_deref());
-        self.current = watched.unwrap_or(0);
+        let watched = channels.last().filter(|_| resumes).or(last.current.as_ref());
+        self.current = self.tabs.iter().position(|tab| Some(&*tab.name) == watched.map(|name| &**name)).unwrap_or(0);
         self.choose_warm();
     }
 

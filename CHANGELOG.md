@@ -6,12 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Kibitz notices when another version was installed while it runs, such as by a package manager. A card offers a restart. If only its icon in the tray is left, the next window opens in the new version.
 - The command `restart` starts Kibitz again with the same channels and the same sound. While something records, it says so and does nothing.
 - `kibitz --volume 30` starts with that volume, and `kibitz --version` prints the version.
 
 ### Fixed
 
-- "Start with the computer" and `kibitz record` start the newest version after an update. With Nix, they went on with the old one until its files were deleted.
+- "Launch at login" and `kibitz record` start the newest version after an update. With Nix, they went on with the old one until its files were deleted.
 
 ## [0.1.4] - 2026-12-31
 

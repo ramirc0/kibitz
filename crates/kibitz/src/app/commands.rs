@@ -315,7 +315,11 @@ impl App {
         match &order.command {
             Command::Nothing => {}
             Command::Quit => self.quit(window, cx),
-            Command::Restart => self.restart(cx),
+            Command::Restart => {
+                if let Err(problem) = self.restart(&[], cx) {
+                    self.refuse(problem, cx);
+                }
+            }
             Command::Layout(name) => self.change_layout(name, window, cx),
             Command::Help => {
                 self.page = match self.page {
@@ -350,6 +354,9 @@ impl App {
                 let is_busy = self.shows_stats || self.is_picking(cx) || self.is_searching(cx) || self.reads_back(cx);
                 if self.is_fullscreen && !is_busy {
                     window.toggle_fullscreen();
+                }
+                if self.shows_update() {
+                    self.put_update_off();
                 }
                 self.shows_stats = false;
                 self.picked_from = None;

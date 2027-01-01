@@ -1,11 +1,13 @@
 //! The line at the bottom: what the keys do now, what plays, and what records.
 
 use gpui::{
-    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled, div, px,
+    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, div, px,
 };
 
 use super::elements::{quiet_key, recording_dot, typed_text};
 use super::{App, Mode, Page};
+use crate::hint;
 use crate::icons::{Icon, icon};
 use crate::info::{duration, size};
 use crate::keys::Command;
@@ -100,6 +102,12 @@ impl App {
         line = line.children(first).child(row().child(more).child(typed).child(recordings));
         let free = self.desk.room.filter(|_| !is_narrow);
         line = line.children(free.map(|free| part(format!("{:.0} GB free", free.free as f64 / 1e9))));
+        let update = self.updates.title().map(|title| {
+            let sign = div().flex_none().text_color(theme.alert).child(icon(Icon::Update, theme.scaled(15.0)));
+            let hint = hint::with_key(title, self.key_of(&Command::Restart));
+            self.button("other-version", sign, Command::Restart, cx).tooltip(hint)
+        });
+        line = line.children(update);
         let pages = [(Icon::Recordings, Command::Recordings), (Icon::Settings, Command::Settings)];
         line.children(pages.map(|(sign, does)| {
             self.icon_button(sign, theme.scaled(15.0), does, theme, cx).hover(|page| page.text_color(theme.text))
