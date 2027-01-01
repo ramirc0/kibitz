@@ -158,13 +158,19 @@ impl App {
     fn look_if_due(&mut self, cx: &mut Context<Self>) {
         let now = Utc::now();
         // A clock that was wrong can have left a time far ahead.
-        let is_time = self.memory.now.next_look.is_none_or(|next| next <= now || next > now + USUAL_PAUSE);
+        if self.memory.now.next_look.is_some_and(|next| next > now && next <= now + USUAL_PAUSE) {
+            return;
+        }
+        // Only a window follows the files of the viewer.
+        if !self.has_window {
+            self.setup.reload();
+        }
         let is_wanted = match &*self.setup.settings.text(&LOOK_FOR_UPDATES) {
             "never" => false,
             "on startup" => self.updates.out.is_none(),
             _ => true,
         };
-        if is_time && is_wanted {
+        if is_wanted {
             self.look_for_versions(false, cx);
         }
     }
@@ -597,6 +603,24 @@ mod tests {
         assert_eq!(std::fs::read(trial.program()).expect("a program"), before);
         assert_eq!(trial.app(|app, _, _| app.update_notes()), ["Up to date"]);
         assert!(!trial.shows("card"));
+    }
+
+    #[gpui::test]
+    fn the_settings_count_without_a_window_too(cx: &mut TestAppContext) {
+        let mut trial = start(&["ferry"], cx);
+        trial.release(&["9.0.0"]);
+        let file = trial.folder.join("settings.kdl");
+        let mut asks_after = |line: &str| {
+            std::fs::write(&file, line).expect("a file");
+            trial.app(|app, _, cx| {
+                app.has_window = false;
+                app.memory.now.next_look = None;
+                app.look_if_due(cx);
+                std::mem::take(&mut app.updates.is_looking)
+            })
+        };
+        assert!(!asks_after("updates.check \"never\""));
+        assert!(asks_after("updates.check \"daily\""));
     }
 
     #[gpui::test]
