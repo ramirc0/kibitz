@@ -220,6 +220,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_card_of_a_chatter_fits_into_a_low_window(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("keys.preset \"vim\"", &["ferry"], cx);
+        let line =
+            Line { chatter: "1".into(), login: "bob".into(), name: "Bob".into(), text: "ok".into(), ..Line::default() };
+        trial.app(|app, _, cx| {
+            app.room().expect("a chat").update(cx, |room, _| (0..30).for_each(|_| room.add(line.clone(), 100)));
+        });
+        for height in [1000.0, 640.0, 385.0, 340.0] {
+            trial.cx.simulate_resize(size(px(640.0), px(height)));
+            trial.pass(Duration::from_millis(20));
+            trial.app(|app, _, cx| app.show_card(Some(line.clone()), cx));
+            trial.pass(Duration::from_millis(20));
+            let mut bounds = |part| trial.cx.debug_bounds(part).unwrap_or_else(|| panic!("no {part} in {height}"));
+            let (card, messages, keys) = (bounds("box"), bounds("messages"), bounds("tips"));
+            let seen = format!("{messages:?} and {keys:?} in {card:?} in {height}");
+            assert!(card.top() > px(0.0) && card.bottom() < px(height), "{seen}");
+            assert!(messages.bottom() <= keys.top() && keys.bottom() <= card.bottom(), "{seen}");
+            assert!(messages.size.height > px(20.0), "{seen}");
+            trial.press("Escape");
+        }
+    }
+
+    #[gpui::test]
     fn what_is_typed_arrives_in_windows_of_every_size(cx: &mut TestAppContext) {
         let mut trial = Trial::start("", &["ferry"], cx);
         let mut lost = Vec::new();

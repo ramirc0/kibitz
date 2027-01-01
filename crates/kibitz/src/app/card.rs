@@ -185,11 +185,13 @@ impl App {
         let messages = div().flex().flex_col().gap(theme.scaled(5.0)).children(messages.collect::<Vec<_>>());
         let messages = div()
             .id("messages")
-            .max_h(theme.scaled(MESSAGES_HEIGHT).min(self.size.height * 0.28))
+            .debug_selector(|| "messages".to_owned())
+            .max_h(theme.scaled(MESSAGES_HEIGHT))
+            .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&card.scroll)
             .child(messages.pr(theme.scaled(12.0)));
-        let messages = div().relative().child(messages).vertical_scrollbar(&card.scroll);
+        let messages = div().relative().min_h_0().flex().flex_col().child(messages).vertical_scrollbar(&card.scroll);
         let has_rule = |verdict| !self.setup.filters.about(&line.login, verdict).is_empty();
         let highlight = if has_rule(Verdict::Highlight) { "Remove highlight" } else { "Highlight" };
         let hide = if has_rule(Verdict::Hide) { "Unhide" } else { "Hide" };
@@ -207,13 +209,17 @@ impl App {
             }));
             action.into_any_element()
         });
-        let body =
-            div().px(theme.scaled(18.0)).py(theme.scaled(16.0)).flex().flex_col().gap(theme.scaled(11.0)).child(head);
+        // In a low window, the messages give their room away.
+        let body = div().min_h_0().overflow_hidden().px(theme.scaled(18.0)).py(theme.scaled(16.0));
+        let body = body.flex().flex_col().gap(theme.scaled(11.0)).child(head);
         let body = body.children((!line.badges.is_empty()).then_some(badges)).child(note);
         let body = body.child(div().text_color(theme.dim).child(count)).child(messages);
         let card = raised(theme)
             .w(theme.scaled(WIDTH))
             .max_w(self.size.width - theme.scaled(16.0))
+            .max_h(self.size.height - theme.scaled(16.0))
+            .flex()
+            .flex_col()
             .child(body)
             .child(tips(actions, theme));
         let card = card.on_mouse_down_out(cx.listener(|app, _, _, cx| app.close_page(cx)));

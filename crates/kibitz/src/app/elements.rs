@@ -64,6 +64,7 @@ pub fn action(sign: Icon, typed: &'static str, does: &'static str, theme: &Theme
 /// A row of keys along the lower side of a box or page.
 pub fn tips(tips: impl IntoIterator<Item = AnyElement>, theme: &Theme) -> Div {
     div()
+        .debug_selector(|| "tips".to_owned())
         .flex_none()
         .flex()
         .flex_wrap()
