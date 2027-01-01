@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - A copied message is only what was written, so you can paste it into chat. The name of its author came along. Several messages keep their names.
+- While something records, the icon of the recordings in the status line is red. Small windows showed no sign of a recording.
 
 ### Fixed
 
@@ -34,6 +35,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Words below a card in the corner no longer shine through it, such as the name of a channel that is offline.
 - In a small window, the mouse reaches "Close tab" and the other choices after a stream. The controls lay over them as soon as it moved.
 - A long name breaks onto the next line in a narrow chat. It ran over the edge.
+- In small windows, the status line has room for what Kibitz says, such as "1 message copied", and for the keys you have typed. A long name left none.
 - The cards beside a second picture show only what fits. In small windows, the time of the stream was cut off, and two cards stood in the space for one.
 - On Linux, a playback that is already over no longer asks for a higher priority. Each change of the channel left a refused request in the log.
 

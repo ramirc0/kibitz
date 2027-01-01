@@ -1,7 +1,7 @@
 //! The line at the bottom: what the keys do now, what plays, and what records.
 
 use gpui::{
-    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
 
@@ -26,6 +26,11 @@ fn parts_that_fit(theme: &Theme) -> Div {
     let parts = div().h(line_height(theme)).ml(-gap).flex().flex_wrap().items_center().gap_x(gap).overflow_hidden();
     // The first part always stays on the first line, so it is an empty one.
     parts.child(div().h_full())
+}
+
+/// A part that gives its room away when not all have enough, once those with a higher `turn` have none left.
+fn yielding(part: Div, turn: i32) -> Div {
+    part.min_w_0().flex_shrink(1e9_f32.powi(turn))
 }
 
 impl App {
@@ -83,23 +88,23 @@ impl App {
         let note = self.note.as_ref().map(|(note, _)| (note, theme.text));
         let mistake = self.setup.mistakes.first().map(|mistake| (mistake, theme.alert));
         let news = note.or(mistake).map(|(text, color)| {
-            let news = div().min_w_0().truncate().text_color(color).child(text.clone());
+            let news = div().truncate().text_color(color).child(text.clone());
             news.debug_selector(|| text.to_string())
         });
-        let typed = div()
-            .flex_none()
-            .font(theme.code_font.clone())
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.alert)
-            .child(self.typed.join(" "));
-        let recordings = parts_that_fit(theme).min_w_0().justify_end().children(self.recording_facts(theme));
-        // The first fact keeps its room for the longest, then the recordings.
+        let typed = (!self.typed.is_empty()).then(|| {
+            let typed = div().flex_none().font(theme.code_font.clone()).font_weight(FontWeight::SEMIBOLD);
+            typed.debug_selector(|| "typed".to_owned()).text_color(theme.alert).child(self.typed.join(" "))
+        });
+        // The recordings give their room away first, then the facts, what plays, and last the news. While the viewer
+        // types a search, that is the last.
+        let (first_turn, news_turn) = if self.mode == Mode::Searching { (0, 1) } else { (1, 0) };
         let mut facts = facts.into_iter();
-        let first = facts.next().map(|first| first.flex_shrink(1.0).min_w_0().overflow_hidden());
-        let more = parts_that_fit(theme).flex_none().max_w_full().children(facts);
-        let row = || div().flex_1().min_w_0().flex().gap(theme.scaled(18.0));
-        let more = row().child(more).children(news);
-        line = line.children(first).child(row().child(more).child(typed).child(recordings));
+        let first = facts.next().map(|first| yielding(first, first_turn).overflow_hidden());
+        let more = yielding(parts_that_fit(theme), 2).children(facts);
+        let more = if news.is_none() { more.flex_grow(1.0) } else { more };
+        let news = news.map(|news| yielding(news, news_turn).flex_grow(1.0));
+        let recordings = yielding(parts_that_fit(theme), 3).justify_end().children(self.recording_facts(theme));
+        line = line.children(first).child(more).children(news).children(typed).child(recordings);
         let free = self.desk.room.filter(|_| !is_narrow);
         line = line.children(free.map(|free| part(format!("{:.0} GB free", free.free as f64 / 1e9))));
         let update = self.next_update_step().title().map(|title| {
@@ -110,8 +115,16 @@ impl App {
         line = line.children(update);
         let pages = [(Icon::Recordings, Command::Recordings), (Icon::Settings, Command::Settings)];
         line.children(pages.map(|(sign, does)| {
-            self.icon_button(sign, theme.scaled(15.0), does, theme, cx).hover(|page| page.text_color(theme.text))
+            let color = self.page_color(&does, theme);
+            let page = self.icon_button(sign, theme.scaled(15.0), does, theme, cx).text_color(color);
+            page.hover(|page| page.text_color(theme.text))
         }))
+    }
+
+    /// The color of the icon that opens a page. While something records, the one of the recordings tells so.
+    fn page_color(&self, does: &Command, theme: &Theme) -> Hsla {
+        let tells = *does == Command::Recordings && self.desk.running().next().is_some();
+        if tells { theme.recording } else { theme.dim }
     }
 
     fn search_facts(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Div> {
@@ -202,7 +215,8 @@ impl App {
 }
 
 fn part(text: impl Into<SharedString>) -> Div {
-    div().flex_none().child(text.into())
+    let text = text.into();
+    div().flex_none().debug_selector(|| text.to_string()).child(text.clone())
 }
 
 #[cfg(test)]
@@ -213,6 +227,7 @@ mod tests {
 
     use crate::app::trial::Trial;
     use crate::keys::Command;
+    use crate::theme::Theme;
 
     #[gpui::test]
     fn the_names_of_two_pictures_leave_the_icons_in_sight(cx: &mut TestAppContext) {
@@ -258,6 +273,59 @@ mod tests {
             let settings = trial.cx.debug_bounds("settings").expect("an icon");
             assert!(settings.right() <= px(width), "{settings:?} in {width}");
         }
+    }
+
+    #[gpui::test]
+    fn what_is_typed_and_what_the_app_says_have_room(cx: &mut TestAppContext) {
+        let channels = ["averyveryverylongloginxyz", "ferry"];
+        let mut trial = Trial::start("keys.preset \"vim\"", &channels, cx);
+        let mut cut = Vec::new();
+        for change in [None, Some(Command::SecondPicture), Some(Command::Record)] {
+            trial.app(|app, window, cx| change.iter().for_each(|does| app.do_now(does.clone(), window, cx)));
+            for width in [1600.0, 1280.0, 960.0, 640.0, 500.0, 400.0, 360.0] {
+                trial.cx.simulate_resize(size(px(width), px(700.0)));
+                trial.pass(Duration::from_millis(20));
+                trial.app(|app, _, cx| app.say("Copied", cx));
+                trial.press("g");
+                let mut bounds = |part| trial.cx.debug_bounds(part).unwrap_or_else(|| panic!("{part} in {width}"));
+                let (name, note, typed) = (bounds("name 0"), bounds("Copied"), bounds("typed"));
+                let (icon, settings) = (bounds("recordings"), bounds("settings"));
+                let parts = [name.right(), note.left(), note.right(), typed.left(), typed.right(), icon.left()];
+                if !parts.is_sorted() || note.size.width < px(57.0) || settings.right() > px(width) {
+                    cut.push(format!("{width} after {change:?}: {parts:?}"));
+                }
+                trial.press("Escape");
+            }
+        }
+        assert!(cut.is_empty(), "{cut:#?}");
+    }
+
+    #[gpui::test]
+    fn a_recording_pushes_no_fact_out_of_the_line(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry", "averyveryverylongloginxyz"], cx);
+        trial.app(|app, window, cx| app.do_now(Command::SecondPicture, window, cx));
+        let widths_with_the_fact = |trial: &mut Trial| -> Vec<u16> {
+            let widths = (360..1400).step_by(20).filter(|width| {
+                trial.cx.simulate_resize(size(px((*width).into()), px(700.0)));
+                trial.pass(Duration::from_millis(20));
+                trial.cx.debug_bounds("Sound from ferry").expect("a fact").bottom() <= px(700.0)
+            });
+            widths.collect()
+        };
+        let before = widths_with_the_fact(&mut trial);
+        assert!(before.len() > 20 && before[0] > 400, "{before:?}");
+        trial.app(|app, _, cx| app.record("averyveryverylongloginxyz", cx).expect("a recording"));
+        assert_eq!(widths_with_the_fact(&mut trial), before);
+    }
+
+    #[gpui::test]
+    fn the_icon_of_the_recordings_tells_that_one_runs(cx: &mut TestAppContext) {
+        let mut trial = Trial::start("", &["ferry"], cx);
+        let color = |trial: &mut Trial, does| trial.app(|app, _, cx| app.page_color(&does, cx.global::<Theme>()));
+        let quiet = color(&mut trial, Command::Recordings);
+        trial.app(|app, _, cx| app.record("ferry", cx).expect("a recording"));
+        assert_ne!(color(&mut trial, Command::Recordings), quiet);
+        assert_eq!(color(&mut trial, Command::Settings), quiet);
     }
 
     #[gpui::test]
