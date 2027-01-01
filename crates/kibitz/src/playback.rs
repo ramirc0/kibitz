@@ -87,7 +87,7 @@ impl Playback {
         let queue = Arc::new(Queue { showing: AtomicBool::new(stopped.is_some()), ..Queue::default() });
         thread::spawn({
             let (shelf, clock, queue) = (shelf.clone(), clock.clone(), queue.clone());
-            move || decode(&shelf, &clock, &queue, stopped)
+            move || decode(&shelf, &clock, &queue, stopped, raise_this_thread)
         });
         Self { shelf, clock, queue, current: None, punctuality: Punctuality::default() }
     }
@@ -173,8 +173,8 @@ fn needed_from(packets: &[Packet], moment: Moment) -> &[Packet] {
     &packets[packets.iter().rposition(is_start).unwrap_or(0)..]
 }
 
-/// Decodes the segments one after the other until the playback is dropped.
-fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue, stopped: Option<Moment>) {
+/// Decodes the segments one after the other until the playback is dropped. `raise` asks for a higher priority.
+fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue, stopped: Option<Moment>, raise: impl Fn()) {
     let mut decoding = Decoding { clock, queue, decoder: None, newest: Moment(i64::MIN) };
     let (mut next, mut has_waited) = (stopped, stopped.is_some());
     let (mut problem, mut is_raised) = (Problem::default(), false);
@@ -186,8 +186,8 @@ fn decode(shelf: &Shelf, clock: &Clock, queue: &Queue, stopped: Option<Moment>) 
         }
         next = Some(segment.end());
         // A viewer who looks through the channels leaves most of them before that.
-        if follows && !std::mem::replace(&mut is_raised, true) {
-            raise_this_thread();
+        if follows && !queue.stopped() && !std::mem::replace(&mut is_raised, true) {
+            raise();
         }
     }
 }
@@ -253,6 +253,7 @@ impl Decoding<'_> {
 mod tests {
     use std::iter;
     use std::path::Path;
+    use std::sync::atomic::AtomicUsize;
 
     use ffmpeg_next::packet::Flags;
 
@@ -280,6 +281,28 @@ mod tests {
         }
         moments.truncate(count);
         moments
+    }
+
+    /// How often a playback asks for a higher priority if it ends after `count` pictures. Every segment has ten.
+    fn requests_for_priority(count: usize) -> usize {
+        let (shelf, queue, requests) = (shelf([].into_iter()), Queue::default(), AtomicUsize::new(0));
+        let file = "stage/ferry/three-keyframes.ts";
+        [0, 4].into_iter().flat_map(|start| video(file, start)).for_each(|segment| shelf.put(segment));
+        let raise = || {
+            requests.fetch_add(1, Ordering::Relaxed);
+        };
+        thread::scope(|scope| {
+            scope.spawn(|| decode(&shelf, &clock(0), &queue, None, raise));
+            for _ in 0..count {
+                while queue.pictures().pop_front().is_none() {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                queue.room.notify_one();
+            }
+            queue.stopped.store(true, Ordering::Relaxed);
+            queue.room.notify_all();
+        });
+        requests.into_inner()
     }
 
     fn segment(start: i64) -> Segment {
@@ -347,6 +370,11 @@ mod tests {
             *packet = damaged;
         });
         assert_eq!(first_pictures(8, segments), (10..18).map(|index| index * 2).collect::<Vec<i64>>());
+    }
+
+    #[test]
+    fn a_playback_that_goes_on_asks_once_for_a_higher_priority() {
+        assert_eq!([5, 11, 31].map(requests_for_priority), [0, 0, 1]);
     }
 
     #[test]
