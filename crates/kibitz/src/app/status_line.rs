@@ -102,10 +102,10 @@ impl App {
         line = line.children(first).child(row().child(more).child(typed).child(recordings));
         let free = self.desk.room.filter(|_| !is_narrow);
         line = line.children(free.map(|free| part(format!("{:.0} GB free", free.free as f64 / 1e9))));
-        let update = self.updates.title().map(|title| {
+        let update = self.next_update_step().title().map(|title| {
             let sign = div().flex_none().text_color(theme.alert).child(icon(Icon::Update, theme.scaled(15.0)));
-            let hint = hint::with_key(title, self.key_of(&Command::Restart));
-            self.button("other-version", sign, Command::Restart, cx).tooltip(hint)
+            let hint = hint::with_key(title, self.key_of(&Command::Update));
+            self.button("other-version", sign, Command::Update, cx).tooltip(hint)
         });
         line = line.children(update);
         let pages = [(Icon::Recordings, Command::Recordings), (Icon::Settings, Command::Settings)];

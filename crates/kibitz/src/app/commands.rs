@@ -320,6 +320,7 @@ impl App {
                     self.refuse(problem, cx);
                 }
             }
+            Command::Update => self.go_on_with_update(window, cx),
             Command::Layout(name) => self.change_layout(name, window, cx),
             Command::Help => {
                 self.page = match self.page {

@@ -52,6 +52,7 @@ mod theme;
 // Only Linux has something in the tray that asks for anything.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod tray;
+mod updates;
 mod watching;
 mod windowless;
 

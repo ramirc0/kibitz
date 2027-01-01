@@ -17,6 +17,7 @@ use crate::filter::{SUBJECTS, VERDICTS, rule};
 use crate::hint;
 use crate::icons::{Icon, icon};
 use crate::keys::{Command, GROUPS};
+use crate::program::RUNNING;
 use crate::scheme::Scheme;
 use crate::settings::{
     ALERT_GAME, ALERT_LIVE, ALWAYS, BADGE_SIZE, CHAT_OPACITY, CHAT_WIDTH, EMOTE_SIZE, Kind, LAYOUT, LIST_WIDTH,
@@ -81,6 +82,8 @@ enum Row {
     /// A rule for messages, by its place.
     Filter(usize),
     AddFilter,
+    /// The version that runs, and what is next until the newest one does.
+    Version,
     Account,
     WebsiteToken,
     /// A file or folder of the viewer, with its name.
@@ -103,6 +106,7 @@ fn icon_of(page: &str) -> Option<Icon> {
         "Video" => Icon::Video,
         "Recording" => Icon::Record,
         "Notifications" => Icon::Alerts,
+        "Updates" => Icon::Update,
         "Account" => Icon::Account,
         "Files" => Icon::Folder,
         _ => return None,
@@ -178,6 +182,7 @@ impl Options {
         }
         let mut own = match self.title() {
             "Filters" => (0..filters).map(Row::Filter).chain([Row::AddFilter]).collect(),
+            "Updates" => vec![Row::Version],
             "Account" => vec![Row::Account, Row::WebsiteToken],
             "Files" => vec![
                 Row::File("Settings", "settings.kdl"),
@@ -360,6 +365,7 @@ impl App {
                 _ => self.step_option(setting, true, window, cx),
             },
             Some(Row::AddFilter) => self.ask(Ask::Filter, SharedString::default(), window, cx),
+            Some(Row::Version) => self.go_on_with_update(window, cx),
             Some(Row::Account) => self.sign_in_or_out(window, cx),
             Some(Row::WebsiteToken) => self.ask(Ask::WebsiteToken, "", window, cx),
             Some(Row::File(_, name)) => cx.reveal_path(&self.setup.folder.join(name)),
@@ -753,7 +759,7 @@ impl App {
     fn row(&self, place: usize, row: Row, options: &Options, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let is_picked = place == options.row;
         let text = |text: &str| div().child(SharedString::from(text.to_owned()));
-        let note = |text: &'static str| div().text_size(theme.scaled(12.0)).text_color(theme.dim).child(text);
+        let note = |text: SharedString| div().text_size(theme.scaled(12.0)).text_color(theme.dim).child(text);
         let push = |text: &'static str, is_main: bool| choice(text, is_main, theme);
         let path = |path: String| div().min_w_0().truncate().text_color(theme.dim).child(path);
         let (title, control) = match row {
@@ -767,7 +773,7 @@ impl App {
                 return heading.text_color(theme.dim).into_any_element();
             }
             Row::Setting(setting) if setting.path == LOW_LATENCY.path => {
-                (text(setting.name).child(note(self.low_latency_note())), self.control(setting, theme, cx))
+                (text(setting.name).child(note(self.low_latency_note().into())), self.control(setting, theme, cx))
             }
             Row::Setting(setting) => (text(setting.name), self.control(setting, theme, cx)),
             Row::Key(command) => {
@@ -796,6 +802,10 @@ impl App {
                 let title = div().flex().items_center().gap(theme.scaled(8.0)).text_color(theme.dim);
                 (title.child(icon(Icon::Add, theme.scaled(15.0))).child("Add filter"), key("o", theme))
             }
+            Row::Version => {
+                let title = text(&format!("Version {}", *RUNNING)).children(self.update_note().map(note));
+                (title, self.update_control(theme))
+            }
             Row::Account => match &self.account {
                 Some(account) => {
                     let info = self.info_of(&account.login);
@@ -809,7 +819,7 @@ impl App {
                 let is_asked = matches!(self.ask, Some(Ask::WebsiteToken));
                 let state = if self.memory.now.has_website_token { "Saved" } else { "None" };
                 let line = if is_asked { self.typed_value(theme, cx) } else { field(theme).child(text(state)) };
-                (text("Website token").child(note(WEBSITE_TOKEN_NOTE)), line)
+                (text("Website token").child(note(WEBSITE_TOKEN_NOTE.into())), line)
             }
             Row::File(title, file) => (text(title), path(self.setup.folder.join(file).display().to_string())),
             Row::Log => (text("Log"), path(log_path().display().to_string())),

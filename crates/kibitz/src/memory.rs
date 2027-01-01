@@ -1,10 +1,12 @@
-//! What the app remembers by itself between two runs: the open channels, and notes about chatters.
+//! What the app remembers by itself between two runs, such as the open channels and notes about chatters.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::{fs, io};
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use kdl::{KdlDocument, KdlNode, KdlValue};
+use semver::Version;
 
 use crate::file::{entry, text_of};
 use crate::settings::replace;
@@ -20,6 +22,10 @@ pub struct Remembered {
     pub is_signed_in: bool,
     /// Whether the keyring holds a token of the website.
     pub has_website_token: bool,
+    /// When to ask for a newer version again.
+    pub next_look: Option<DateTime<Utc>>,
+    /// The newer version that the viewer does not want yet.
+    pub put_off: Option<Version>,
     /// Notes about chatters, by the number of their account.
     pub notes: BTreeMap<String, String>,
 }
@@ -68,6 +74,8 @@ fn read(text: &str) -> Option<Remembered> {
             "current" => remembered.current = word(0),
             "signed-in" => remembered.is_signed_in = true,
             "website-token" => remembered.has_website_token = true,
+            "update-check" => remembered.next_look = word(0).and_then(|time| time.parse().ok()),
+            "update-later" => remembered.put_off = word(0).and_then(|version| version.parse().ok()),
             "note" => remembered.notes.extend(word(0).zip(word(1))),
             _ => {}
         }
@@ -87,6 +95,9 @@ fn text(remembered: &Remembered) -> String {
     nodes.extend(remembered.current.iter().map(|name| node("current", &[name])));
     nodes.extend(remembered.is_signed_in.then(|| node("signed-in", &[])));
     nodes.extend(remembered.has_website_token.then(|| node("website-token", &[])));
+    let next_look = remembered.next_look.map(|time| time.to_rfc3339_opts(SecondsFormat::Secs, true));
+    nodes.extend(next_look.map(|time| node("update-check", &[&time])));
+    nodes.extend(remembered.put_off.iter().map(|version| node("update-later", &[&version.to_string()])));
     nodes.extend(remembered.notes.iter().map(|(chatter, note)| node("note", &[chatter, note])));
     document.autoformat();
     document.to_string()
@@ -104,6 +115,8 @@ mod tests {
         memory.now.tabs = vec!["one".to_owned(), "123".to_owned()];
         memory.now.current = Some("123".to_owned());
         memory.now.is_signed_in = true;
+        memory.now.next_look = Some("2027-01-02T08:30:00Z".parse().expect("a time"));
+        memory.now.put_off = Some("0.3.1-dev.12".parse().expect("a version"));
         memory.now.notes.insert("42".to_owned(), "knows \"a lot\"\nabout maps".to_owned());
         memory.now.notes.insert("43".to_owned(), "\u{200f}שלום\u{200e} \u{feff}\u{7f}\u{2066}".to_owned());
         memory.save().expect("a file");

@@ -70,6 +70,9 @@ pub const AS_THE_LAYOUT: &str = "from layout";
 /// The word for a layout or theme that nobody chose.
 pub const NONE: &str = "none";
 
+/// The channel with the versions between two releases.
+pub const EVERY_CHANGE: &str = "every change";
+
 /// Declares options as constants, and the list of all pages with them.
 macro_rules! pages {
     ($($page:literal { $($heading:literal { $($name:ident = $make:ident($($argument:expr),* $(,)?);)* })* })*) => {
@@ -214,6 +217,12 @@ pages! {
         "Channels" {
             ALERT_LIVE = setting("notifications.live", "Goes live", Kind::Words(&[]));
             ALERT_GAME = setting("notifications.category", "Changes category", Kind::Words(&[]));
+        }
+    }
+    "Updates" {
+        "" {
+            LOOK_FOR_UPDATES = setting("updates.check", "Check for updates", Kind::Choice("daily", &["daily", "on startup", "never"]));
+            UPDATE_CHANNEL = setting("updates.channel", "Channel", Kind::Choice("releases", &["releases", EVERY_CHANGE]));
         }
     }
     "Account" {
